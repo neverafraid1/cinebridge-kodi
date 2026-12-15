@@ -1,8 +1,12 @@
 # Plex Kodi Local
 
-面向 CoreELEC 和 Kodi 22 的 Plex 客户端项目，当前处于设计阶段。
+面向 CoreELEC 和 Kodi 22 的 Plex 客户端项目，计划公开发布，当前处于设计阶段。
 
 计划用 Go 将选定的 Plex 媒体库同步到独立 SQLite 数据库，由 Python 视频插件提供列表和播放入口，交给 Kodi 皮肤展示、原生播放器播放。
+
+## 首版登录要求
+
+支持 Plex OAuth 登录。登录功能尚未实现。
 
 ## 首个验证目标
 
