@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="repository.cinebridge" name="CineBridge Repository" version="1.0.0" provider-name="CineBridge">
+  <extension point="xbmc.addon.repository" name="CineBridge Repository">
+    <dir minversion="20.0.0">
+      <info>https://neverafraid1.github.io/cinebridge-kodi/addons.xml</info>
+      <checksum>https://neverafraid1.github.io/cinebridge-kodi/addons.xml.md5</checksum>
+      <datadir>https://neverafraid1.github.io/cinebridge-kodi/</datadir>
+      <hashes>false</hashes>
+    </dir>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">CineBridge add-on repository</summary>
+    <description lang="en_GB">Preview releases of CineBridge for Kodi on Linux ARM64.</description>
+    <platform>all</platform>
+  </extension>
+</addon>

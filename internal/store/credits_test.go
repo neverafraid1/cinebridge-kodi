@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"testing"
 )
 
@@ -13,7 +13,7 @@ func TestCompleteCreditsAndPersonLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.SaveLibraries(ctx, "a", "s", "x", []plex.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "movie"}}); err != nil {
+	if err := db.SaveLibraries(ctx, "a", "s", "x", []media.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "movie"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"1", "2"} {
@@ -21,7 +21,7 @@ func TestCompleteCreditsAndPersonLookup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = db.Append(ctx, scan, []plex.Item{{Type: "movie", RatingKey: "3", Title: "电影", OriginalTitle: "Film", UpdatedAt: 1}}); err != nil {
+		if err = db.Append(ctx, scan, []media.Item{{Type: "movie", RatingKey: "3", Title: "电影", OriginalTitle: "Film", UpdatedAt: 1}}); err != nil {
 			t.Fatal(err)
 		}
 		if err = db.Finish(ctx, scan); err != nil {
@@ -31,9 +31,9 @@ func TestCompleteCreditsAndPersonLookup(t *testing.T) {
 	if keys, err := db.MissingCredits(ctx, "a", "s", "movie", "1"); err != nil || len(keys) != 1 {
 		t.Fatal(keys, err)
 	}
-	person := plex.Person{Tag: "A", TagKey: "person1", Role: "C"}
-	full := plex.Item{Type: "movie", RatingKey: "3", UpdatedAt: 1, Director: []plex.Person{person}, Role: []plex.Person{person}, Ratings: []plex.Rating{{Image: "imdb://image.rating", Value: 8}}, Media: []plex.MediaInfo{{DynamicRange: "Dolby Vision"}}}
-	if err = db.SaveCredits(ctx, "a", "s", []plex.Item{full}); err != nil {
+	person := media.Person{Tag: "A", TagKey: "person1", Role: "C"}
+	full := media.Item{Type: "movie", RatingKey: "3", UpdatedAt: 1, Director: []media.Person{person}, Role: []media.Person{person}, Ratings: []media.Rating{{Image: "imdb://image.rating", Value: 8}}, Media: []media.MediaInfo{{DynamicRange: "Dolby Vision"}}}
+	if err = db.SaveCredits(ctx, "a", "s", []media.Item{full}); err != nil {
 		t.Fatal(err)
 	}
 	if keys, err := db.MissingCredits(ctx, "a", "s", "movie", "2"); err != nil || len(keys) != 0 {
@@ -55,7 +55,7 @@ func TestCompleteCreditsAndPersonLookup(t *testing.T) {
 	}
 	full.Role = nil
 	full.Director = nil
-	if err = db.SaveCredits(ctx, "a", "s", []plex.Item{full}); err != nil {
+	if err = db.SaveCredits(ctx, "a", "s", []media.Item{full}); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.PruneCredits(ctx, "a", "s"); err != nil {

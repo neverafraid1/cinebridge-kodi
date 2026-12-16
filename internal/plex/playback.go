@@ -4,79 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	plexapi "github.com/cplieger/plexapi/v3"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	plexapi "github.com/cplieger/plexapi/v3"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
 
 var partPath = regexp.MustCompile(`^/library/parts/[0-9]+/[0-9]+/[A-Za-z0-9._~-]+$`)
 
-type Stream struct {
-	DisplayTitle string           `json:"displayTitle,omitempty"`
-	DOVIPresent  plexapi.FlexBool `json:"DOVIPresent,omitempty"`
-	DOVIProfile  plexapi.FlexInt  `json:"DOVIProfile,omitempty"`
-	ColorTrc     string           `json:"colorTrc,omitempty"`
-	External     bool             `json:"external,omitempty"`
-	ID           int64            `json:"id"`
-	StreamType   int              `json:"streamType"`
-	Codec        string           `json:"codec,omitempty"`
-	Language     string           `json:"language,omitempty"`
-	LanguageCode string           `json:"languageCode,omitempty"`
-	Title        string           `json:"title,omitempty"`
-	Channels     int              `json:"channels,omitempty"`
-	Selected     bool             `json:"selected,omitempty"`
-	Forced       bool             `json:"forced,omitempty"`
-	Key          string           `json:"key,omitempty"`
-}
-
-// Plex has emitted stream numbers as both numbers and numeric strings.
-func (s *Stream) UnmarshalJSON(b []byte) error {
-	type plain Stream
-	var wire struct {
-		*plain
-		ID         plexapi.FlexInt64 `json:"id"`
-		StreamType plexapi.FlexInt   `json:"streamType"`
-		Channels   plexapi.FlexInt   `json:"channels"`
-		Selected   plexapi.FlexBool  `json:"selected"`
-		Forced     plexapi.FlexBool  `json:"forced"`
-	}
-	wire.plain = (*plain)(s)
-	if err := json.Unmarshal(b, &wire); err != nil {
-		return err
-	}
-	s.ID = int64(wire.ID)
-	s.StreamType = int(wire.StreamType)
-	s.Channels = int(wire.Channels)
-	s.Selected = wire.Selected.Bool()
-	s.Forced = wire.Forced.Bool()
-	return nil
-}
-
-type Version struct {
-	ID         int64    `json:"id"`
-	Container  string   `json:"container,omitempty"`
-	VideoCodec string   `json:"videoCodec,omitempty"`
-	AudioCodec string   `json:"audioCodec,omitempty"`
-	Width      int      `json:"width,omitempty"`
-	Height     int      `json:"height,omitempty"`
-	Bitrate    int      `json:"bitrate,omitempty"`
-	Streams    []Stream `json:"streams,omitempty"`
-}
-type PlaybackDetails struct {
-	RatingKey    string    `json:"ratingKey"`
-	Type         string    `json:"type"`
-	Title        string    `json:"title"`
-	Duration     int64     `json:"duration"`
-	ViewOffset   int64     `json:"viewOffset,omitempty"`
-	ViewCount    int       `json:"viewCount,omitempty"`
-	LastViewedAt int64     `json:"lastViewedAt,omitempty"`
-	Versions     []Version `json:"versions"`
-}
 type rawPart struct {
 	Key    string
 	Stream []Stream
@@ -84,6 +24,7 @@ type rawPart struct {
 type rawVersion struct {
 	ID                                    int64
 	Container, VideoCodec, AudioCodec     string
+	AudioProfile                          string
 	Width, Height, Bitrate, AudioChannels int
 	Part                                  []rawPart
 }
@@ -115,7 +56,25 @@ type rawDetails struct {
 	Media []rawVersion
 }
 
+func (r *rawDetails) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &r.Item); err != nil {
+		return err
+	}
+	r.Item.Media = nil
+	var wire struct {
+		Media []rawVersion `json:"Media"`
+	}
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	r.Media = wire.Media
+	return nil
+}
+
 func (a API) identifyServer(ctx context.Context, base string, s Server) bool {
+	if s.ClientIdentifier == "" {
+		return false
+	}
 	attempt, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
 	var v struct {
@@ -162,7 +121,7 @@ func playbackDetails(d rawDetails) (PlaybackDetails, error) {
 	if d.Type != "movie" && d.Type != "episode" {
 		return PlaybackDetails{}, ErrUnavailable
 	}
-	result := PlaybackDetails{RatingKey: d.RatingKey, Type: d.Type, Title: d.Title, Duration: d.Duration, ViewOffset: d.ViewOffset, ViewCount: d.ViewCount, LastViewedAt: d.LastViewedAt, Versions: []Version{}}
+	result := PlaybackDetails{RatingKey: d.RatingKey, GrandparentRatingKey: d.GrandparentRatingKey, Type: d.Type, Title: d.Title, ClearLogo: d.ClearLogo, Duration: d.Duration, ViewOffset: d.ViewOffset, ViewCount: d.ViewCount, LastViewedAt: d.LastViewedAt, Versions: []Version{}}
 	for _, m := range d.Media {
 		if m.ID <= 0 || len(m.Part) != 1 || !partPath.MatchString(m.Part[0].Key) || strings.Contains(m.Part[0].Key, "..") {
 			continue
@@ -236,14 +195,6 @@ func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange str
 	return nil, ErrUnavailable
 }
 
-func Extension(part string) string {
-	ext := strings.ToLower(path.Ext(part))
-	if len(ext) > 10 || !regexp.MustCompile(`^\.[a-z0-9]+$`).MatchString(ext) {
-		return ""
-	}
-	return ext
-}
-
 // Timeline updates the current server-side playback session.
 func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, duration int64) error {
 	if !validKey(key) || (state != "playing" && state != "paused" && state != "stopped") || offset < 0 || duration <= 0 || offset > duration {
@@ -255,16 +206,24 @@ func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, 
 
 func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
 	d, err := a.details(ctx, s, key)
-	for _, media := range d.Media {
-		d.Item.Media = append(d.Item.Media, MediaInfo{ID: plexapi.FlexInt64(media.ID), Container: media.Container, VideoCodec: media.VideoCodec,
-			AudioCodec: media.AudioCodec, Width: plexapi.FlexInt(media.Width), Height: plexapi.FlexInt(media.Height),
-			AudioChannels: plexapi.FlexInt(media.AudioChannels)})
-		d.Item.Media[len(d.Item.Media)-1].readVideo(media.Part)
+	for _, m := range d.Media {
+		info := MediaInfo{
+			ID: media.FlexInt64(m.ID), Container: m.Container, VideoCodec: m.VideoCodec,
+			AudioCodec: m.AudioCodec, AudioProfile: m.AudioProfile,
+			Width: media.FlexInt(m.Width), Height: media.FlexInt(m.Height),
+			AudioChannels: media.FlexInt(m.AudioChannels),
+		}
+		for _, p := range m.Part {
+			if info.ApplyVideoStreams(p.Stream) {
+				break
+			}
+		}
+		d.Item.Media = append(d.Item.Media, info)
 	}
 	return d.Item, err
 }
 
-var imagePath = regexp.MustCompile(`^/(library/metadata/[0-9]+/(thumb|art|banner)/[0-9]+|library/people/[0-9]+/thumb/[0-9]+|playlists/[0-9]+/composite/[0-9]+|:/resources/[A-Za-z0-9._~-]+)$`)
+var imagePath = regexp.MustCompile(`^/(library/metadata/[0-9]+/(thumb|art|banner|clearLogo)/[0-9]+|library/people/[0-9]+/thumb/[0-9]+|playlists/[0-9]+/composite/[0-9]+|:/resources/[A-Za-z0-9._~-]+)$`)
 
 var cdnImagePath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 
@@ -323,11 +282,6 @@ func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*ht
 	return nil, ErrUnavailable
 }
 
-type Subtitle struct {
-	Path, Extension, Language string
-	Forced                    bool
-}
-
 var subtitlePath = regexp.MustCompile(`^/library/streams/[0-9]+(?:\.[A-Za-z0-9]+)?$`)
 
 func (a API) Subtitles(ctx context.Context, s Server, key string, id int64) ([]Subtitle, error) {
@@ -354,7 +308,7 @@ func (a API) Subtitles(ctx context.Context, s Server, key string, id int64) ([]S
 	return nil, ErrUnavailable
 }
 func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string) (*http.Response, error) {
-	if s.AccessToken == "" || !subtitlePath.MatchString(subtitle) || (method != "GET" && method != "HEAD") {
+	if s.AccessToken == "" || s.ClientIdentifier == "" || !subtitlePath.MatchString(subtitle) || (method != "GET" && method != "HEAD") {
 		return nil, ErrUnavailable
 	}
 	for _, base := range endpoints(s) {

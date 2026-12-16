@@ -42,7 +42,7 @@ class KodiNavigation(unittest.TestCase):
                 endOfDirectory=lambda *args, **kwargs: ends.append(kwargs)),
             "xbmcvfs": types.SimpleNamespace(translatePath=lambda x: x),
         }
-        addon = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        addon = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
         def run(query, response):
             items.clear()
             result = types.SimpleNamespace(stdout=json.dumps(response).encode())

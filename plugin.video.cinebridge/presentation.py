@@ -1,0 +1,299 @@
+"""Display metadata shared by the full-screen browser and Kodi lists."""
+import unicodedata
+from i18n import tr
+
+
+def identity(person):
+    if person.get("tagKey"):
+        return "key:" + person["tagKey"]
+    if person.get("id"):
+        return "id:" + str(person["id"])
+    return "name:" + person["tag"]
+
+
+def people(row, series):
+    result, seen = [], set()
+    for field, label in (("Role", "演员"), ("GuestStar", "客串"), ("Director", "导演"),
+                         ("Writer", "编剧"), ("Producer", "制片人")):
+        for entry in (row, series):
+            if field == "Role" and not entry.get("fullCredits") and (row.get("fullCredits") or series.get("fullCredits")) and not any(
+                    p.get("tagKey") for p in entry.get(field, [])):
+                continue
+            for person in entry.get(field, []):
+                if not person.get("tag"):
+                    continue
+                role = person.get("role") or tr(label)
+                key = (identity(person), field, role)
+                if key not in seen:
+                    seen.add(key)
+                    result.append(dict(person, role=role, person=key[0] if entry.get("fullCredits") else ""))
+    return result
+
+
+def scores(entry):
+    # Plex can send one provider both as a primary field and in Rating[].
+    result = {}
+    sources = list(entry.get("Rating") or [])
+    for name, kind in (("rating", "critic"), ("audienceRating", "audience")):
+        if entry.get(name) and (entry.get(name + "Image") or not any(s.get("type") == kind for s in sources)):
+            sources.append(dict(type=kind, image=entry.get(name + "Image") or "", value=entry[name]))
+    for source in sources:
+        value = source.get("value")
+        if value is None:
+            continue
+        url = source.get("image") or ""
+        provider = url.partition("://")[0].lower()
+        audience = source.get("type") == "audience"
+        if provider == "rottentomatoes":
+            icon = {"ripe": "fresh", "rotten": "rotten", "upright": "popcorn", "spilled": "spilled"}.get(
+                url.rsplit(".", 1)[-1], "popcorn" if audience else "fresh")
+            result["audience" if audience else "critic"] = (icon, f"{value * 10:.0f}%")
+        elif provider in ("imdb", "themoviedb"):
+            result[provider] = ("imdb" if provider == "imdb" else "tmdb", f"{value:.1f}")
+        else:
+            name = provider or ("audience" if audience else "critic")
+            result[name] = ("audience" if audience else "critic", f"{value:.1f}")
+    if entry.get("userRating"):
+        result["user"] = ("star", f'{entry["userRating"]:.1f}')
+    return result
+
+
+def badges(row, series):
+    values = scores(row)
+    from_series = False
+    if not values and series and series != row:
+        values = scores(series)
+        from_series = bool(values)
+    return [{"icon": "pb-" + icon + ".png", "title": value, "series": from_series}
+            for icon, value in values.values()]
+
+
+def quality(media):
+    width, height = media.get("width", 0), media.get("height", 0)
+    resolution = ("uhd" if width >= 3800 or height >= 2160 else "fhd" if width >= 1920 or height >= 1080
+                  else "hd" if width >= 1280 or height >= 720 else "")
+    dynamic = {"Dolby Vision": "dv", "HDR10+": "hdrplus", "HDR10": "hdr10",
+               "HDR": "hdr", "HLG": "hlg"}.get(media.get("dynamicRange"), "")
+    return tuple("pb-" + value + ".png" if value else "" for value in (resolution, dynamic))
+
+
+def _detect_audio_kind(acodec_raw, stream_profile, disp_low):
+    if "atmos" in stream_profile or "atmos" in disp_low:
+        return "atmos"
+    if acodec_raw == "truehd":
+        return "truehd"
+    if acodec_raw in ("dca", "dts"):
+        if stream_profile == "x" or "dts:x" in stream_profile or "dts-x" in stream_profile or "dts:x" in disp_low or "dts-x" in disp_low:
+            return "dtsx"
+        if stream_profile == "ma" or "ma" in stream_profile.split() or "dts-hd" in stream_profile or "dts-hd" in disp_low or "hd ma" in disp_low:
+            return "dtshdma"
+        return "dts"
+    return acodec_raw
+
+
+def media_badges(media, audio_stream=None):
+    vcodec_raw = (media.get("videoCodec") or "").lower()
+    vcodec = {"hevc": "v-hevc", "h265": "v-hevc", "h264": "v-h264", "avc": "v-h264",
+              "av1": "v-av1", "vp9": "v-vp9"}.get(vcodec_raw, "")
+    if audio_stream:
+        acodec_raw = (audio_stream.get("codec") or "").lower()
+        stream_profile = (audio_stream.get("profile") or "").strip().lower()
+        disp_low = (audio_stream.get("displayTitle") or "").lower()
+        channels_num = audio_stream.get("channels") or 0
+    else:
+        acodec_raw = (media.get("audioCodec") or "").lower()
+        stream_profile = (media.get("audioProfile") or "").strip().lower()
+        disp_low = ""
+        channels_num = media.get("audioChannels") or 0
+    kind = _detect_audio_kind(acodec_raw, stream_profile, disp_low)
+    acodec = {
+        "atmos": "a-atmos", "truehd": "a-truehd", "dtsx": "a-dtsx", "dtshdma": "a-dtshdma",
+        "dts": "a-dts", "eac3": "a-ddp", "ac3": "a-dd", "aac": "a-aac",
+        "flac": "a-flac", "pcm": "a-pcm", "lpcm": "a-pcm", "opus": "a-opus",
+    }.get(kind, "")
+    channels = "ch-71" if channels_num >= 8 else ("ch-51" if channels_num == 6 else ("ch-20" if channels_num == 2 else ""))
+    return tuple("pb-" + v + ".png" if v else "" for v in (vcodec, acodec, channels))
+
+
+_LANG_NAMES = {
+    "english": "英语", "eng": "英语", "en": "英语",
+    "chinese": "中文", "chi": "中文", "zho": "中文", "zh": "中文",
+    "mandarin": "国语", "cantonese": "粤语",
+    "japanese": "日语", "jpn": "日语", "ja": "日语", "日本語": "日语",
+    "korean": "韩语", "kor": "韩语", "ko": "韩语", "한국어": "韩语",
+    "french": "法语", "fre": "法语", "fra": "法语", "français": "法语",
+    "spanish": "西班牙语", "spa": "西班牙语", "español": "西班牙语",
+    "german": "德语", "ger": "德语", "deu": "德语", "deutsch": "德语",
+    "italian": "意大利语", "ita": "意大利语", "italiano": "意大利语",
+    "russian": "俄语", "rus": "俄语", "русский": "俄语",
+    "ukrainian": "乌克兰语", "ukr": "乌克兰语", "українська": "乌克兰语",
+    "portuguese": "葡萄牙语", "por": "葡萄牙语", "português": "葡萄牙语",
+    "thai": "泰语", "tha": "泰语", "ไทย": "泰语",
+    "hindi": "印地语", "arabic": "阿拉伯语", "vietnamese": "越南语",
+    "polish": "波兰语", "dutch": "荷兰语", "swedish": "瑞典语", "turkish": "土耳其语",
+}
+
+_SUB_ALIASES = {
+    "simplified": "简中", "simplified chinese": "简中", "chinese (simplified)": "简中",
+    "chs": "简中", "sc": "简中", "zh-cn": "简中", "zh-hans": "简中",
+    "traditional": "繁中", "traditional chinese": "繁中", "chinese (traditional)": "繁中",
+    "cht": "繁中", "tc": "繁中", "zh-tw": "繁中", "zh-hk": "繁中", "zh-hant": "繁中",
+    "simplified & english": "简英双语", "chs&eng": "简英双语", "chs/eng": "简英双语",
+    "traditional & english": "繁英双语", "cht&eng": "繁英双语", "cht/eng": "繁英双语",
+}
+
+_UNKNOWN_TOKENS = {"unknown", "und", "undetermined", "undefined", "none", "n/a", "def", "default", "default track"}
+
+
+def _is_cjk(text):
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+_CODEC_ONLY_WORDS = {
+    "dolby", "digital", "plus", "atmos", "truehd", "dd", "dd+", "ddp", "eac3", "ac3",
+    "dts", "dts-hd", "hd", "ma", "hra", "dts:x", "dts-x", "aac", "lc", "he-aac",
+    "flac", "opus", "pcm", "lpcm", "mp3", "stereo", "mono", "surround", "audio",
+    "ch", "channels", "7.1", "5.1", "2.0", "1.0", "2.1", "6.1", "7.1ch", "5.1ch",
+}
+
+
+def _is_codec_only_title(text):
+    if not text or _is_cjk(text):
+        return False
+    tokens = [t.strip("()[]·-/+,") for t in text.lower().split()]
+    tokens = [t for t in tokens if t]
+    return bool(tokens) and all(t in _CODEC_ONLY_WORDS for t in tokens)
+
+
+def _strip_sub_format(disp):
+    out = (disp or "").strip()
+    while out.endswith(")"):
+        idx = out.rfind("(")
+        if idx <= 0:
+            break
+        inner = out[idx + 1:-1].strip().lower()
+        words = inner.split()
+        if any(w in ("srt", "ass", "ssa", "vtt", "pgs", "vobsub", "subrip", "external", "forced", "sdh", "utf-8", "dvb", "tx3g", "mov_text") for w in words):
+            out = out[:idx].strip()
+        else:
+            break
+    return out
+
+
+def _localize_lang(text):
+    s = (text or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low in _UNKNOWN_TOKENS:
+        return ""
+    if low in _SUB_ALIASES:
+        return tr(_SUB_ALIASES[low])
+    if low in _LANG_NAMES:
+        return tr(_LANG_NAMES[low])
+    return s
+
+
+def _audio_format(stream):
+    codec_raw = (stream.get("codec") or "").lower()
+    stream_profile = (stream.get("profile") or "").strip().lower()
+    disp_low = (stream.get("displayTitle") or "").strip().lower()
+    kind = _detect_audio_kind(codec_raw, stream_profile, disp_low)
+    fmt = {
+        "atmos": "Atmos", "truehd": "TrueHD", "dtsx": "DTS:X", "dtshdma": "DTS-HD MA",
+        "dts": "DTS", "eac3": "DD+", "ac3": "DD", "aac": "AAC",
+        "flac": "FLAC", "opus": "Opus", "pcm": "PCM", "lpcm": "PCM",
+    }.get(kind, codec_raw.upper())
+    ch = stream.get("channels") or 0
+    ch_str = "7.1" if ch >= 8 else ("5.1" if ch == 6 else ("2.0" if ch == 2 else ""))
+    return " ".join(x for x in (fmt, ch_str) if x)
+
+
+def stream_row(stream, kind):
+    """Return (main_label, right_meta) cleanly formatted for dropdowns and pills."""
+    if not stream:
+        return (tr("关闭") if kind == "subtitle" else tr("默认"), "")
+    title = (stream.get("title") or "").strip()
+    disp = (stream.get("displayTitle") or "").strip()
+    lang = (stream.get("language") or "").strip()
+    if kind == "audio":
+        fmt = _audio_format(stream)
+        disp_base = _localize_lang(disp.split("(", 1)[0].strip() if disp else "")
+        lang_loc = _localize_lang(lang)
+        title_loc = "" if _is_codec_only_title(title) else _localize_lang(title)
+        # Prefer descriptive title (e.g. 次世代公映国配 / 粤语 / 国语) over generic language
+        if title_loc and (title_loc.lower() != disp_base.lower() or _is_cjk(title_loc)):
+            main = title_loc
+        else:
+            main = disp_base or lang_loc or ""
+        if not main:
+            main = tr("未知语言")
+        return main, fmt
+    # Subtitle: preserve rich descriptive titles (e.g. 简英特效, 简体特效字幕[画面内]),
+    # while localizing generic English names (Simplified -> 简中, Traditional -> 繁中, English -> 英语).
+    disp_clean = _strip_sub_format(disp) if not _is_cjk(disp) else disp
+    title_low = title.lower()
+    if title_low in _SUB_ALIASES:
+        main = tr(_SUB_ALIASES[title_low])
+    elif title_low in _UNKNOWN_TOKENS or not title:
+        main = _localize_lang(disp_clean) or _localize_lang(lang) or tr("未知语言")
+    elif title_low in _LANG_NAMES:
+        main = tr(_LANG_NAMES[title_low])
+    else:
+        main = title
+    tags = []
+    codec = (stream.get("codec") or "").upper()
+    if codec:
+        tags.append(codec)
+    if stream.get("external") or stream.get("key"):
+        tags.append(tr("外挂"))
+    if stream.get("forced") and tr("强制") not in main and "forced" not in main.lower():
+        tags.append(tr("强制"))
+    return main, " · ".join(tags)
+
+
+def stream_label(stream, kind):
+    if not stream:
+        return tr("关闭") if kind == "subtitle" else tr("默认")
+    main, meta = stream_row(stream, kind)
+    if kind == "audio":
+        if main == tr("未知语言") and meta:
+            return meta
+        return f"{main} · {meta}" if meta and meta.lower() not in main.lower() else main
+    tags = []
+    if stream.get("external") or stream.get("key"):
+        tags.append(tr("外挂"))
+    if stream.get("forced") and tr("强制") not in main and "forced" not in main.lower():
+        tags.append(tr("强制"))
+    return main + (" · " + "/".join(tags) if tags else "")
+
+
+def track_index(streams, kind, selected):
+    if selected == "off" and kind == 3:
+        return -1
+    tracks = [s for s in streams if s["streamType"] == kind]
+    # Kodi appends external subtitle files after embedded tracks.
+    tracks.sort(key=lambda s: bool(s.get("external")))
+    for index, stream in enumerate(tracks):
+        if str(stream["id"]) == selected:
+            return index
+    raise ValueError("stream changed")
+
+def visual_width(text):
+    return sum(2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
+               for ch in text)
+
+
+def short_plot(text, max_units=56, max_lines=3):
+    # Explicit line breaks prevent Kodi from orphaning Latin words in CJK text.
+    lines, line, width = [], "", 0
+    for ch in text:
+        units = 2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
+        if width + units > max_units:
+            if len(lines) == max_lines - 1:
+                return "[CR]".join(lines + [line.rstrip() + " …"]), True
+            lines.append(line.rstrip())
+            line, width = "", 0
+        line += ch
+        width += units
+    return "[CR]".join(lines + [line.rstrip()]), False

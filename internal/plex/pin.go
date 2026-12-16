@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-var ErrExpired = errors.New("link code expired")
-
 type client struct {
 	base, id string
 	http     *http.Client

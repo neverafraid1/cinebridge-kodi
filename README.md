@@ -1,14 +1,14 @@
-# PlexBridge for Kodi
+# CineBridge for Kodi
 
-PlexBridge is an independent Plex client add-on for Kodi, currently an early preview. It is not affiliated with Plex or Team Kodi.
+CineBridge is an independent, multi-provider cinema client add-on for Kodi. It is not affiliated with Plex, Emby, or Team Kodi.
 
-PlexBridge 是一款面向 Kodi 用户的第三方 Plex 客户端插件。目前提供 Linux ARM64 预览，支持电影和剧集浏览、单文件直放和媒体库同步。已在开发机 Kodi 20 和一台 CoreELEC 22 RC2 设备上进行基本验证。
+CineBridge 是一款面向 Kodi 用户的第三方沉浸式影院客户端插件。后端基于 Go 的 `internal/media` 多后端 `Provider` 抽象（当前内置 Plex 适配器，可直接扩展 Emby 等媒体服务器），支持电影和剧集浏览、单文件直放、本地独立媒体库同步与影院级界面。已在开发机 Kodi 20/22 和一台 CoreELEC 22 RC2 设备上进行基本验证。
 
 ## 首版目标
 
 在 Kodi 选择「登录 Plex」，用手机打开 https://plex.tv/link 输入电视上的四位短码。授权信息保存在当前 Kodi 配置文件的插件数据目录 session.json 中。请勿分享此文件。
 
-预览目标为 Kodi 20 或更新版本，Linux ARM64。实际兼容性尚待设备测试。本地构建需要 Go 1.27.5 和 Python 3。在仓库根目录运行 `python3 package.py` 生成 `dist/plexbridge-linux-arm64.zip`。
+预览目标为 Kodi 20 或更新版本，Linux ARM64。实际兼容性尚待设备测试。本地构建需要 Go 1.27.5 和 Python 3。在仓库根目录运行 `python3 package.py` 生成 `dist/cinebridge-linux-arm64.zip`。
 
 Kodi 后台服务会启动并维持 Go 进程，前台插件通过本机 Unix 套接字发送逐行 JSON 请求。视频、字幕和图片由 Kodi 通过本机 HTTP 地址读取。Kodi 退出时会停止后端。首次启动服务可能需要几秒钟。
 
@@ -30,7 +30,7 @@ SQLite 使用 WAL 模式、单写连接和最多 4 个只读连接。后台同�
 
 ## 插件仓库
 
-仓库地址为 `https://neverafraid1.github.io/plexbridge-kodi/`。在 Kodi 文件管理器添加此地址后，进入「插件 → 从 ZIP 文件安装」，选择 `repository.plexbridge-1.0.0.zip`，再通过「从仓库安装 → PlexBridge Repository」安装 PlexBridge。首次安装第三方仓库需要按 Kodi 提示允许未知来源。仓库目前处于预览阶段，仅提供 Linux ARM64 包；Kodi 的 Linux 平台标签不能区分所有 CPU 架构，其他设备不要安装此包。
+仓库地址为 `https://neverafraid1.github.io/cinebridge-kodi/`。在 Kodi 文件管理器添加此地址后，进入「插件 → 从 ZIP 文件安装」，选择 `repository.cinebridge-1.0.0.zip`，再通过「从仓库安装 → CineBridge Repository」安装 CineBridge。首次安装第三方仓库需要按 Kodi 提示允许未知来源。仓库目前处于预览阶段，仅提供 Linux ARM64 包；Kodi 的 Linux 平台标签不能区分所有 CPU 架构，其他设备不要安装此包。
 
 正式发布前提高插件版本并提交源码，然后运行 `python3 publish_repository.py`：脚本构建插件和仓库，将发布文件推送到 `gh-pages` 分支，由 GitHub Pages 提供下载。普通代码推送不会发布调试版。Kodi 会按仓库设置检查更新；发布脚本会拒绝相同或更低的版本号。
 
@@ -38,7 +38,7 @@ SQLite 使用 WAL 模式、单写连接和最多 4 个只读连接。后台同�
 
 ## 技术架构
 
-PlexBridge uses a Go backend, a thin Python add-on for Kodi, and a separate SQLite database. Kodi handles playback and renders the interface through the active skin.
+CineBridge uses a Go backend, a thin Python add-on for Kodi, and a separate SQLite database. Kodi handles playback and renders the interface through the active skin.
 
 | 组件 | 职责 |
 | --- | --- |
@@ -47,13 +47,13 @@ PlexBridge uses a Go backend, a thin Python add-on for Kodi, and a separate SQLi
 | 独立 SQLite 数据库 | 保存媒体资料、Plex 条目标识和同步状态，由 Go 后端管理 |
 | Kodi | 使用当前皮肤展示列表，负责视频解码、音频输出和字幕渲染 |
 
-在 Kodi 的 **PlexBridge → 设置 → 媒体库 → 同步范围** 或插件首页的 **同步范围** 中，可选择全部媒体库（包括将来新增的库）、指定媒体库（多选）或仅在线浏览。设置按登录会话和服务器分别保存。设置页使用本地媒体库清单，新增媒体库在同步或重新选择服务器后显示。首次选择新服务器会提示设置，取消后仅在线浏览。已有服务器升级后沿用全部同步。未选中的库仍可在线访问，已有缓存会保留，但不再用于浏览。
+在 Kodi 的 **CineBridge → 设置 → 媒体库 → 同步范围** 或插件首页的 **同步范围** 中，可选择全部媒体库（包括将来新增的库）、指定媒体库（多选）或仅在线浏览。设置按登录会话和服务器分别保存。设置页使用本地媒体库清单，新增媒体库在同步或重新选择服务器后显示。首次选择新服务器会提示设置，取消后仅在线浏览。已有服务器升级后沿用全部同步。未选中的库仍可在线访问，已有缓存会保留，但不再用于浏览。
 
 已同步的电影、电视剧、季、集和条目详情优先读插件自己的 SQLite。库内搜索、排序、类型和观看状态筛选使用本地数据。未同步的列表、旧缓存缺失的字段、跨库推荐、全局搜索、合集和播放列表仍可能访问 Plex。图片由 Go 后端提供。播放时实时获取版本、授权和续播位置。只有一个可直放版本且无需续播时，一次请求即可准备播放。需要选择时，确认后再获取最新播放信息。插件不写入 Kodi 的媒体数据库。
 
 **插件设置 → 媒体库 → 预下载电影和电视剧海报** 默认关闭。开启后，Go 从已同步的媒体库中提取电影和整剧海报，空闲 15 秒后每秒最多下载一张，在本地缩放为最大 360 × 540 的 JPEG。操作遥控器或播放时暂停发起新下载。季海报、单集封面、背景和演员照片按需读取，不批量下载。
 
-海报保存在 PlexBridge 数据目录的 `posters/` 下，按登录会话和服务器隔离。所有服务器合计预算 512 MiB，预留 1 GiB 可用空间。空间不足时停止预下载，缺图仍可在线读取。关闭开关保留已有文件，退出登录清除当前会话的海报。整个流程无需访问 Kodi 的图片缓存。独立运行 Go 服务可用环境变量 `PLEXBRIDGE_PREFETCH_POSTERS=1` 开启，未连接前端时没有遥控器和播放状态提示。
+海报保存在 CineBridge 数据目录的 `posters/` 下，按登录会话和服务器隔离。所有服务器合计预算 512 MiB，预留 1 GiB 可用空间。空间不足时停止预下载，缺图仍可在线读取。关闭开关保留已有文件，退出登录清除当前会话的海报。整个流程无需访问 Kodi 的图片缓存。独立运行 Go 服务可用环境变量 `CINEBRIDGE_PREFETCH_POSTERS=1` 开启，未连接前端时没有遥控器和播放状态提示。
 
 Go 后端直接订阅当前服务器的 WebSocket 通知，在「同步状态」中可查看连接状态。入库、更新和删除事件按库合并，等待 5 秒后交给同一个后台任务处理。删除会触发对应库的完整核对。断线后自动重连并补做增量同步。仅在线浏览模式不订阅媒体入库事件。
 

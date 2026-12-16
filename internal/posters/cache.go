@@ -1,4 +1,4 @@
-// Package posters owns PlexBridge's optional, bounded poster thumbnails.
+// Package posters owns CineBridge's optional, bounded poster thumbnails.
 // It has no dependency on a media centre, its skin or its texture database.
 package posters
 
@@ -32,14 +32,69 @@ const (
 
 var ErrSpace = errors.New("poster space limit reached")
 
-type Cache struct{ root string }
+type Cache struct {
+	root  string
+	logos string
+}
 
-func New(profile string) *Cache { return &Cache{root: filepath.Join(profile, "posters")} }
-func hash(s string) string      { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func New(profile string) *Cache {
+	return &Cache{root: filepath.Join(profile, "posters"), logos: filepath.Join(profile, "logos")}
+}
+func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 func (c *Cache) folder(scope, server string) string {
 	return filepath.Join(c.root, hash(scope), hash(server))
 }
-func (c *Cache) Clear(scope string) error { return os.RemoveAll(filepath.Join(c.root, hash(scope))) }
+func (c *Cache) Clear(scope string) error {
+	return errors.Join(os.RemoveAll(filepath.Join(c.root, hash(scope))), os.RemoveAll(filepath.Join(c.logos, hash(scope))))
+}
+func (c *Cache) LogoPath(scope, server, id string) string {
+	if scope == "" || server == "" || len(id) != 32 {
+		return ""
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return ""
+	}
+	return filepath.Join(c.logos, hash(scope), hash(server), id+".img")
+}
+func (c *Cache) SaveLogo(scope, server, id string, data []byte) error {
+	if len(data) == 0 || len(data) > 2<<20 {
+		return fs.ErrInvalid
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
+		return fs.ErrInvalid
+	}
+	switch format {
+	case "png", "jpeg", "webp":
+	default:
+		return fs.ErrInvalid
+	}
+	target := c.LogoPath(scope, server, id)
+	if target == "" {
+		return fs.ErrInvalid
+	}
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".partial-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), target)
+}
 func (c *Cache) Path(scope, server, id string) string {
 	if scope == "" || server == "" || len(id) != 32 {
 		return ""
@@ -77,8 +132,14 @@ func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string
 			return nil
 		}
 		name := d.Name()
-		if strings.HasPrefix(name, ".partial-") || (filepath.Dir(path) == b.dir && strings.HasSuffix(name, ".jpg") && !keep[strings.TrimSuffix(name, ".jpg")]) {
-			return os.Remove(path)
+		if filepath.Dir(path) == b.dir && (strings.HasPrefix(name, ".partial-") || (strings.HasSuffix(name, ".jpg") && !keep[strings.TrimSuffix(name, ".jpg")])) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".partial-") {
+			return nil
 		}
 		info, e := d.Info()
 		if e != nil {

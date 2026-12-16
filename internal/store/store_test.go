@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
-	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
 )
 
 func TestSnapshotsAndIsolation(t *testing.T) {
@@ -20,7 +20,7 @@ func TestSnapshotsAndIsolation(t *testing.T) {
 	defer db.Close()
 	l := List{Scope: "account-a", Server: "server", Kind: "movie", Key: "1"}
 	first, _ := db.Begin(ctx, l)
-	if err = db.Append(ctx, first, []plex.Item{{RatingKey: "1", Type: "movie", Title: "one"}, {RatingKey: "2", Type: "movie", Title: "two"}}); err != nil {
+	if err = db.Append(ctx, first, []media.Item{{RatingKey: "1", Type: "movie", Title: "one"}, {RatingKey: "2", Type: "movie", Title: "two"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Finish(ctx, first); err != nil {
@@ -31,7 +31,7 @@ func TestSnapshotsAndIsolation(t *testing.T) {
 		t.Fatal(p, err)
 	}
 	partial, _ := db.Begin(ctx, l)
-	if err = db.Append(ctx, partial, []plex.Item{{RatingKey: "3", Type: "movie", Title: "new"}}); err != nil {
+	if err = db.Append(ctx, partial, []media.Item{{RatingKey: "3", Type: "movie", Title: "new"}}); err != nil {
 		t.Fatal(err)
 	}
 	p, err = db.Page(ctx, l, 0, 50)
@@ -52,7 +52,7 @@ func TestSnapshotsAndIsolation(t *testing.T) {
 		t.Fatal("server scope leaked", err)
 	}
 	second, _ := db.Begin(ctx, l)
-	if err = db.Append(ctx, second, []plex.Item{{RatingKey: "3", Type: "movie", Title: "new"}}); err != nil {
+	if err = db.Append(ctx, second, []media.Item{{RatingKey: "3", Type: "movie", Title: "new"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Finish(ctx, second); err != nil {
@@ -83,7 +83,7 @@ func TestRatingUpdateIsScopedAndClearable(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if e = db.Append(ctx, scan, []plex.Item{{RatingKey: "5", Type: "movie", Title: "Movie", UserRating: 4}}); e != nil {
+		if e = db.Append(ctx, scan, []media.Item{{RatingKey: "5", Type: "movie", Title: "Movie", UserRating: 4}}); e != nil {
 			t.Fatal(e)
 		}
 		if e = db.Finish(ctx, scan); e != nil {
@@ -190,7 +190,7 @@ func TestPageWhileWriterIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Append(ctx, scan, []plex.Item{{RatingKey: "1", Title: "visible", Type: "movie"}}); err != nil {
+	if err = db.Append(ctx, scan, []media.Item{{RatingKey: "1", Title: "visible", Type: "movie"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Finish(ctx, scan); err != nil {
@@ -222,20 +222,20 @@ func TestLocalCatalogueQueries(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	items := []plex.Item{{RatingKey: "2", Type: "movie", Title: "Movie 100%", Year: 2020, AddedAt: 2, ViewOffset: 3000, Genre: []plex.Tag{{Tag: "动作"}, {Tag: "科幻"}}}, {RatingKey: "3", Type: "movie", Title: "Film", Year: 2024, AddedAt: 1, ViewCount: 1}}
+	items := []media.Item{{RatingKey: "2", Type: "movie", Title: "Movie 100%", Year: 2020, AddedAt: 2, ViewOffset: 3000, Genre: []media.Tag{{Tag: "动作"}, {Tag: "科幻"}}}, {RatingKey: "3", Type: "movie", Title: "Film", Year: 2024, AddedAt: 1, ViewCount: 1}}
 	if e = db.Append(ctx, scan, items); e != nil {
 		t.Fatal(e)
 	}
 	if e = db.Finish(ctx, scan); e != nil {
 		t.Fatal(e)
 	}
-	if e = db.SaveLibraries(ctx, "a", "s", "Server", []plex.Section{{Type: "movie", Key: "1"}}); e != nil {
+	if e = db.SaveLibraries(ctx, "a", "s", "Server", []media.Section{{Type: "movie", Key: "1"}}); e != nil {
 		t.Fatal(e)
 	}
 	for _, tc := range []struct{ search, sort, filter, want string }{
 		{"movie 100%", "", "", "2"}, {"", "year", "", "3"}, {"", "recent", "", "2"}, {"", "title", "", "3"}, {"", "", "watched", "3"}, {"", "", "unwatched", "2"}, {"", "", "progress", "2"},
 	} {
-		q := plex.Query{Kind: l.Kind, Key: l.Key, Size: 1, Search: tc.search, Sort: tc.sort, Filter: tc.filter}
+		q := media.Query{Kind: l.Kind, Key: l.Key, Size: 1, Search: tc.search, Sort: tc.sort, Filter: tc.filter}
 		p, err := db.QueryPage(ctx, l, q)
 		if err != nil || len(p.Items) != 1 || p.Items[0].RatingKey != tc.want {
 			t.Fatal(tc, p, err)
@@ -248,7 +248,7 @@ func TestLocalCatalogueQueries(t *testing.T) {
 	if e != nil || len(genres.Items) != 1 || genres.Next != 1 || genres.Items[0].RatingKey != "local:动作" {
 		t.Fatal(genres, e)
 	}
-	filtered, e := db.QueryPage(ctx, l, plex.Query{Kind: "movie", Key: "1", LocalGenre: "动作", Size: 50})
+	filtered, e := db.QueryPage(ctx, l, media.Query{Kind: "movie", Key: "1", LocalGenre: "动作", Size: 50})
 	if e != nil || len(filtered.Items) != 1 || filtered.Items[0].RatingKey != "2" {
 		t.Fatal(filtered, e)
 	}
@@ -280,7 +280,7 @@ func TestPosterSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	libs := []plex.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "show"}, {Key: "3", Type: "movie"}}
+	libs := []media.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "show"}, {Key: "3", Type: "movie"}}
 	if err = db.SaveLibraries(ctx, "a", "s", "name", libs); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestPosterSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = db.Append(ctx, g, []plex.Item{{Type: lib.Type, RatingKey: lib.Key, Thumb: thumb, Art: "backdrop", ParentThumb: "parent"}}); err != nil {
+			if err = db.Append(ctx, g, []media.Item{{Type: lib.Type, RatingKey: lib.Key, Thumb: thumb, Art: "backdrop", ParentThumb: "parent"}}); err != nil {
 				t.Fatal(err)
 			}
 			if thumb != "pending" {
@@ -317,7 +317,7 @@ func TestFilmography(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	sections := []plex.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "show"}, {Key: "3", Type: "movie"}}
+	sections := []media.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "show"}, {Key: "3", Type: "movie"}}
 	if err = db.SaveLibraries(ctx, "a", "s", "server", sections); err != nil {
 		t.Fatal(err)
 	}
@@ -337,9 +337,9 @@ func TestFilmography(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		items := []plex.Item{
-			{RatingKey: l.Key, Type: l.Kind, Role: []plex.Person{{Tag: "林 & 李"}, {Tag: "林 & 李"}}},
-			{RatingKey: "9", Type: l.Kind, Title: "林 & 李", Role: []plex.Person{{Tag: "林 & 李明"}}},
+		items := []media.Item{
+			{RatingKey: l.Key, Type: l.Kind, Role: []media.Person{{Tag: "林 & 李"}, {Tag: "林 & 李"}}},
+			{RatingKey: "9", Type: l.Kind, Title: "林 & 李", Role: []media.Person{{Tag: "林 & 李明"}}},
 		}
 		if e = db.Append(ctx, scan, items); e != nil {
 			t.Fatal(e)
@@ -353,5 +353,92 @@ func TestFilmography(t *testing.T) {
 		if e != nil || len(p.Items) != 1 || p.Items[0].RatingKey != key || p.Next != 1-i {
 			t.Fatal(p, e)
 		}
+	}
+}
+
+func TestJumpIndex(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	l := List{Scope: "a", Server: "s", Kind: "movie", Key: "1", Section: "1"}
+	scan, err := db.Begin(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []media.Item{
+		{RatingKey: "1", Type: "movie", Title: "2046", TitleSort: "2046"},
+		{RatingKey: "2", Type: "movie", Title: "阿飞正传", TitleSort: "a fei zheng chuan"},
+		{RatingKey: "3", Type: "movie", Title: "A Better Tomorrow", TitleSort: "better tomorrow"},
+		{RatingKey: "4", Type: "movie", Title: "霸王别姬", TitleSort: "ba wang bie ji"},
+		{RatingKey: "5", Type: "movie", Title: "无名", TitleSort: "wu ming", ViewCount: 1},
+	}
+	if err = db.Append(ctx, scan, items); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	letters, total, err := db.JumpIndex(ctx, l, media.Query{Kind: "movie", Key: "1"})
+	if err != nil || total != 5 || len(letters) != 4 {
+		t.Fatalf("unexpected jump index: letters=%+v total=%d err=%v", letters, total, err)
+	}
+	want := []media.JumpLetter{
+		{Key: "#", Offset: 0, Count: 1},
+		{Key: "A", Offset: 1, Count: 1},
+		{Key: "B", Offset: 2, Count: 2},
+		{Key: "W", Offset: 4, Count: 1},
+	}
+	for i := range want {
+		if letters[i] != want[i] {
+			t.Fatalf("letter %d: got %+v want %+v", i, letters[i], want[i])
+		}
+	}
+	// Verify filter alignment with QueryPage
+	filtered, total, err := db.JumpIndex(ctx, l, media.Query{Kind: "movie", Key: "1", Filter: "watched"})
+	if err != nil || total != 1 || len(filtered) != 1 || filtered[0].Key != "W" || filtered[0].Offset != 0 {
+		t.Fatalf("filtered jump index: letters=%+v total=%d err=%v", filtered, total, err)
+	}
+}
+
+func TestRelated(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.SaveLibraries(ctx, "a", "s", "Server", []media.Section{{Key: "1", Type: "movie", Title: "Movies"}}); err != nil {
+		t.Fatal(err)
+	}
+	l := List{Scope: "a", Server: "s", Kind: "movie", Key: "1", Section: "1"}
+	scan, err := db.Begin(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []media.Item{
+		{RatingKey: "10", Type: "movie", Title: "2046", Genre: []media.Tag{{Tag: "剧情"}, {Tag: "科幻"}}, Director: []media.Person{{Tag: "王家卫"}}, Role: []media.Person{{Tag: "梁朝伟"}}},
+		{RatingKey: "11", Type: "movie", Title: "花样年华", Genre: []media.Tag{{Tag: "剧情"}}, Director: []media.Person{{Tag: "王家卫"}}, Role: []media.Person{{Tag: "梁朝伟"}}, AudienceRating: 8.8},
+		{RatingKey: "12", Type: "movie", Title: "星际穿越", Genre: []media.Tag{{Tag: "科幻"}}, Director: []media.Person{{Tag: "诺兰"}}, AudienceRating: 9.0},
+		{RatingKey: "13", Type: "movie", Title: "喜剧片", Genre: []media.Tag{{Tag: "喜剧"}}},
+	}
+	if err = db.Append(ctx, scan, items); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	page, err := db.Related(ctx, "a", "s", "10", 10)
+	if err != nil || len(page.Items) != 2 || page.Items[0].RatingKey != "11" || page.Items[1].RatingKey != "12" {
+		t.Fatalf("unexpected related results: %+v err=%v", page.Items, err)
+	}
+	// Deselecting all libraries (online-only mode) must return ErrMissing.
+	if err = db.SetSelection(ctx, "a", "s", Selection{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Related(ctx, "a", "s", "10", 10); err != ErrMissing {
+		t.Fatalf("expected ErrMissing in online-only mode, got %v", err)
 	}
 }

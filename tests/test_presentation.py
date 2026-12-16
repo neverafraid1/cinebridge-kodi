@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 
 with patch.dict(sys.modules, {"i18n": types.SimpleNamespace(tr=str)}):
-    path = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "presentation.py"
+    path = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "presentation.py"
     spec = importlib.util.spec_from_file_location("presentation", path)
     ui = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ui)
@@ -24,7 +24,36 @@ class Presentation(unittest.TestCase):
                          [("pb-fresh.png", "87%"), ("pb-popcorn.png", "85%"),
                           ("pb-imdb.png", "7.4"), ("pb-tmdb.png", "7.1"), ("pb-star.png", "2.0")])
         self.assertEqual(ui.badges({"audienceRating": 6.2}, {})[0]["icon"], "pb-audience.png")
+        # Episode with its own score should not duplicate show IMDb/TMDB scores.
+        ep = {"Rating": [{"image": "imdb://image.rating", "type": "audience", "value": 7.5}]}
+        show = {"Rating": [{"image": "imdb://image.rating", "type": "audience", "value": 8.2},
+                           {"image": "rottentomatoes://image.rating.ripe", "type": "critic", "value": 9.6}]}
+        self.assertEqual([(r["icon"], r["title"]) for r in ui.badges(ep, show)], [("pb-imdb.png", "7.5")])
+        self.assertEqual([(r["icon"], r["title"]) for r in ui.badges({}, show)],
+                         [("pb-imdb.png", "8.2"), ("pb-fresh.png", "96%")])
         self.assertEqual(ui.quality({"height": 2160}), ("pb-uhd.png", ""))
+        self.assertEqual(ui.media_badges({"videoCodec": "hevc", "audioCodec": "dca", "audioProfile": "ma", "audioChannels": 6}),
+                         ("pb-v-hevc.png", "pb-a-dtshdma.png", "pb-ch-51.png"))
+        self.assertEqual(ui.media_badges({"videoCodec": "h264", "audioCodec": "truehd", "audioProfile": "atmos", "audioChannels": 8}),
+                         ("pb-v-h264.png", "pb-a-atmos.png", "pb-ch-71.png"))
+        self.assertEqual(ui.stream_label({"displayTitle": "粤语 (DCA 5.1)", "codec": "dca", "channels": 6}, "audio"),
+                         "粤语 · DTS 5.1")
+        self.assertEqual(ui.stream_label({"displayTitle": "Unknown (EAC3 5.1)", "codec": "eac3", "channels": 6}, "audio"),
+                         "DD+ 5.1")
+        self.assertEqual(ui.stream_row({"displayTitle": "Unknown (EAC3 5.1)", "codec": "eac3", "channels": 6}, "audio"),
+                         ("未知语言", "DD+ 5.1"))
+        self.assertEqual(ui.stream_row({"title": "次世代公映国配", "displayTitle": "国语 (DCA 5.1)", "codec": "dca", "channels": 6}, "audio"),
+                         ("次世代公映国配", "DTS 5.1"))
+        self.assertEqual(ui.stream_label({"title": "Simplified", "displayTitle": "简中", "codec": "srt"}, "subtitle"),
+                         "简中")
+        self.assertEqual(ui.stream_label({"title": "Traditional", "displayTitle": "繁中", "codec": "srt"}, "subtitle"),
+                         "繁中")
+        self.assertEqual(ui.stream_row({"title": "简体特效字幕[画面内]", "displayTitle": "简中", "codec": "pgs"}, "subtitle"),
+                         ("简体特效字幕[画面内]", "PGS"))
+        self.assertEqual(ui.stream_row({"title": "简英特效", "displayTitle": "简英双语", "codec": "ass"}, "subtitle"),
+                         ("简英特效", "ASS"))
+        self.assertEqual(ui.stream_label({"title": "简体中文", "external": True}, "subtitle"),
+                         "简体中文 · 外挂")
 
     def test_full_cast_and_crew(self):
         cast = [{"tag": "A", "tagKey": str(i)} for i in range(189)]
@@ -49,3 +78,23 @@ class Presentation(unittest.TestCase):
         self.assertTrue(clipped)
         self.assertEqual(len(plot.split("[CR]")), 3)
         self.assertTrue(plot.endswith("…"))
+
+    def test_audio_and_subtitle_edge_cases(self):
+        # Plain DTS in German/Mandarin must NOT false-positive as DTS-HD MA ("ma" substring)
+        german_dts = {"codec": "dca", "profile": "dts", "channels": 6, "displayTitle": "German (DTS 5.1)", "language": "German"}
+        self.assertEqual(ui.media_badges({}, german_dts), ("", "pb-a-dts.png", "pb-ch-51.png"))
+        self.assertEqual(ui.stream_row(german_dts, "audio"), ("德语", "DTS 5.1"))
+        # Codec-only audio title must not erase language
+        atmos = {"codec": "truehd", "profile": "atmos", "channels": 8, "title": "TrueHD 7.1 Atmos", "displayTitle": "English (TRUEHD 7.1)", "language": "English"}
+        self.assertEqual(ui.stream_label(atmos, "audio"), "英语 · Atmos 7.1")
+        # Placeholder 'def' audio title falls back cleanly
+        def_track = {"codec": "eac3", "channels": 6, "title": "def", "displayTitle": "Unknown (EAC3 5.1)"}
+        self.assertEqual(ui.stream_label(def_track, "audio"), "DD+ 5.1")
+        self.assertEqual(ui.stream_row(def_track, "audio"), ("未知语言", "DD+ 5.1"))
+        # Subtitle displayTitle with parenthetical script + trailing format
+        sub = {"codec": "srt", "external": True, "displayTitle": "Chinese (Simplified) (SRT External)", "language": "Chinese"}
+        self.assertEqual(ui.stream_row(sub, "subtitle"), ("简中", "SRT · 外挂"))
+        # Series fallback sets series=True
+        series_row = {"rating": 8.2, "ratingImage": "imdb://image.rating"}
+        ep_badges = ui.badges({"title": "Ep 1"}, series_row)
+        self.assertTrue(ep_badges and ep_badges[0]["series"])

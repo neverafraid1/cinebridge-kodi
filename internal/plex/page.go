@@ -2,34 +2,21 @@ package plex
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	plexapi "github.com/cplieger/plexapi/v3"
 )
-
-const PageSize = 50
-
-// Kind describes the requested rows. Keys are local PMS section IDs or ratingKeys,
-// never resource URLs or paths supplied by a skin or a Plex response.
-type Query struct {
-	Kind, Key            string
-	Search, Sort, Filter string
-	Genre                string
-	FocusKey             string // Local initial selection, never sent to PMS.
-	LocalGenre           string // SQLite label only. Never send this as a PMS genre ID.
-	Start, Size          int
-}
 
 func validKey(key string) bool {
 	n, err := strconv.ParseUint(key, 10, 63)
 	return err == nil && n > 0
 }
 
-func (q Query) path() string {
+func queryPath(q Query) string {
 	if q.LocalGenre != "" || !validKey(q.Key) || q.Start < 0 || q.Start > 1<<31-1 || q.Size < 1 || q.Size > PageSize {
 		return ""
 	}
@@ -81,6 +68,138 @@ func (q Query) path() string {
 	return ""
 }
 
+// FirstCharacters returns A-Z jump offsets for an online Plex section.
+func (a API) FirstCharacters(ctx context.Context, s Server, q Query) ([]JumpLetter, int, error) {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return nil, 0, ErrUnauthorized
+	}
+	if !validKey(q.Key) || (q.Kind != "movie" && q.Kind != "show") {
+		return nil, 0, ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	values := url.Values{}
+	if q.Search != "" {
+		values.Set("title", q.Search)
+	}
+	if q.Genre != "" {
+		if !validKey(q.Genre) {
+			return nil, 0, ErrUnavailable
+		}
+		values.Set("genre", q.Genre)
+	}
+	switch q.Filter {
+	case "unwatched":
+		values.Set("unwatched", "1")
+	case "watched":
+		values.Set("unwatched", "0")
+	case "progress":
+		values.Set("inProgress", "1")
+	}
+	suffix := ""
+	if len(values) > 0 {
+		suffix = "?" + values.Encode()
+	}
+	path := "/library/sections/" + q.Key + "/firstCharacter" + suffix
+	var v struct {
+		MediaContainer *struct {
+			Directory []struct {
+				Key   string          `json:"key"`
+				Title string          `json:"title"`
+				Size  plexapi.FlexInt `json:"size"`
+			} `json:"Directory"`
+		}
+	}
+	found := false
+	for _, base := range endpoints(s) {
+		if !a.identifyServer(ctx, base, s) {
+			continue
+		}
+		_, err := a.get(ctx, base+path, s.AccessToken, &v, nil)
+		if err == ErrUnauthorized {
+			return nil, 0, err
+		}
+		if err == nil && v.MediaContainer != nil {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, 0, ErrUnavailable
+	}
+	out := make([]JumpLetter, 0, len(v.MediaContainer.Directory))
+	offset := 0
+	for _, d := range v.MediaContainer.Directory {
+		n := int(d.Size)
+		if n <= 0 {
+			continue
+		}
+		key := strings.ToUpper(strings.TrimSpace(d.Title))
+		if len(key) != 1 || key[0] < 'A' || key[0] > 'Z' {
+			key = "#"
+		}
+		if len(out) > 0 && out[len(out)-1].Key == key {
+			out[len(out)-1].Count += n
+		} else {
+			out = append(out, JumpLetter{Key: key, Offset: offset, Count: n})
+		}
+		offset += n
+	}
+	return out, offset, nil
+}
+
+// Related returns Plex-suggested related movies or shows for a metadata key.
+func (a API) Related(ctx context.Context, s Server, key string, limit int) (Page, error) {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return Page{}, ErrUnauthorized
+	}
+	if !validKey(key) || limit < 1 || limit > PageSize {
+		return Page{}, ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	path := "/library/metadata/" + key + "/related?count=" + strconv.Itoa(limit)
+	var v struct {
+		MediaContainer *struct {
+			Hub []struct {
+				Metadata []Item `json:"Metadata"`
+			} `json:"Hub"`
+		}
+	}
+	found := false
+	for _, base := range endpoints(s) {
+		if !a.identifyServer(ctx, base, s) {
+			continue
+		}
+		_, err := a.get(ctx, base+path, s.AccessToken, &v, nil)
+		if err == ErrUnauthorized {
+			return Page{}, err
+		}
+		if err == nil && v.MediaContainer != nil {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return Page{}, ErrUnavailable
+	}
+	seen := map[string]bool{key: true}
+	items := make([]Item, 0, limit)
+	for _, hub := range v.MediaContainer.Hub {
+		for _, item := range hub.Metadata {
+			if item.RatingKey == "" || seen[item.RatingKey] || (item.Type != "movie" && item.Type != "show") {
+				continue
+			}
+			seen[item.RatingKey] = true
+			items = append(items, item)
+			if len(items) >= limit {
+				return Page{Items: items, Size: limit}, nil
+			}
+		}
+	}
+	return Page{Items: items, Size: limit}, nil
+}
+
 // Genres returns a section's video genres as numeric IDs and display titles.
 func (a API) Genres(ctx context.Context, s Server, section string, start, size int) (Page, error) {
 	if !validKey(section) || start < 0 || start > 1<<31-1 || size < 1 || size > PageSize {
@@ -101,157 +220,8 @@ func (a API) Genres(ctx context.Context, s Server, section string, start, size i
 	return c.page(q, headers)
 }
 
-func (q Query) Valid() bool {
-	if q.LocalGenre != "" {
-		if len(q.LocalGenre) > 300 || strings.ContainsAny(q.LocalGenre, "\r\n\x00") || q.Genre != "" || (q.Kind != "movie" && q.Kind != "show") {
-			return false
-		}
-		q.LocalGenre = ""
-	}
-	return q.path() != ""
-}
-
-// This allowlist is also the format stored in SQLite and passed to Kodi.
-// In particular it omits artwork URLs, media parts and file paths.
-type Rating struct {
-	Image string  `json:"image,omitempty"`
-	Value float64 `json:"value,omitempty"`
-	Type  string  `json:"type,omitempty"`
-}
-type GUID struct {
-	ID string `json:"id"`
-}
-type Tag struct {
-	Tag string `json:"tag"`
-}
-type Person struct {
-	ID     plexapi.FlexInt64 `json:"id,omitempty"`
-	TagKey string            `json:"tagKey,omitempty"`
-
-	Tag   string `json:"tag"`
-	Role  string `json:"role,omitempty"`
-	Thumb string `json:"thumb,omitempty"`
-}
-
-// MediaInfo deliberately excludes Part, file paths, stream keys and tokens.
-type MediaInfo struct {
-	ID            plexapi.FlexInt64 `json:"id,omitempty"`
-	DynamicRange  string            `json:"dynamicRange,omitempty"`
-	DVProfile     plexapi.FlexInt   `json:"dvProfile,omitempty"`
-	AudioProfile  string            `json:"audioProfile,omitempty"`
-	Container     string            `json:"container,omitempty"`
-	VideoCodec    string            `json:"videoCodec,omitempty"`
-	AudioCodec    string            `json:"audioCodec,omitempty"`
-	Width         plexapi.FlexInt   `json:"width,omitempty"`
-	Height        plexapi.FlexInt   `json:"height,omitempty"`
-	AudioChannels plexapi.FlexInt   `json:"audioChannels,omitempty"`
-}
-
-// Retain presentation facts without serializing Part, URLs or file names.
-func (m *MediaInfo) UnmarshalJSON(data []byte) error {
-	type plain MediaInfo
-	var wire struct {
-		*plain
-		Part []rawPart
-	}
-	wire.plain = (*plain)(m)
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	m.readVideo(wire.Part)
-	return nil
-}
-func (m *MediaInfo) readVideo(parts []rawPart) {
-	for _, p := range parts {
-		for _, v := range p.Stream {
-			if v.StreamType != 1 {
-				continue
-			}
-			label := strings.ToLower(v.DisplayTitle)
-			switch {
-			case v.DOVIPresent.Bool() || v.DOVIProfile > 0 || strings.Contains(label, "dovi") || strings.Contains(label, "dolby vision"):
-				m.DynamicRange = "Dolby Vision"
-				m.DVProfile = v.DOVIProfile
-			case strings.Contains(label, "hdr10+"):
-				m.DynamicRange = "HDR10+"
-			case v.ColorTrc == "arib-std-b67" || strings.Contains(label, "hlg"):
-				m.DynamicRange = "HLG"
-			case strings.Contains(label, "hdr10"):
-				m.DynamicRange = "HDR10"
-			case v.ColorTrc == "smpte2084" || strings.Contains(label, "hdr"):
-				m.DynamicRange = "HDR"
-			}
-			return
-		}
-	}
-}
-
-type Item struct {
-	RatingImage           string           `json:"ratingImage,omitempty"`
-	AudienceRatingImage   string           `json:"audienceRatingImage,omitempty"`
-	FullCredits           bool             `json:"fullCredits,omitempty"`
-	RatingKey             string           `json:"ratingKey"`
-	Type                  string           `json:"type"`
-	Title                 string           `json:"title"`
-	PlaylistType          string           `json:"playlistType,omitempty"`
-	Year                  int              `json:"year,omitempty"`
-	AddedAt               int64            `json:"addedAt,omitempty"`
-	UpdatedAt             int64            `json:"updatedAt,omitempty"`
-	Summary               string           `json:"summary,omitempty"`
-	Duration              int64            `json:"duration,omitempty"`
-	Index                 *int             `json:"index,omitempty"`
-	ParentIndex           *int             `json:"parentIndex,omitempty"`
-	ParentRatingKey       string           `json:"parentRatingKey,omitempty"`
-	GrandparentRatingKey  string           `json:"grandparentRatingKey,omitempty"`
-	ParentTitle           string           `json:"parentTitle,omitempty"`
-	GrandparentTitle      string           `json:"grandparentTitle,omitempty"`
-	OriginalTitle         string           `json:"originalTitle,omitempty"`
-	TitleSort             string           `json:"titleSort,omitempty"`
-	Tagline               string           `json:"tagline,omitempty"`
-	ContentRating         string           `json:"contentRating,omitempty"`
-	Studio                string           `json:"studio,omitempty"`
-	OriginallyAvailableAt string           `json:"originallyAvailableAt,omitempty"`
-	Ratings               []Rating         `json:"Rating,omitempty"`
-	Rating                float64          `json:"rating,omitempty"`
-	AudienceRating        float64          `json:"audienceRating,omitempty"`
-	UserRating            float64          `json:"userRating,omitempty"`
-	ViewCount             int              `json:"viewCount,omitempty"`
-	ViewOffset            int64            `json:"viewOffset,omitempty"`
-	LastViewedAt          int64            `json:"lastViewedAt,omitempty"`
-	LeafCount             *plexapi.FlexInt `json:"leafCount,omitempty"`
-	ViewedLeafCount       *plexapi.FlexInt `json:"viewedLeafCount,omitempty"`
-	ChildCount            *plexapi.FlexInt `json:"childCount,omitempty"`
-	Thumb                 string           `json:"thumb,omitempty"`
-	Composite             string           `json:"composite,omitempty"`
-	Art                   string           `json:"art,omitempty"`
-	ParentThumb           string           `json:"parentThumb,omitempty"`
-	GrandparentThumb      string           `json:"grandparentThumb,omitempty"`
-	ParentArt             string           `json:"parentArt,omitempty"`
-	GrandparentArt        string           `json:"grandparentArt,omitempty"`
-	GUID                  string           `json:"guid,omitempty"`
-	GUIDs                 []GUID           `json:"Guid,omitempty"`
-	Genre                 []Tag            `json:"Genre,omitempty"`
-	Country               []Tag            `json:"Country,omitempty"`
-	Director              []Person         `json:"Director,omitempty"`
-	Writer                []Person         `json:"Writer,omitempty"`
-	Producer              []Person         `json:"Producer,omitempty"`
-	GuestStar             []Person         `json:"GuestStar,omitempty"`
-	Role                  []Person         `json:"Role,omitempty"`
-	Media                 []MediaInfo      `json:"Media,omitempty"`
-}
-
-type Page struct {
-	FocusKey string `json:"focusKey,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Items    []Item `json:"items"`
-	Start    int    `json:"start"`
-	Size     int    `json:"size"`
-	Total    *int   `json:"total,omitempty"`
-	Next     int    `json:"next,omitempty"`
-}
-
 func (a API) Page(ctx context.Context, s Server, q Query) (Page, error) {
-	path := q.path()
+	path := queryPath(q)
 	if path == "" {
 		return Page{}, ErrUnavailable
 	}

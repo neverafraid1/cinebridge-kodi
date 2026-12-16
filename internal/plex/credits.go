@@ -2,27 +2,8 @@ package plex
 
 import (
 	"context"
-	"strconv"
 	"strings"
 )
-
-const CreditBatch = 40
-
-func (i *Item) CreditGroups() [][]Person {
-	return [][]Person{i.Role, i.GuestStar, i.Director, i.Writer, i.Producer}
-}
-
-// A Plex person key is shared across libraries and jobs. Older agents may
-// supply only a server-local tag id, or just a name.
-func (p Person) Identity() string {
-	if p.TagKey != "" {
-		return "key:" + p.TagKey
-	}
-	if p.ID > 0 {
-		return "id:" + strconv.FormatInt(int64(p.ID), 10)
-	}
-	return "name:" + p.Tag
-}
 
 // Section listings omit most credits. A comma-separated metadata request
 // returns full credits without opening each title separately.

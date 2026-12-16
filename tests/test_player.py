@@ -24,7 +24,7 @@ class TestPlayer(unittest.TestCase):
                    "i18n": types.SimpleNamespace(tr=lambda text: text),
                    "bridge": types.SimpleNamespace(call=lambda *args, **kw: calls.append(args) or {"status": "ok"})}
         with patch.dict(sys.modules, modules):
-            spec = importlib.util.spec_from_file_location("service_under_test", Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "service.py")
+            spec = importlib.util.spec_from_file_location("service_under_test", Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "service.py")
             service = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(service)
             player = service.PlaybackMonitor()
@@ -73,7 +73,7 @@ class TestPlayer(unittest.TestCase):
                    "xbmcvfs": types.SimpleNamespace(), "i18n": types.SimpleNamespace(tr=str),
                    "bridge": types.SimpleNamespace(call=send)}
         with patch.dict(sys.modules, modules):
-            path = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "service.py"
+            path = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "service.py"
             spec = importlib.util.spec_from_file_location("blocked_sender", path)
             service = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(service)
@@ -116,7 +116,7 @@ class TestServiceEnvironment(unittest.TestCase):
                        "xbmcvfs": types.SimpleNamespace(translatePath=lambda value: value),
                        "i18n": types.SimpleNamespace(tr=lambda text: text),
                    "bridge": types.SimpleNamespace()}
-            script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "service.py"
+            script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "service.py"
             with patch.dict(sys.modules, modules), patch.dict("os.environ", {"GODEBUG": "tlskyber=0"}), \
                  patch("subprocess.Popen", side_effect=lambda *a, **kw: calls.append(kw) or Child()), \
                  patch("os.access", return_value=True):

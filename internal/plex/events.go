@@ -10,12 +10,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// LibraryEvent is only a hint. Never trust notification paths or metadata.
-type LibraryEvent struct {
-	Section string
-	Deleted bool
-}
-
 func libraryEvents(b []byte, emit func(LibraryEvent)) {
 	type entry struct {
 		Identifier, MetadataState string
@@ -56,7 +50,7 @@ func libraryEvents(b []byte, emit func(LibraryEvent)) {
 		if !validKey(section) {
 			section = ""
 		}
-		emit(LibraryEvent{section, state == "9"})
+		emit(LibraryEvent{Section: section, Deleted: state == "9"})
 	}
 }
 
@@ -76,7 +70,7 @@ func (a API) Watch(ctx context.Context, s Server, connected func(), emit func(Li
 		h := http.Header{}
 		h.Set("X-Plex-Token", s.AccessToken)
 		h.Set("X-Plex-Client-Identifier", a.id)
-		h.Set("X-Plex-Product", "PlexBridge for Kodi")
+		h.Set("X-Plex-Product", "CineBridge for Kodi")
 		h.Set("Accept", "application/json")
 		dialer := websocket.Dialer{HandshakeTimeout: 6 * time.Second}
 		if transport, ok := a.http.Transport.(*http.Transport); ok {

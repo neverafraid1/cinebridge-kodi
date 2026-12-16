@@ -26,7 +26,7 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/library/metadata/5":
-			fmt.Fprint(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"5","type":"movie","title":"Sample","guid":"plex://movie/test","Guid":[{"id":"imdb://tt123"}],"duration":10000,"viewOffset":1200,"rating":7.5,"Rating":[{"type":"audience","value":7.2}],"Media":[{"id":7,"container":"mkv","width":"1920","height":1080,"videoCodec":"h264","audioCodec":"aac","audioChannels":"2","Part":[{"key":"/library/parts/4/123/file.mkv","Stream":[{"id":3,"streamType":2,"language":"English"},{"id":4,"streamType":3,"codec":"srt","key":"/library/streams/99"}]}]},{"id":8,"Part":[{"key":"/evil"}]}]}]}}`)
+			fmt.Fprint(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"5","type":"movie","title":"Sample","Image":[{"type":"clearLogo","url":"/library/metadata/5/clearLogo/99"}],"guid":"plex://movie/test","Guid":[{"id":"imdb://tt123"}],"duration":10000,"viewOffset":1200,"rating":7.5,"Rating":[{"type":"audience","value":7.2}],"Media":[{"id":7,"container":"mkv","width":"1920","height":1080,"videoCodec":"h264","audioCodec":"aac","audioChannels":"2","Part":[{"key":"/library/parts/4/123/file.mkv","Stream":[{"id":3,"streamType":2,"language":"English"},{"id":4,"streamType":3,"codec":"srt","key":"/library/streams/99"}]}]},{"id":8,"Part":[{"key":"/evil"}]}]}]}}`)
 		case "/library/streams/99":
 			fmt.Fprint(w, "subtitle text")
 		case "/library/metadata/5/thumb/12":
@@ -49,11 +49,11 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 	a := API{id: "client", http: upstream.Client()}
 	s := Server{ClientIdentifier: "id", AccessToken: "server-token", Connections: []Connection{{URI: upstream.URL, Local: true}}}
 	d, err := a.PlaybackDetails(context.Background(), s, "5")
-	if err != nil || len(d.Versions) != 1 || d.ViewOffset != 1200 || d.Versions[0].Streams[0].Language != "English" {
+	if err != nil || len(d.Versions) != 1 || d.ViewOffset != 1200 || d.Versions[0].Streams[0].Language != "English" || d.ClearLogo != "/library/metadata/5/clearLogo/99" {
 		t.Fatal(d, err)
 	}
 	item, err := a.ItemDetails(context.Background(), s, "5")
-	if err != nil || len(item.Media) != 2 || item.Media[0].Width != 1920 || item.Media[0].AudioChannels != 2 {
+	if err != nil || len(item.Media) != 2 || item.Media[0].Width != 1920 || item.Media[0].AudioChannels != 2 || item.ClearLogo != "/library/metadata/5/clearLogo/99" {
 		t.Fatal("missing sanitized media information", item, err)
 	}
 	selected, selectedPart, subs, err := a.SelectPlayback(context.Background(), s, "5", 7)

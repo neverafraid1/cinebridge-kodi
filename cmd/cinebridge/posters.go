@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/posters"
+)
+
+func (p *player) wakePosters() {
+	select {
+	case p.posterWake <- struct{}{}:
+	default:
+	}
+}
+func (p *player) posterMode(args []string) view {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off" && args[0] != "pause") {
+		return view{Status: "invalid"}
+	}
+	p.paused.Store(args[0] == "pause")
+	p.preload.Store(args[0] != "off")
+	p.wakePosters()
+	return view{Status: "ok"}
+}
+
+func (p *player) posterLoop(ctx context.Context, s session, api imageSource, servers <-chan media.Server) {
+	var srv media.Server
+	var paths []string
+	var batch *posters.Batch
+	// Sleep until a server, completed sync or setting change supplies work.
+	var tick <-chan time.Time
+	var next time.Time
+	var refresh bool
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case srv = <-servers:
+			refresh = true
+		case <-p.posterWake:
+			refresh = true
+		case <-tick:
+		}
+		tick = nil
+		if !p.preload.Load() || srv.ClientIdentifier != s.LastServer || srv.AccessToken == "" {
+			paths = nil
+			batch = nil
+			continue
+		}
+		if p.paused.Load() {
+			continue
+		}
+		if wait := time.Until(next); wait > 0 {
+			tick = time.After(wait)
+			continue
+		}
+		next = time.Now().Add(time.Second)
+		if batch == nil {
+			refresh = false
+			src, err := p.db.PosterPaths(ctx, s.Scope, s.LastServer)
+			if err != nil {
+				continue
+			}
+			keep := make(map[string]bool, len(src))
+			paths = nil
+			for _, path := range src {
+				if checker, ok := api.(interface{ IsPosterPath(string) bool }); ok && !checker.IsPosterPath(path) {
+					continue
+				}
+				if id := imageIDFor(api, s.Scope, s.LastServer, path); id != "" && !keep[id] {
+					keep[id] = true
+					paths = append(paths, path)
+				}
+			}
+			batch, err = p.posters.Begin(ctx, s.Scope, s.LastServer, keep)
+			if err != nil {
+				batch = nil
+				continue
+			}
+		}
+		// Skip local hits in small bursts, then download at most one poster.
+		for i := 0; i < 128 && len(paths) > 0 && ctx.Err() == nil; i++ {
+			path := paths[0]
+			id := imageIDFor(api, s.Scope, s.LastServer, path)
+			if info, e := os.Stat(p.posters.Path(s.Scope, s.LastServer, id)); e == nil && info.Size() > 0 {
+				paths = paths[1:]
+				continue
+			}
+			if !batch.Space() {
+				paths = nil
+				break
+			}
+			paths = paths[1:]
+			if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
+				if errors.Is(err, posters.ErrSpace) || errors.Is(err, media.ErrUnavailable) || errors.Is(err, media.ErrUnauthorized) {
+					paths = nil
+				}
+			}
+			break
+		}
+		if len(paths) == 0 {
+			batch = nil
+		}
+		if batch != nil || refresh {
+			tick = time.After(time.Second)
+		}
+	}
+}
+
+func (p *player) savePoster(ctx context.Context, api imageSource, srv media.Server, batch *posters.Batch, id, path string) error {
+	select {
+	case p.imageSlots <- struct{}{}:
+		defer func() { <-p.imageSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	res, err := api.OpenImage(ctx, srv, path, "GET")
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return batch.Save(ctx, id, res.Body)
+}

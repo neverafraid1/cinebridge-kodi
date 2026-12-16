@@ -44,7 +44,7 @@ class QueueTests(unittest.TestCase):
             "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=QueueDialog, DialogProgress=Progress),
             "xbmcvfs": types.SimpleNamespace(), "xbmcplugin": types.SimpleNamespace(),
         }
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
         with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", query]):
             spec = importlib.util.spec_from_file_location("queue_ui", script)
             spec.loader.exec_module(importlib.util.module_from_spec(spec))

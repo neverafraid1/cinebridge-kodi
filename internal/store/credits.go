@@ -4,19 +4,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"strings"
 )
 
 // A repeated series cast is stored once, even for hundreds of episodes.
 type details struct {
-	Ratings                          []plex.Rating
+	Ratings                          []media.Rating
 	RatingImage, AudienceRatingImage string
-	Media                            []plex.MediaInfo
+	Media                            []media.MediaInfo
 }
-type creditSet struct{ Role, GuestStar, Director, Writer, Producer []plex.Person }
+type creditSet struct{ Role, GuestStar, Director, Writer, Producer []media.Person }
 
-func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []plex.Item) error {
+func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []media.Item) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -74,7 +74,7 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []p
 }
 
 // Join by rating key, never response order. A single read covers the page.
-func (s *Store) AttachCredits(ctx context.Context, scope, server string, items []plex.Item) error {
+func (s *Store) AttachCredits(ctx context.Context, scope, server string, items []media.Item) error {
 	if len(items) == 0 {
 		return nil
 	}

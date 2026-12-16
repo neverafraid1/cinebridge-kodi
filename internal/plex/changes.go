@@ -11,9 +11,6 @@ import (
 )
 
 // Return one extra row to signal a large import without retrying other endpoints.
-const ChangeLimit = 2000
-
-type Change struct{ Kind, Key, Parent, Grandparent string }
 type identifiedTransport struct {
 	id   string
 	base http.RoundTripper
@@ -28,7 +25,7 @@ func (t identifiedTransport) RoundTrip(req *http.Request) (*http.Response, error
 // Changes uses plexapi's bounded updated-at iterator after our discovery and
 // identity checks. Its records only drive refreshes of our own catalogue.
 func (a API) Changes(ctx context.Context, s Server, section, kind string, since int64) ([]Change, error) {
-	if !validKey(section) || s.AccessToken == "" || since < 0 {
+	if !validKey(section) || s.AccessToken == "" || s.ClientIdentifier == "" || since < 0 {
 		return nil, ErrUnavailable
 	}
 	typ := map[string]int{"movie": 1, "show": 2, "season": 3, "episode": 4}[kind]

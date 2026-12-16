@@ -1,4 +1,4 @@
-// Package store holds PlexBridge's own media catalogue. It never touches Kodi's database.
+// Package store holds CineBridge's own media catalogue. It never touches Kodi's database.
 package store
 
 import (
@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
-	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
 	_ "modernc.org/sqlite"
 )
 
@@ -101,7 +101,7 @@ func Open(dir string) (*Store, error) {
 }
 func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
 func valid(l List) bool {
-	return l.Scope != "" && l.Server != "" && (plex.Query{Kind: l.Kind, Key: l.Key, Size: 1}).Valid()
+	return l.Scope != "" && l.Server != "" && (media.Query{Kind: l.Kind, Key: l.Key, Size: 1}).Valid()
 }
 func (s *Store) Begin(ctx context.Context, l List) (*Scan, error) {
 	if !valid(l) {
@@ -116,10 +116,10 @@ func (s *Store) Begin(ctx context.Context, l List) (*Scan, error) {
 
 type Batch struct {
 	Scan  *Scan
-	Items []plex.Item
+	Items []media.Item
 }
 
-func (s *Store) Append(ctx context.Context, scan *Scan, items []plex.Item) error {
+func (s *Store) Append(ctx context.Context, scan *Scan, items []media.Item) error {
 	return s.AppendBatch(ctx, []Batch{{Scan: scan, Items: items}})
 }
 
@@ -188,26 +188,26 @@ func (s *Store) Abort(ctx context.Context, scan *Scan) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation)
 	return err
 }
-func (s *Store) Page(ctx context.Context, l List, start, size int) (plex.Page, error) {
+func (s *Store) Page(ctx context.Context, l List, start, size int) (media.Page, error) {
 	return s.page(ctx, l, start, size, "")
 }
 
-func (s *Store) page(ctx context.Context, l List, start, size int, focus string) (plex.Page, error) {
-	if !valid(l) || start < 0 || size < 1 || size > plex.PageSize {
-		return plex.Page{}, errors.New("invalid page")
+func (s *Store) page(ctx context.Context, l List, start, size int, focus string) (media.Page, error) {
+	if !valid(l) || start < 0 || size < 1 || size > media.PageSize {
+		return media.Page{}, errors.New("invalid page")
 	}
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return plex.Page{}, err
+		return media.Page{}, err
 	}
 	defer tx.Rollback()
 	var gen string
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT generation,count FROM lists WHERE scope=? AND server=? AND kind=? AND key=?`, l.Scope, l.Server, l.Kind, l.Key).Scan(&gen, &count); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return plex.Page{}, ErrMissing
+			return media.Page{}, ErrMissing
 		}
-		return plex.Page{}, err
+		return media.Page{}, err
 	}
 	// Resolve the target and read the surrounding page in the same snapshot.
 	if focus != "" && count > 0 && (l.Kind == "episode" || l.Kind == "season") {
@@ -225,19 +225,19 @@ func (s *Store) page(ctx context.Context, l List, start, size int, focus string)
           CASE WHEN json_extract(data,'$.viewOffset')>0 THEN json_extract(data,'$.lastViewedAt') END DESC,
           position LIMIT 1`, l.Scope, l.Server, l.Kind, l.Key, gen, focus).Scan(&position, &focus)
 		if err != nil {
-			return plex.Page{}, err
+			return media.Page{}, err
 		}
 		start = max(0, min(count-size, position-size/2))
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT data FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=? AND position>=? ORDER BY position LIMIT ?`, l.Scope, l.Server, l.Kind, l.Key, gen, start, size)
 	if err != nil {
-		return plex.Page{}, err
+		return media.Page{}, err
 	}
 	defer rows.Close()
-	p := plex.Page{Items: []plex.Item{}, Start: start, Size: size, Total: &count, FocusKey: focus}
+	p := media.Page{Items: []media.Item{}, Start: start, Size: size, Total: &count, FocusKey: focus}
 	for rows.Next() {
 		var raw []byte
-		var item plex.Item
+		var item media.Item
 		if err = rows.Scan(&raw); err != nil {
 			return p, err
 		}
@@ -384,7 +384,7 @@ func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]pr
 
 // UpdateWatchState updates all cached appearances of an item without replacing its metadata.
 func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string, state progress.Snapshot) error {
-	return s.updateItems(ctx, scope, server, key, func(item *plex.Item) {
+	return s.updateItems(ctx, scope, server, key, func(item *media.Item) {
 		item.ViewOffset = state.Offset
 		item.ViewCount = state.Count
 		item.LastViewedAt = state.LastViewed
@@ -396,12 +396,12 @@ func (s *Store) UpdateUserRating(ctx context.Context, scope, server, key string,
 	if rating < -1 || rating > 10 {
 		return errors.New("invalid rating")
 	}
-	return s.updateItems(ctx, scope, server, key, func(item *plex.Item) {
+	return s.updateItems(ctx, scope, server, key, func(item *media.Item) {
 		item.UserRating = float64(max(0, rating))
 	})
 }
 
-func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*plex.Item)) error {
+func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*media.Item)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -431,7 +431,7 @@ func (s *Store) updateItems(ctx context.Context, scope, server, key string, chan
 	}
 	rows.Close()
 	for _, r := range records {
-		var item plex.Item
+		var item media.Item
 		if err = json.Unmarshal(r.data, &item); err != nil {
 			return err
 		}

@@ -12,19 +12,19 @@ from unittest.mock import patch
 
 class BridgePaths(unittest.TestCase):
     def test_short_and_long_profile_paths(self):
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "bridge.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "bridge.py"
         with patch.dict(sys.modules, {"xbmcaddon": types.SimpleNamespace(), "xbmcvfs": types.SimpleNamespace()}):
             spec = importlib.util.spec_from_file_location("bridge_test", script)
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
             self.assertEqual(module.socket_path("/tmp/profile"), "/tmp/profile/service.sock")
             profile = "/tmp/" + "x" * 120
             digest = hashlib.sha256(os.fsencode(profile)).hexdigest()
-            expected = os.path.join(tempfile.gettempdir(), f"plexbridge-{os.getuid()}", digest + ".sock")
+            expected = os.path.join(tempfile.gettempdir(), f"cinebridge-{os.getuid()}", digest + ".sock")
             self.assertEqual(module.socket_path(profile), expected)
             self.assertLessEqual(len(os.fsencode(expected)), 107)
 
     def test_only_retry_pre_dispatch_refusal(self):
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "bridge.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "bridge.py"
         with patch.dict(sys.modules, {"xbmcaddon": types.SimpleNamespace(), "xbmcvfs": types.SimpleNamespace()}):
             spec = importlib.util.spec_from_file_location("bridge_retry_test", script)
             bridge = importlib.util.module_from_spec(spec)
@@ -46,7 +46,7 @@ class BridgePaths(unittest.TestCase):
             self.assertEqual(connect.call_count, 6)
 
     def test_no_resend_after_broken_pipe(self):
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "bridge.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "bridge.py"
         addon = types.SimpleNamespace(getAddonInfo=lambda _: "/tmp/profile")
         with patch.dict(sys.modules, {"xbmcaddon": types.SimpleNamespace(Addon=lambda: addon),
                                       "xbmcvfs": types.SimpleNamespace(translatePath=str)}):

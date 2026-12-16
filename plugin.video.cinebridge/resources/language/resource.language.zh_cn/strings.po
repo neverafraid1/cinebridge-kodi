@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "#32000"
+msgid "Media libraries"
+msgstr "媒体库"
+
+msgctxt "#32001"
+msgid "Library sync"
+msgstr "同步范围"
+
+msgctxt "#32002"
+msgid "Choose which libraries to sync on the current server. Other libraries remain available online."
+msgstr "选择当前服务器上要同步的媒体库。其他库仍可在线浏览。"
+
+msgctxt "#32003"
+msgid "Preload movie and TV show posters"
+msgstr "预下载电影和电视剧海报"
+
+msgctxt "#32004"
+msgid "CineBridge saves small posters for synced libraries while idle (512 MiB maximum). Pauses during playback or below 1 GiB free. Existing posters remain when disabled."
+msgstr "空闲时将已同步库的海报缩略图保存到 CineBridge 目录，最多 512 MiB。播放时或剩余空间不足 1 GiB 时暂停。关闭后停止预下载，保留已有图片。"
+
+msgctxt "#32005"
+msgid "Cinema"
+msgstr "影院"
+
+msgctxt "#32006"
+msgid "Open Cinema when Kodi starts"
+msgstr "Kodi 启动后进入影院"
+
+msgctxt "#32007"
+msgid "Open CineBridge once the home screen is ready. Playback will not be interrupted."
+msgstr "首页就绪后自动打开 CineBridge，不打断播放。"
+
+msgctxt "#32008"
+msgid "Library posters per row"
+msgstr "媒体库每行海报数"
+
+msgctxt "#32009"
+msgid "Choose how many posters are displayed per row in the Cinema poster wall (6 to 10)."
+msgstr "设置影院海报墙每行显示的海报数量（6 到 10 列），海报大小将自动适配。"

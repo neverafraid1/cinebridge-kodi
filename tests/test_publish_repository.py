@@ -21,7 +21,7 @@ class PublishRepository(unittest.TestCase):
             git("remote", "add", "origin", str(remote))
             for name in ("publish_repository.py", "repository_build.py"):
                 shutil.copy(source / name, checkout)
-            for name in ("plugin.video.plexbridge", "repository.plexbridge"):
+            for name in ("plugin.video.cinebridge", "repository.cinebridge"):
                 (checkout / name).mkdir()
                 shutil.copy(source / name / "addon.xml", checkout / name)
             (checkout / "package.py").write_text('''from pathlib import Path
@@ -30,10 +30,10 @@ Path("dist").mkdir(exist_ok=True)
 b = bytearray(64)
 b[:4] = b"\\x7fELF"
 struct.pack_into("<H", b, 18, 183)
-with zipfile.ZipFile("dist/plexbridge-linux-arm64.zip", "w") as z:
-    z.write("plugin.video.plexbridge/addon.xml")
-    z.writestr("plugin.video.plexbridge/icon.png", b"icon")
-    z.writestr("plugin.video.plexbridge/plexbridge", b)
+with zipfile.ZipFile("dist/cinebridge-linux-arm64.zip", "w") as z:
+    z.write("plugin.video.cinebridge/addon.xml")
+    z.writestr("plugin.video.cinebridge/icon.png", b"icon")
+    z.writestr("plugin.video.cinebridge/cinebridge", b)
 ''')
             (checkout / ".gitignore").write_text("dist/\n")
             git("add", ".")
@@ -43,7 +43,7 @@ with zipfile.ZipFile("dist/plexbridge-linux-arm64.zip", "w") as z:
                 return subprocess.run(["python3", "publish_repository.py"], cwd=checkout, capture_output=True, text=True)
             self.assertEqual(publish().returncode, 0)
             self.assertIn("already published", publish().stderr)
-            manifest = checkout / "plugin.video.plexbridge" / "addon.xml"
+            manifest = checkout / "plugin.video.cinebridge" / "addon.xml"
             version = ET.parse(manifest).getroot().get("version")
             next_version = version + ".1"
             manifest.write_text(manifest.read_text().replace('version="' + version + '"', 'version="' + next_version + '"', 1))
@@ -57,8 +57,8 @@ with zipfile.ZipFile("dist/plexbridge-linux-arm64.zip", "w") as z:
             git("push", "-q", "origin", "main")
             self.assertIn("must be newer", publish().stderr)
             files = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "gh-pages")
-            self.assertIn("plugin.video.plexbridge/plugin.video.plexbridge-" + version + ".zip", files)
-            self.assertIn("plugin.video.plexbridge/plugin.video.plexbridge-" + next_version + ".zip", files)
+            self.assertIn("plugin.video.cinebridge/plugin.video.cinebridge-" + version + ".zip", files)
+            self.assertIn("plugin.video.cinebridge/plugin.video.cinebridge-" + next_version + ".zip", files)
 
 
 if __name__ == "__main__":

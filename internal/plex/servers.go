@@ -11,29 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
-
-type Connection struct {
-	URI          string
-	Local, Relay bool
-}
-
-type Server struct {
-	Name, ClientIdentifier, Provides, AccessToken string
-	Presence                                      *bool
-	HTTPSRequired                                 bool
-	Connections                                   []Connection
-}
-
-type Section struct {
-	Key              string `json:"key"`
-	Title            string `json:"title"`
-	Type             string `json:"type"`
-	UpdatedAt        int64  `json:"updatedAt,omitempty"`
-	ScannedAt        int64  `json:"scannedAt,omitempty"`
-	ContentChangedAt int64  `json:"contentChangedAt,omitempty"`
-	Refreshing       bool   `json:"refreshing,omitempty"`
-}
 
 type API struct {
 	id, resources string
@@ -49,7 +29,7 @@ func httpClient() *http.Client {
 
 func identify(req *http.Request, id string) {
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Plex-Product", "PlexBridge for Kodi")
+	req.Header.Set("X-Plex-Product", "CineBridge for Kodi")
 	req.Header.Set("X-Plex-Version", "0.3.0")
 	req.Header.Set("X-Plex-Client-Identifier", id)
 }
@@ -58,8 +38,6 @@ func NewAPI(id string) API {
 	return API{id, "https://clients.plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1", httpClient()}
 }
 
-var ErrUnauthorized = errors.New("not authorized")
-var ErrUnavailable = errors.New("unavailable")
 var errNotFound = errors.New("not found")
 
 func (a API) get(ctx context.Context, endpoint, token string, out any, page *Query) (http.Header, error) {
@@ -134,6 +112,7 @@ func (a API) Servers(ctx context.Context, accountToken string) ([]Server, error)
 		for kind := range strings.SplitSeq(d.Provides, ",") {
 			if strings.TrimSpace(kind) == "server" {
 				seen[d.ClientIdentifier] = true
+				d.Provider = media.ProviderPlex
 				servers = append(servers, d)
 				break
 			}

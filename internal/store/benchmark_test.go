@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
 
 func BenchmarkPageLargeLibrary(b *testing.B) {
@@ -21,9 +21,9 @@ func BenchmarkPageLargeLibrary(b *testing.B) {
 		b.Fatal(err)
 	}
 	for start := 0; start < 100000; start += 500 {
-		items := make([]plex.Item, 500)
+		items := make([]media.Item, 500)
 		for i := range items {
-			items[i] = plex.Item{RatingKey: fmt.Sprint(start + i + 1), Type: "movie", Title: fmt.Sprintf("Movie %06d", start+i)}
+			items[i] = media.Item{RatingKey: fmt.Sprint(start + i + 1), Type: "movie", Title: fmt.Sprintf("Movie %06d", start+i)}
 		}
 		if err = db.Append(ctx, scan, items); err != nil {
 			b.Fatal(err)

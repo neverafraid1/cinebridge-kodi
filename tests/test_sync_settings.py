@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 class LibrarySettings(unittest.TestCase):
     def test_selection_and_cancel(self):
-        addon = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        addon = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
         for choice, result, expected in [
             (1, [0], ("selected", "7")), (1, [], None), (1, None, None),
             (-1, None, None), (0, None, ("all",)), (2, None, ("none",)),

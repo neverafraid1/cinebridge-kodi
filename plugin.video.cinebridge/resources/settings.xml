@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<settings version="1">
+  <section id="plugin.video.cinebridge">
+    <category id="library" label="32000">
+      <group id="1">
+        <setting id="sync_settings" type="action" label="32001" help="32002">
+          <level>0</level>
+          <data>RunPlugin(plugin://plugin.video.cinebridge/?action=sync_settings)</data>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="prefetch_posters" type="boolean" label="32003" help="32004">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
+    <category id="cinema" label="32005">
+      <group id="1">
+        <setting id="cinema_startup" type="boolean" label="32006" help="32007">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="wall_columns" type="integer" label="32008" help="32009">
+          <level>0</level>
+          <default>7</default>
+          <constraints>
+            <minimum>6</minimum>
+            <step>1</step>
+            <maximum>10</maximum>
+          </constraints>
+          <control type="spinner" format="integer"/>
+        </setting>
+      </group>
+    </category>
+  </section>
+</settings>

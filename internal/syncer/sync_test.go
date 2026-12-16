@@ -6,29 +6,29 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
-	"github.com/neverafraid1/plexbridge-kodi/internal/store"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 )
 
 type fake struct{ fail bool }
 
-func (f fake) Sections(context.Context, plex.Server) ([]plex.Section, error) {
-	return []plex.Section{{Key: "1", Type: "show"}}, nil
+func (f fake) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "show"}}, nil
 }
-func (f fake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (f fake) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	if f.fail && q.Kind == "season" {
-		return plex.Page{}, errors.New("offline")
+		return media.Page{}, errors.New("offline")
 	}
-	var item plex.Item
+	var item media.Item
 	switch q.Kind {
 	case "show":
-		item = plex.Item{RatingKey: "2", Type: "show", Title: "show"}
+		item = media.Item{RatingKey: "2", Type: "show", Title: "show"}
 	case "season":
-		item = plex.Item{RatingKey: "3", Type: "season", Title: "season"}
+		item = media.Item{RatingKey: "3", Type: "season", Title: "season"}
 	case "episode":
-		item = plex.Item{RatingKey: "4", Type: "episode", Title: "episode"}
+		item = media.Item{RatingKey: "4", Type: "episode", Title: "episode"}
 	}
-	return plex.Page{Items: []plex.Item{item}, Size: q.Size}, nil
+	return media.Page{Items: []media.Item{item}, Size: q.Size}, nil
 }
 func TestTreeAndFailedRefresh(t *testing.T) {
 	ctx := context.Background()
@@ -37,7 +37,7 @@ func TestTreeAndFailedRefresh(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
-	s := plex.Server{ClientIdentifier: "server"}
+	s := media.Server{ClientIdentifier: "server"}
 	stats, e := Run(ctx, fake{}, db, "account", s)
 	if e != nil || stats.Lists != 3 || stats.Items != 3 {
 		t.Fatal(stats, e)
@@ -63,13 +63,13 @@ type countedSource struct {
 
 type refreshingSource struct{ pages []string }
 
-func (f *refreshingSource) Sections(context.Context, plex.Server) ([]plex.Section, error) {
-	return []plex.Section{{Key: "1", Type: "movie", Refreshing: true}, {Key: "2", Type: "movie"}}, nil
+func (f *refreshingSource) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "movie", Refreshing: true}, {Key: "2", Type: "movie"}}, nil
 }
 
-func (f *refreshingSource) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (f *refreshingSource) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	f.pages = append(f.pages, q.Key)
-	return plex.Page{Items: []plex.Item{{RatingKey: "7", Type: "movie"}}, Size: q.Size}, nil
+	return media.Page{Items: []media.Item{{RatingKey: "7", Type: "movie"}}, Size: q.Size}, nil
 }
 
 func TestRefreshingSectionDoesNotBlockOthers(t *testing.T) {
@@ -80,7 +80,7 @@ func TestRefreshingSectionDoesNotBlockOthers(t *testing.T) {
 	}
 	defer db.Close()
 	src := &refreshingSource{}
-	stats, err := Run(ctx, src, db, "account", plex.Server{ClientIdentifier: "server"})
+	stats, err := Run(ctx, src, db, "account", media.Server{ClientIdentifier: "server"})
 	if err == nil || stats.Lists != 1 || len(src.pages) != 1 || src.pages[0] != "2" {
 		t.Fatalf("refresh should be reported after syncing other libraries: stats=%+v pages=%v err=%v", stats, src.pages, err)
 	}
@@ -90,12 +90,12 @@ func TestRefreshingSectionDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
-func (f *countedSource) Sections(context.Context, plex.Server) ([]plex.Section, error) {
-	return []plex.Section{{Key: "1", Type: "movie", ContentChangedAt: f.marker}}, nil
+func (f *countedSource) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "movie", ContentChangedAt: f.marker}}, nil
 }
-func (f *countedSource) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (f *countedSource) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	f.pages++
-	return plex.Page{Items: []plex.Item{{RatingKey: "7", Type: "movie", Title: "film"}}, Size: q.Size}, nil
+	return media.Page{Items: []media.Item{{RatingKey: "7", Type: "movie", Title: "film"}}, Size: q.Size}, nil
 }
 func TestSectionChangeMarker(t *testing.T) {
 	ctx := context.Background()
@@ -105,7 +105,7 @@ func TestSectionChangeMarker(t *testing.T) {
 	}
 	defer db.Close()
 	f := &countedSource{marker: 1}
-	srv := plex.Server{ClientIdentifier: "s"}
+	srv := media.Server{ClientIdentifier: "s"}
 	if _, e = Run(ctx, f, db, "a", srv); e != nil || f.pages != 1 {
 		t.Fatal(e, f.pages)
 	}
@@ -127,33 +127,33 @@ type bulkFake struct {
 	missing  bool
 }
 
-func (f *bulkFake) Sections(context.Context, plex.Server) ([]plex.Section, error) {
-	return []plex.Section{{Key: "1", Type: "show", ContentChangedAt: 1}}, nil
+func (f *bulkFake) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "show", ContentChangedAt: 1}}, nil
 }
-func (f *bulkFake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (f *bulkFake) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	f.fallback++
 	switch q.Kind {
 	case "show":
-		return plex.Page{Items: []plex.Item{{RatingKey: "10", Type: "show", Title: "show"}, {RatingKey: "11", Type: "show", Title: "empty"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "10", Type: "show", Title: "show"}, {RatingKey: "11", Type: "show", Title: "empty"}}, Size: 50}, nil
 	case "season":
-		return plex.Page{Items: []plex.Item{{RatingKey: "20", Type: "season", Title: "season"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "20", Type: "season", Title: "season"}}, Size: 50}, nil
 	case "episode":
-		return plex.Page{Items: []plex.Item{{RatingKey: "30", Type: "episode", Title: "episode"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "30", Type: "episode", Title: "episode"}}, Size: 50}, nil
 	}
-	return plex.Page{}, nil
+	return media.Page{}, nil
 }
-func (f *bulkFake) BulkChildren(_ context.Context, _ plex.Server, section, kind string, start, size int) (plex.Page, error) {
+func (f *bulkFake) BulkChildren(_ context.Context, _ media.Server, section, kind string, start, size int) (media.Page, error) {
 	f.bulk++
 	if f.missing {
-		return plex.Page{}, errors.New("unsupported")
+		return media.Page{}, errors.New("unsupported")
 	}
 	switch kind {
 	case "season":
-		return plex.Page{Items: []plex.Item{{RatingKey: "20", ParentRatingKey: "10", Type: "season", Title: "season"}}, Size: size}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "20", ParentRatingKey: "10", Type: "season", Title: "season"}}, Size: size}, nil
 	case "episode":
-		return plex.Page{Items: []plex.Item{{RatingKey: "30", ParentRatingKey: "20", Type: "episode", Title: "episode"}}, Size: size}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "30", ParentRatingKey: "20", Type: "episode", Title: "episode"}}, Size: size}, nil
 	}
-	return plex.Page{}, nil
+	return media.Page{}, nil
 }
 func TestBulkFailureStopsWithoutIndividualRequests(t *testing.T) {
 	for _, missing := range []bool{false, true} {
@@ -165,7 +165,7 @@ func TestBulkFailureStopsWithoutIndividualRequests(t *testing.T) {
 			}
 			defer db.Close()
 			f := &bulkFake{missing: missing}
-			srv := plex.Server{ClientIdentifier: "server"}
+			srv := media.Server{ClientIdentifier: "server"}
 			_, e = Run(ctx, f, db, "a", srv)
 			if missing {
 				if e == nil || f.bulk != 1 || f.fallback != 1 {
@@ -196,25 +196,25 @@ type disappearingShow struct {
 	marker      int64
 }
 
-func (f *disappearingShow) Sections(context.Context, plex.Server) ([]plex.Section, error) {
-	return []plex.Section{{Key: "1", Type: "show", ContentChangedAt: f.marker}}, nil
+func (f *disappearingShow) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "show", ContentChangedAt: f.marker}}, nil
 }
-func (f *disappearingShow) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (f *disappearingShow) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	if f.fail {
-		return plex.Page{}, errors.New("interrupted")
+		return media.Page{}, errors.New("interrupted")
 	}
 	if f.empty {
-		return plex.Page{Items: []plex.Item{}, Size: 50}, nil
+		return media.Page{Items: []media.Item{}, Size: 50}, nil
 	}
 	switch q.Kind {
 	case "show":
-		return plex.Page{Items: []plex.Item{{RatingKey: "10", Type: "show", Title: "show"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "10", Type: "show", Title: "show"}}, Size: 50}, nil
 	case "season":
-		return plex.Page{Items: []plex.Item{{RatingKey: "20", Type: "season", Title: "season"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "20", Type: "season", Title: "season"}}, Size: 50}, nil
 	case "episode":
-		return plex.Page{Items: []plex.Item{{RatingKey: "30", Type: "episode", Title: "episode"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "30", Type: "episode", Title: "episode"}}, Size: 50}, nil
 	}
-	return plex.Page{}, nil
+	return media.Page{}, nil
 }
 func TestRemovedShowsPrunedOnlyAfterSuccessfulScan(t *testing.T) {
 	ctx := context.Background()
@@ -224,7 +224,7 @@ func TestRemovedShowsPrunedOnlyAfterSuccessfulScan(t *testing.T) {
 	}
 	defer db.Close()
 	f := &disappearingShow{marker: 1}
-	srv := plex.Server{ClientIdentifier: "s"}
+	srv := media.Server{ClientIdentifier: "s"}
 	if _, e = Run(ctx, f, db, "a", srv); e != nil {
 		t.Fatal(e)
 	}
@@ -254,33 +254,33 @@ type deltaFake struct {
 	calls            map[string]int
 }
 
-func (f *deltaFake) Sections(context.Context, plex.Server) ([]plex.Section, error) {
-	return []plex.Section{{Key: "1", Type: "show", ContentChangedAt: f.marker}}, nil
+func (f *deltaFake) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "show", ContentChangedAt: f.marker}}, nil
 }
-func (f *deltaFake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (f *deltaFake) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	f.calls[q.Kind+q.Key]++
 	switch q.Kind {
 	case "show":
-		return plex.Page{Items: []plex.Item{{RatingKey: "10", Type: "show", Title: "one"}, {RatingKey: "11", Type: "show", Title: "two"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "10", Type: "show", Title: "one"}, {RatingKey: "11", Type: "show", Title: "two"}}, Size: 50}, nil
 	case "season":
 		if q.Key == "10" {
-			return plex.Page{Items: []plex.Item{{RatingKey: "20", Type: "season", Title: "s1"}}, Size: 50}, nil
+			return media.Page{Items: []media.Item{{RatingKey: "20", Type: "season", Title: "s1"}}, Size: 50}, nil
 		}
 		if f.deleted {
-			return plex.Page{Items: []plex.Item{}, Size: 50}, nil
+			return media.Page{Items: []media.Item{}, Size: 50}, nil
 		}
-		return plex.Page{Items: []plex.Item{{RatingKey: "21", Type: "season", Title: "s2"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "21", Type: "season", Title: "s2"}}, Size: 50}, nil
 	case "episode":
-		return plex.Page{Items: []plex.Item{{RatingKey: map[string]string{"20": "30", "21": "31"}[q.Key], Type: "episode", Title: "episode"}}, Size: 50}, nil
+		return media.Page{Items: []media.Item{{RatingKey: map[string]string{"20": "30", "21": "31"}[q.Key], Type: "episode", Title: "episode"}}, Size: 50}, nil
 	}
-	return plex.Page{}, nil
+	return media.Page{}, nil
 }
-func (f *deltaFake) Changes(_ context.Context, _ plex.Server, _, kind string, _ int64) ([]plex.Change, error) {
+func (f *deltaFake) Changes(_ context.Context, _ media.Server, _, kind string, _ int64) ([]media.Change, error) {
 	if f.fail {
-		return nil, plex.ErrUnavailable
+		return nil, media.ErrUnavailable
 	}
 	if f.changed && kind == "episode" {
-		return []plex.Change{{Kind: "episode", Key: "30", Parent: "20", Grandparent: "10"}}, nil
+		return []media.Change{{Kind: "episode", Key: "30", Parent: "20", Grandparent: "10"}}, nil
 	}
 	return nil, nil
 }
@@ -292,13 +292,13 @@ func TestIncrementalRefreshAndDeletionFallback(t *testing.T) {
 	}
 	defer db.Close()
 	f := &deltaFake{marker: 1, calls: map[string]int{}}
-	srv := plex.Server{ClientIdentifier: "s"}
+	srv := media.Server{ClientIdentifier: "s"}
 	if _, e = Run(ctx, f, db, "a", srv); e != nil {
 		t.Fatal(e)
 	}
 	f.calls = map[string]int{}
 	f.fail = true
-	if _, e = Run(ctx, f, db, "a", srv); e != plex.ErrUnavailable || len(f.calls) != 0 {
+	if _, e = Run(ctx, f, db, "a", srv); e != media.ErrUnavailable || len(f.calls) != 0 {
 		t.Fatal("failed delta triggered full scan", e, f.calls)
 	}
 	f.fail = false
@@ -324,12 +324,12 @@ func TestIncrementalRefreshAndDeletionFallback(t *testing.T) {
 
 type truncated struct{ fake }
 
-func (truncated) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+func (truncated) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
 	total := 2
 	if q.Start == 0 {
-		return plex.Page{Items: []plex.Item{{RatingKey: "9", Type: "show", Title: "new"}}, Next: 1, Size: 1, Total: &total}, nil
+		return media.Page{Items: []media.Item{{RatingKey: "9", Type: "show", Title: "new"}}, Next: 1, Size: 1, Total: &total}, nil
 	}
-	return plex.Page{Start: 1, Total: &total}, nil
+	return media.Page{Start: 1, Total: &total}, nil
 }
 func TestIncompleteRefreshPreservesOldList(t *testing.T) {
 	ctx := context.Background()
@@ -338,7 +338,7 @@ func TestIncompleteRefreshPreservesOldList(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
-	srv := plex.Server{ClientIdentifier: "s"}
+	srv := media.Server{ClientIdentifier: "s"}
 	if _, e = Run(ctx, fake{}, db, "a", srv); e != nil {
 		t.Fatal(e)
 	}
@@ -373,7 +373,7 @@ func TestLibrarySelection(t *testing.T) {
 		}
 	}
 	src := &refreshingSource{}
-	srv := plex.Server{ClientIdentifier: "server"}
+	srv := media.Server{ClientIdentifier: "server"}
 	if _, e := Run(ctx, src, db, "account", srv); e != nil || len(src.pages) != 1 || src.pages[0] != "2" {
 		t.Fatal(src.pages, e)
 	}
@@ -399,7 +399,7 @@ func TestTimelineRefreshRespectsSectionAndDeletion(t *testing.T) {
 	}
 	defer db.Close()
 	f := &deltaFake{marker: 1, calls: map[string]int{}}
-	srv := plex.Server{ClientIdentifier: "s"}
+	srv := media.Server{ClientIdentifier: "s"}
 	if _, e = Run(ctx, f, db, "a", srv); e != nil {
 		t.Fatal(e)
 	}

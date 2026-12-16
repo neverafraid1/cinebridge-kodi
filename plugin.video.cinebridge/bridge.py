@@ -1,0 +1,62 @@
+"""Local connection to the backend owned by Kodi's service."""
+import json
+import hashlib
+import tempfile
+import os
+import socket
+import time
+
+import xbmcaddon
+import xbmcvfs
+
+
+def socket_path(profile):
+    path = os.path.join(profile, "service.sock")
+    if len(os.fsencode(path)) <= 100:
+        return path
+    digest = hashlib.sha256(os.fsencode(profile)).hexdigest()
+    return os.path.join(tempfile.gettempdir(), f"cinebridge-{os.getuid()}", digest + ".sock")
+
+
+def connect(action, *args, cancel=None):
+    profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
+    path = socket_path(profile)
+    payload = (json.dumps({"action": action, "args": args}) + "\n").encode()
+    # Allow a short cold start. Never resend a possibly delivered request.
+    for attempt in range(5):
+        if cancel is not None and cancel.is_set():
+            raise OSError("service stopping")
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(2)
+        try:
+            client.connect(path)
+        except (FileNotFoundError, ConnectionRefusedError):
+            client.close()
+            if attempt == 4:
+                raise
+            time.sleep(0.25)
+            continue
+        except OSError:
+            client.close()
+            raise
+        try:
+            client.sendall(payload)
+            return client
+        except OSError:
+            client.close()
+            raise
+
+
+def call(action, *args, timeout=30, cancel=None):
+    # Retry only an explicit refusal before execution. A lost reply may
+    # already have committed a change, so never repeat it automatically.
+    for delay in (0, 0.2):
+        if delay:
+            time.sleep(delay)
+        with connect(action, *args, cancel=cancel) as client:
+            client.settimeout(timeout)
+            with client.makefile("rb") as stream:
+                result = json.loads(stream.readline(8 * 1024 * 1024))
+        if result.get("status") != "overloaded":
+            return result
+    return result

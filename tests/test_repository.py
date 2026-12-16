@@ -15,20 +15,20 @@ class RepositoryBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copy(source / "repository_build.py", root)
-            for folder in ("plugin.video.plexbridge", "repository.plexbridge", "dist"):
+            for folder in ("plugin.video.cinebridge", "repository.cinebridge", "dist"):
                 (root / folder).mkdir()
-            for folder in ("plugin.video.plexbridge", "repository.plexbridge"):
+            for folder in ("plugin.video.cinebridge", "repository.cinebridge"):
                 shutil.copy(source / folder / "addon.xml", root / folder)
-            addon = ET.parse(root / "plugin.video.plexbridge" / "addon.xml").getroot()
-            repo = ET.parse(root / "repository.plexbridge" / "addon.xml").getroot()
+            addon = ET.parse(root / "plugin.video.cinebridge" / "addon.xml").getroot()
+            repo = ET.parse(root / "repository.cinebridge" / "addon.xml").getroot()
             binary = bytearray(64)
             binary[:4] = b"\x7fELF"
             struct.pack_into("<H", binary, 18, 183)
-            package = root / "dist" / "plexbridge-linux-arm64.zip"
+            package = root / "dist" / "cinebridge-linux-arm64.zip"
             with zipfile.ZipFile(package, "w") as z:
-                z.write(root / "plugin.video.plexbridge" / "addon.xml", "plugin.video.plexbridge/addon.xml")
-                z.writestr("plugin.video.plexbridge/icon.png", b"icon")
-                z.writestr("plugin.video.plexbridge/plexbridge", binary)
+                z.write(root / "plugin.video.cinebridge" / "addon.xml", "plugin.video.cinebridge/addon.xml")
+                z.writestr("plugin.video.cinebridge/icon.png", b"icon")
+                z.writestr("plugin.video.cinebridge/cinebridge", binary)
             subprocess.run(["python3", str(root / "repository_build.py")], check=True, capture_output=True)
             out = root / "dist" / "repository-site"
             index = (out / "addons.xml").read_bytes()
@@ -38,13 +38,13 @@ class RepositoryBuild(unittest.TestCase):
             repo_zip = repo.get("id") + "-" + repo.get("version") + ".zip"
             self.assertIn(f'href="{repo_zip}">{repo_zip}</a>', (out / "index.html").read_text())
             with zipfile.ZipFile(out / repo_zip) as z:
-                manifest = ET.fromstring(z.read("repository.plexbridge/addon.xml"))
+                manifest = ET.fromstring(z.read("repository.cinebridge/addon.xml"))
             self.assertIsNotNone(manifest.find("./extension[@point='xbmc.addon.repository']/dir/info"))
             struct.pack_into("<H", binary, 18, 62)
             with zipfile.ZipFile(package, "w") as z:
-                z.write(root / "plugin.video.plexbridge" / "addon.xml", "plugin.video.plexbridge/addon.xml")
-                z.writestr("plugin.video.plexbridge/icon.png", b"icon")
-                z.writestr("plugin.video.plexbridge/plexbridge", binary)
+                z.write(root / "plugin.video.cinebridge" / "addon.xml", "plugin.video.cinebridge/addon.xml")
+                z.writestr("plugin.video.cinebridge/icon.png", b"icon")
+                z.writestr("plugin.video.cinebridge/cinebridge", binary)
             result = subprocess.run(["python3", str(root / "repository_build.py")], capture_output=True)
             self.assertNotEqual(result.returncode, 0)
 

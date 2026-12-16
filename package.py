@@ -7,14 +7,15 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 root = Path(__file__).resolve().parent
-addon = root / "plugin.video.plexbridge"
+addon = root / "plugin.video.cinebridge"
 assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
 sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "cinema.py", "presentation.py", "bridge.py", "i18n.py")]
 for path in sources[1:]:
     ast.parse(path.read_text(encoding="utf-8"))
+ET.parse(addon / "resources/settings.xml")
 sources.extend([addon / "icon.png", addon / "resources/settings.xml"])
 skin = addon / "resources/skins/Default"
-layout = skin / "1080i/PlexBridge.xml"
+layout = skin / "1080i/CineBridge.xml"
 ET.parse(layout)
 sources.extend([layout, *sorted((skin / "media").glob("*.png"))])
 for locale in ("en_gb", "zh_cn"):
@@ -23,17 +24,17 @@ out = root / "dist"
 out.mkdir(exist_ok=True)
 env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64")
 env.pop("GODEBUG", None)
-binary = out / "plexbridge"
-binary_tmp = out / ".plexbridge-build"
-archive = out / "plexbridge-linux-arm64.zip"
-archive_tmp = out / ".plexbridge-build.zip"
+binary = out / "cinebridge"
+binary_tmp = out / ".cinebridge-build"
+archive = out / "cinebridge-linux-arm64.zip"
+archive_tmp = out / ".cinebridge-build.zip"
 try:
     subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(binary_tmp),
-                    "./cmd/plexbridge"], cwd=root, check=True, env=env)
+                    "./cmd/cinebridge"], cwd=root, check=True, env=env)
     listing = subprocess.check_output([
         "go", "list", "-deps", "-f",
         "{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}{{end}}",
-        "./cmd/plexbridge"], cwd=root, env=env, text=True)
+        "./cmd/cinebridge"], cwd=root, env=env, text=True)
     modules = {tuple(line.split("|")) for line in listing.splitlines() if line}
     notices = []
     for name, version, directory in sorted(modules):
@@ -48,7 +49,7 @@ try:
     with zipfile.ZipFile(archive_tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sources:
             z.write(path, path.relative_to(root).as_posix())
-        z.write(binary_tmp, addon.name + "/plexbridge")
+        z.write(binary_tmp, addon.name + "/cinebridge")
         for path, dest in notices:
             z.write(path, addon.name + "/" + dest)
     with zipfile.ZipFile(archive_tmp) as z:

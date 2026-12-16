@@ -1,4 +1,4 @@
-module github.com/neverafraid1/plexbridge-kodi
+module github.com/neverafraid1/cinebridge-kodi
 
 go 1.27.5
 

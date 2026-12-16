@@ -5,38 +5,39 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
-	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
-	"github.com/neverafraid1/plexbridge-kodi/internal/store"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 )
 
 type Source interface {
-	Sections(context.Context, plex.Server) ([]plex.Section, error)
-	Page(context.Context, plex.Server, plex.Query) (plex.Page, error)
+	Sections(context.Context, media.Server) ([]media.Section, error)
+	Page(context.Context, media.Server, media.Query) (media.Page, error)
 }
 type Stats struct{ Lists, Items int }
 type task struct{ kind, key, section string }
 
 // Run commits each completed list independently. A partial list never replaces
 // the last complete version, even if the server fails halfway through a scan.
-func Run(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server) (Stats, error) {
+func Run(ctx context.Context, src Source, db *store.Store, scope string, srv media.Server) (Stats, error) {
 	return RunProgress(ctx, src, db, scope, srv, nil)
 }
-func RunProgress(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server, observe func(Stats)) (Stats, error) {
+func RunProgress(ctx context.Context, src Source, db *store.Store, scope string, srv media.Server, observe func(Stats)) (Stats, error) {
 	return Refresh(ctx, src, db, scope, srv, nil, observe)
 }
 
 // A nil batch runs periodic reconciliation. A deletion requires a full
 // snapshot of the affected library because updated-at queries omit tombstones.
-func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server, batch map[string]bool, observe func(Stats)) (Stats, error) {
+func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv media.Server, batch map[string]bool, observe func(Stats)) (Stats, error) {
 	var stats Stats
 	selected, _, err := db.Selection(ctx, scope, srv.ClientIdentifier)
 	if err != nil || selected != nil && len(selected) == 0 {
 		return stats, err
 	}
 	sections, err := src.Sections(ctx, srv)
-	if errors.Is(err, plex.ErrUnauthorized) {
+	if errors.Is(err, media.ErrUnauthorized) {
 		if e := db.SaveLibraries(ctx, scope, srv.ClientIdentifier, "", nil); e != nil {
 			return stats, e
 		}
@@ -62,9 +63,12 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			continue
 		}
 		scanStarted := time.Now().Unix()
+		const sectionSchema = "v2"
 		marker := ""
-		if section.ContentChangedAt > 0 || section.ScannedAt > 0 {
-			marker = fmt.Sprintf("%d/%d/%d", section.UpdatedAt, section.ScannedAt, section.ContentChangedAt)
+		if section.Marker != "" {
+			marker = sectionSchema + "/" + section.Marker
+		} else if section.ContentChangedAt > 0 || section.ScannedAt > 0 {
+			marker = fmt.Sprintf("%s/%d/%d/%d", sectionSchema, section.UpdatedAt, section.ScannedAt, section.ContentChangedAt)
 		}
 		forceFull := deleted || allDeleted
 		if delta, ok := src.(changeSource); ok && !forceFull {
@@ -72,7 +76,7 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			if e != nil {
 				return stats, e
 			}
-			if checkpoint > 0 && fullAt > 0 && time.Since(time.Unix(fullAt, 0)) < 24*time.Hour && checkpoint <= scanStarted {
+			if checkpoint > 0 && fullAt > 0 && strings.HasPrefix(oldMarker, sectionSchema+"/") && time.Since(time.Unix(fullAt, 0)) < 24*time.Hour && checkpoint <= scanStarted {
 				used, e := incremental(ctx, delta, src, db, scope, srv, section, oldMarker, marker, checkpoint, &stats, observe)
 				if e != nil {
 					return stats, e
@@ -158,7 +162,7 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 // A changed total or a premature last page must not replace a complete list.
 type pageTracker struct{ total *int }
 
-func (scan *pageTracker) check(page plex.Page, start int) error {
+func (scan *pageTracker) check(page media.Page, start int) error {
 	if page.Total != nil {
 		if scan.total != nil && *scan.total != *page.Total {
 			return errors.New("catalogue changed during scan")
@@ -175,8 +179,8 @@ func (scan *pageTracker) check(page plex.Page, start int) error {
 	return nil
 }
 
-func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan, srv plex.Server, t task, stats *Stats, observe func(Stats)) ([]task, error) {
-	q := plex.Query{Kind: t.kind, Key: t.key, Size: plex.PageSize}
+func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan, srv media.Server, t task, stats *Stats, observe func(Stats)) ([]task, error) {
+	q := media.Query{Kind: t.kind, Key: t.key, Size: media.PageSize}
 	var children []task
 	var tracker pageTracker
 	itemSeen := map[string]bool{}
@@ -210,7 +214,7 @@ func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan
 		if page.Next == 0 {
 			return children, nil
 		}
-		if page.Next <= q.Start || page.Size < 1 || page.Size > plex.PageSize {
+		if page.Next <= q.Start || page.Size < 1 || page.Size > media.PageSize {
 			return nil, errors.New("server returned invalid pagination")
 		}
 		q.Start = page.Next
@@ -219,12 +223,12 @@ func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan
 }
 
 type bulkSource interface {
-	BulkChildren(context.Context, plex.Server, string, string, int, int) (plex.Page, error)
+	BulkChildren(context.Context, media.Server, string, string, int, int) (media.Page, error)
 }
 
 // bulkLists stages a whole section's children in paged batches. The server's
 // type-specific listing avoids one HTTP request for every show and season.
-func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope string, srv plex.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
+func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope string, srv media.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
 	scans := make(map[string]*store.Scan, len(parents))
 	for _, parent := range parents {
 		scan, err := db.Begin(ctx, store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: kind, Key: parent.key, Section: section})
@@ -239,7 +243,7 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 			db.ClearUncommitted(context.Background())
 		}
 	}()
-	start, size := 0, plex.PageSize
+	start, size := 0, media.PageSize
 	seen := map[string]bool{}
 	var children []task
 	var tracker pageTracker
@@ -252,7 +256,7 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 		if err = tracker.check(page, start); err != nil {
 			return nil, err
 		}
-		groups := map[string][]plex.Item{}
+		groups := map[string][]media.Item{}
 		for _, item := range page.Items {
 			if seen[item.RatingKey] || scans[item.ParentRatingKey] == nil {
 				return nil, errors.New("inconsistent bulk list")
@@ -279,7 +283,7 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 		if page.Next == 0 {
 			break
 		}
-		if page.Next <= start || page.Size < 1 || page.Size > plex.PageSize {
+		if page.Next <= start || page.Size < 1 || page.Size > media.PageSize {
 			return nil, errors.New("invalid bulk paging")
 		}
 		start, size = page.Next, page.Size
@@ -299,24 +303,24 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 }
 
 type changeSource interface {
-	Changes(context.Context, plex.Server, string, string, int64) ([]plex.Change, error)
+	Changes(context.Context, media.Server, string, string, int64) ([]media.Change, error)
 }
 
 // Incremental changes refresh only affected lists. A periodic full scan remains
 // necessary because deleted Plex items do not appear in an updated-at query.
-func incremental(ctx context.Context, delta changeSource, src Source, db *store.Store, scope string, srv plex.Server, section plex.Section, oldMarker, marker string, checkpoint int64, stats *Stats, observe func(Stats)) (bool, error) {
+func incremental(ctx context.Context, delta changeSource, src Source, db *store.Store, scope string, srv media.Server, section media.Section, oldMarker, marker string, checkpoint int64, stats *Stats, observe func(Stats)) (bool, error) {
 	kinds := []string{"movie"}
 	if section.Type == "show" {
 		kinds = []string{"show", "season", "episode"}
 	}
-	var changes []plex.Change
+	var changes []media.Change
 	for _, kind := range kinds {
 		rows, err := delta.Changes(ctx, srv, section.Key, kind, max(0, checkpoint-3600))
 		if err != nil {
 			return false, err
 		}
 		changes = append(changes, rows...)
-		if len(changes) > plex.ChangeLimit {
+		if len(changes) > media.ChangeLimit {
 			return false, nil
 		}
 	}

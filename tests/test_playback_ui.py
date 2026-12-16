@@ -48,7 +48,7 @@ class PlaybackUI(unittest.TestCase):
                        "xbmcaddon": types.SimpleNamespace(Addon=Addon),
                        "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=RatingDialog),
                        "xbmcvfs": types.SimpleNamespace(), "xbmcplugin": types.SimpleNamespace()}
-            script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+            script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
             with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=rate&server=a&key=1"]):
                 spec = importlib.util.spec_from_file_location("rating_ui", script)
                 spec.loader.exec_module(importlib.util.module_from_spec(spec))
@@ -60,7 +60,7 @@ class PlaybackUI(unittest.TestCase):
                    ("xbmc", "xbmcgui", "xbmcaddon", "xbmcplugin", "xbmcvfs", "bridge", "i18n")}
         call = modules["bridge"].call
         call.return_value = {"status": "prepared", "url": "http://127.0.0.1/x"}
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
         with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
             spec = importlib.util.spec_from_file_location("single_playback", script)
             spec.loader.exec_module(importlib.util.module_from_spec(spec))
@@ -80,7 +80,7 @@ class PlaybackUI(unittest.TestCase):
                    "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=CancelDialog),
                    "xbmcvfs": types.SimpleNamespace(),
                    "xbmcplugin": types.SimpleNamespace(setResolvedUrl=lambda *args: resolved.append(args))}
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
         with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
             spec = importlib.util.spec_from_file_location("cancel_resume_ui", script)
             spec.loader.exec_module(importlib.util.module_from_spec(spec))
@@ -102,7 +102,7 @@ class PlaybackUI(unittest.TestCase):
                    "xbmcvfs": types.SimpleNamespace(),
                    "xbmcplugin": types.SimpleNamespace(setResolvedUrl=lambda *args: events.append(args),
                                                          endOfDirectory=lambda *a, **k: self.fail("play ended directory"))}
-        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
         with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
             spec = importlib.util.spec_from_file_location("playback_ui", script)
             module = importlib.util.module_from_spec(spec)

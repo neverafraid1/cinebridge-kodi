@@ -23,7 +23,7 @@ def version_key(value):
 
 
 changes = git("status", "--porcelain", "--untracked-files=all").splitlines()
-if any(line != "?? PLAN.md" for line in changes):
+if any(line not in ("?? PLAN.md", "?? docs/AGY_HANDOFF.md") for line in changes):
     raise SystemExit("Commit or remove all release source changes before publishing.")
 head = git("rev-parse", "HEAD")
 remote_main = git("ls-remote", "--heads", "origin", "refs/heads/main").split()
@@ -34,12 +34,12 @@ name, email = git("config", "user.name"), git("config", "user.email")
 subprocess.run(["python3", "package.py"], cwd=root, check=True)
 subprocess.run(["python3", "repository_build.py"], cwd=root, check=True)
 site = root / "dist" / "repository-site"
-addon = ET.parse(root / "plugin.video.plexbridge" / "addon.xml").getroot()
-repo = ET.parse(root / "repository.plexbridge" / "addon.xml").getroot()
+addon = ET.parse(root / "plugin.video.cinebridge" / "addon.xml").getroot()
+repo = ET.parse(root / "repository.cinebridge" / "addon.xml").getroot()
 addon_zip = Path(addon.get("id")) / (addon.get("id") + "-" + addon.get("version") + ".zip")
 assets = [Path(addon.get("id")) / node.text for node in addon.findall("./extension/assets/*")]
 repo_zip = repo.get("id") + "-" + repo.get("version") + ".zip"
-with tempfile.TemporaryDirectory(prefix="plexbridge-publish-") as tmp:
+with tempfile.TemporaryDirectory(prefix="cinebridge-publish-") as tmp:
     checkout = Path(tmp) / "site"
     existing = git("ls-remote", "--heads", "origin", "refs/heads/gh-pages")
     if existing:
@@ -56,14 +56,17 @@ with tempfile.TemporaryDirectory(prefix="plexbridge-publish-") as tmp:
     if (checkout / addon_zip).exists():
         raise SystemExit("This version is already published; increase the add-on version first.")
     if existing:
-        old = ET.parse(checkout / "addons.xml").find("./addon[@id='plugin.video.plexbridge']")
-        if old is None or version_key(addon.get("version")) <= version_key(old.get("version")):
+        tree = ET.parse(checkout / "addons.xml").getroot()
+        if tree.tag != "addons":
+            raise SystemExit("Existing addons.xml is malformed.")
+        old = tree.find("./addon[@id='plugin.video.cinebridge']")
+        if old is not None and version_key(addon.get("version")) <= version_key(old.get("version")):
             raise SystemExit("Release version must be newer than the published version.")
     for relative in (Path("index.html"), Path("addons.xml"), Path("addons.xml.md5"), Path(".nojekyll"), Path(repo_zip), addon_zip, *assets):
         target = checkout / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(site / relative, target)
     git("add", "--", "index.html", "addons.xml", "addons.xml.md5", ".nojekyll", repo_zip, str(addon_zip), *map(str, assets), cwd=checkout)
-    git("-c", "user.name=" + name, "-c", "user.email=" + email, "commit", "-m", "Publish PlexBridge " + addon.get("version"), cwd=checkout)
+    git("-c", "user.name=" + name, "-c", "user.email=" + email, "commit", "-m", "Publish CineBridge " + addon.get("version"), cwd=checkout)
     subprocess.run(["git", "push", "origin", "gh-pages"], cwd=checkout, check=True)
-print("Published PlexBridge", addon.get("version"))
+print("Published CineBridge", addon.get("version"))

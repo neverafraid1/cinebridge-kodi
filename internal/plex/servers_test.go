@@ -274,7 +274,7 @@ func TestGenresAndFilteredSection(t *testing.T) {
 		}
 	}
 	q := Query{Kind: "movie", Key: "1", Size: 50, Filter: "watched"}
-	if !strings.Contains(q.path(), "unwatched=0") {
+	if !strings.Contains(queryPath(q), "unwatched=0") {
 		t.Fatal("watched filter missing")
 	}
 }

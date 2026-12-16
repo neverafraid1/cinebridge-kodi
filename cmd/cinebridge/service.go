@@ -1,0 +1,308 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
+	"github.com/neverafraid1/cinebridge-kodi/internal/store"
+)
+
+type serviceRequest struct {
+	Action string   `json:"action"`
+	Args   []string `json:"args"`
+}
+
+// A lock prevents a second service from removing a live service's socket.
+func serve(ctx context.Context, dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "service.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	path, err := serviceSocketPath(dir)
+	if err != nil {
+		return err
+	}
+	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	defer os.Remove(path)
+	if err = os.Chmod(path, 0600); err != nil {
+		return err
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	player, err := newPlayer(db, dir)
+	if err != nil {
+		return err
+	}
+	defer player.close()
+	var cache discovery
+	player.discovery = &cache
+	manager := &syncManager{player: player, db: db, progressMu: &player.locks, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
+	defer manager.stop()
+	go func() { <-ctx.Done(); listener.Close() }()
+	registry := sessions{parent: ctx}
+	var linking sync.Mutex
+	// Migrate pre-scope sessions before accepting concurrent readers.
+	if old, e := readSession(dir); e == nil && old.Token != "" && old.ClientID != "" && old.Scope == "" {
+		old.Scope, err = randomID()
+		if err != nil {
+			return err
+		}
+		if err = save(filepath.Join(dir, "session.json"), old); err != nil {
+			return err
+		}
+	}
+	if current, e := readSession(dir); e == nil {
+		manager.start(ctx, current)
+	}
+	limits := newLimits()
+	sockets := make(chan struct{}, 8)
+	var clients sync.WaitGroup
+	defer clients.Wait()
+	for {
+		conn, e := listener.Accept()
+		if e != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return e
+		}
+		select {
+		case sockets <- struct{}{}:
+		case <-ctx.Done():
+			conn.Close()
+			return nil
+		}
+		clients.Add(1)
+		go func() {
+			defer clients.Done()
+			defer func() { <-sockets }()
+			defer conn.Close()
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var request serviceRequest
+			if json.NewDecoder(io.LimitReader(conn, 8192)).Decode(&request) != nil {
+				return
+			}
+			conn.SetReadDeadline(time.Time{})
+			release := limits.admit(request.Action)
+			if release == nil {
+				conn.SetWriteDeadline(time.Now().Add(time.Second))
+				json.NewEncoder(conn).Encode(view{Status: "overloaded"})
+				return
+			}
+			defer release()
+			requestCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
+			conn.SetWriteDeadline(time.Now().Add(90 * time.Second))
+			if request.Action == "link" {
+				conn.SetWriteDeadline(time.Time{})
+			}
+			if requestCtx.Err() != nil {
+				return
+			}
+			enc := json.NewEncoder(conn)
+			g := registry.begin()
+			stop := context.AfterFunc(g.ctx, func() { cancel(); conn.Close() })
+			registered := true
+			defer func() {
+				if registered {
+					stop()
+					g.active.Done()
+				}
+			}()
+			if requestCtx.Err() != nil {
+				return
+			}
+			// Probe a candidate with the old account still usable. Only the local
+			// commit below retires that account's in-flight work.
+			if request.Action == "select" || request.Action == "logout" || request.Action == "reset_session" {
+				previous, _ := readSession(dir)
+				var v view
+				if request.Action == "select" {
+					v = browseWithStore(requestCtx, dir, request.Action, request.Args, db, &cache)
+					if v.Status == "sections" && db.SaveLibraries(requestCtx, previous.Scope, v.Server, v.Name, v.Sections) != nil {
+						enc.Encode(view{Status: "storage_error"})
+						return
+					}
+					if v.Status != "sections" || v.Server == previous.LastServer {
+						if v.Status == "sections" {
+							manager.ensure(ctx, requestCtx, previous, &v)
+						}
+						enc.Encode(v)
+						return
+					}
+				}
+				registered = false
+				stopped := stop()
+				g.active.Done()
+				if !stopped || requestCtx.Err() != nil {
+					return
+				}
+				result := registry.change(g, func() view {
+					if request.Action == "select" {
+						current := previous
+						current.LastServer = v.Server
+						if !manager.initialize(ctx, current, &v, true) || save(filepath.Join(dir, "session.json"), current) != nil {
+							return view{Status: "storage_error"}
+						}
+					} else {
+						previous, _ = readSession(dir)
+						v = browseWithStore(ctx, dir, request.Action, request.Args, db, &cache)
+						if v.Status != "login" {
+							return v
+						}
+					}
+					manager.stop()
+					player.clear()
+					player.clearImages()
+					if request.Action != "select" {
+						cache.clear()
+					}
+					if request.Action == "logout" && previous.Scope != "" {
+						if errors.Join(db.ClearScope(ctx, previous.Scope), player.posters.Clear(previous.Scope)) != nil {
+							return view{Status: "storage_error"}
+						}
+					}
+					if v.Status == "sections" {
+						previous.LastServer = v.Server
+						manager.start(ctx, previous)
+					}
+					return v
+				})
+				enc.Encode(result)
+				return
+			}
+			switch request.Action {
+			case "play_prepare", "play_options", "item_details", "play_event",
+				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
+				enc.Encode(player.command(requestCtx, dir, request))
+				return
+			case "avatar":
+				s, err := readSession(dir)
+				if err != nil || s.Token == "" || len(request.Args) != 1 || request.Args[0] != s.LastServer {
+					enc.Encode(view{Status: "invalid"})
+					return
+				}
+				path := player.posters.Avatar(requestCtx, s.Scope, func(ctx context.Context) (io.ReadCloser, error) {
+					prov, err := openProvider(s)
+					if err != nil {
+						return nil, err
+					}
+					return prov.Avatar(ctx, s.Token)
+				})
+				enc.Encode(map[string]string{"status": "avatar", "path": path})
+				return
+			case "poster_mode":
+				enc.Encode(player.posterMode(request.Args))
+				return
+			case "sync_options", "sync_save":
+				enc.Encode(manager.preferences(ctx, requestCtx, dir, request))
+				return
+			case "sync_status", "sync_now":
+				enc.Encode(manager.syncRequest(ctx, requestCtx, dir, request.Action == "sync_now"))
+				return
+			case "link":
+				if !linking.TryLock() {
+					enc.Encode(view{Status: "busy"})
+					return
+				}
+				defer linking.Unlock()
+				enc.Encode(view{Status: run(requestCtx, dir, conn)})
+				return
+			}
+			if request.Action == "serve" {
+				return
+			}
+			action := request.Action
+			if action == "shelf" {
+				action = "page"
+			}
+			v := browseWithStore(requestCtx, dir, action, request.Args, db, &cache)
+			if v.Status == "unavailable" || v.Status == "reauth" {
+				cache.clear()
+			}
+			if v.Status == "sections" {
+				if current, e := readSession(dir); e == nil {
+					manager.ensure(ctx, requestCtx, current, &v)
+				}
+			}
+			if v.Page != nil && v.serverRef != nil {
+				if current, e := readSession(dir); e == nil {
+					// Poster grids don't need thousands of individual portraits.
+					if request.Action == "page" && v.Status == "page" {
+						if e = db.AttachCredits(requestCtx, current.Scope, v.Server, v.Page.Items); e != nil {
+							enc.Encode(view{Status: "storage_error"})
+							return
+						}
+					}
+					prov, err := openProvider(current)
+					if err == nil {
+						var api imageSource = prov
+						if v.serverRef.AccessToken == "" {
+							api = player.artwork(dir, current)
+						}
+						if api != nil {
+							for i := range v.Page.Items {
+								player.decorate(current.Scope, api, *v.serverRef, &v.Page.Items[i])
+							}
+						}
+					}
+				}
+			}
+			enc.Encode(v)
+		}()
+	}
+}
+
+// Linux Unix-domain paths have a short limit. Long Kodi profiles use a private
+// per-user runtime directory and a stable hash rather than truncating the path.
+func serviceSocketPath(dir string) (string, error) {
+	path := filepath.Join(dir, "service.sock")
+	if len([]byte(path)) <= 100 {
+		return path, nil
+	}
+	runtimeDir := filepath.Join(os.TempDir(), fmt.Sprintf("cinebridge-%d", os.Getuid()))
+	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(runtimeDir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return "", errors.New("invalid runtime directory")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Getuid()) {
+		return "", errors.New("invalid runtime owner")
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return filepath.Join(runtimeDir, hex.EncodeToString(sum[:])+".sock"), nil
+}

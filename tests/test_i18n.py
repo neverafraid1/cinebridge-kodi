@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 class Language(unittest.TestCase):
     def test_chinese_english_and_catalogue_coverage(self):
-        root = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge"
+        root = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge"
         language = ["en"]
         xbmc = types.SimpleNamespace(ISO_639_1=1, getLanguage=lambda _: language[0])
         with patch.dict(sys.modules, {"xbmc": xbmc}):
@@ -18,7 +18,7 @@ class Language(unittest.TestCase):
             self.assertEqual(module.tr("退出登录"), "Sign out")
             language[0] = "zh"
             self.assertEqual(module.tr("退出登录"), "退出登录")
-            for filename in ("default.py", "service.py", "cinema.py"):
+            for filename in ("default.py", "service.py", "cinema.py", "presentation.py"):
                 tree = ast.parse((root / filename).read_text())
                 used = {n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call)
                         and isinstance(n.func, ast.Name) and n.func.id == "tr"
