@@ -1523,6 +1523,25 @@
                 <colordiffuse>FFF5F7FA</colordiffuse>
                 <visible>!Control.HasFocus(306)</visible>
               </control>
+              <!-- Active Audio Selection Indicator Dot -->
+              <control type="image">
+                <left>424</left>
+                <top>484</top>
+                <width>12</width>
+                <height>12</height>
+                <texture>pb-circle.png</texture>
+                <colordiffuse>FF090A0F</colordiffuse>
+                <visible>!String.IsEmpty(Window.Property(pb.has_audiochoice))</visible>
+              </control>
+              <control type="image">
+                <left>426</left>
+                <top>486</top>
+                <width>8</width>
+                <height>8</height>
+                <texture>pb-circle.png</texture>
+                <colordiffuse>FFF5C518</colordiffuse>
+                <visible>!String.IsEmpty(Window.Property(pb.has_audiochoice))</visible>
+              </control>
             </control>
 
             <!-- 307: Subtitle Circular Icon Button -->
@@ -1569,6 +1588,25 @@
                 <texture>pb-subtitle.png</texture>
                 <colordiffuse>FFF5F7FA</colordiffuse>
                 <visible>!Control.HasFocus(307)</visible>
+              </control>
+              <!-- Active Subtitle Selection Indicator Dot -->
+              <control type="image">
+                <left>500</left>
+                <top>484</top>
+                <width>12</width>
+                <height>12</height>
+                <texture>pb-circle.png</texture>
+                <colordiffuse>FF090A0F</colordiffuse>
+                <visible>!String.IsEmpty(Window.Property(pb.has_subtitlechoice))</visible>
+              </control>
+              <control type="image">
+                <left>502</left>
+                <top>486</top>
+                <width>8</width>
+                <height>8</height>
+                <texture>pb-circle.png</texture>
+                <colordiffuse>FFF5C518</colordiffuse>
+                <visible>!String.IsEmpty(Window.Property(pb.has_subtitlechoice))</visible>
               </control>
             </control>
 
@@ -1745,7 +1783,7 @@
         <control type="list" id="310">
           <left>80</left>
           <top>516</top>
-          <width>1760</width>
+          <width>1380</width>
           <height>60</height>
           <onleft>noop</onleft>
           <onright>noop</onright>
@@ -1819,6 +1857,21 @@
               <visible>!Control.HasFocus(310)</visible>
             </control>
           </focusedlayout>
+        </control>
+
+        <!-- Quiet Right-Aligned Season Progress Indicator -->
+        <control type="label">
+          <left>1480</left>
+          <top>516</top>
+          <width>352</width>
+          <height>60</height>
+          <font>font10</font>
+          <align>right</align>
+          <aligny>center</aligny>
+          <textcolor>99D4E0F0</textcolor>
+          <shadowcolor>88000000</shadowcolor>
+          <label>$INFO[Window.Property(pb.season_progress)]</label>
+          <visible>!String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.season_progress))</visible>
         </control>
 
         <control type="label">

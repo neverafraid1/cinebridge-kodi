@@ -23,6 +23,13 @@ _EN = {
     "整剧": "Series",
     "清除搜索": "Clear search",
     "连播": "Play from here",
+    "再按一次返回退出": "Press Back again to exit",
+    "插件设置": "Add-on settings",
+    "已看 {watched} / {total} 集": "{watched} / {total} watched",
+    "共 {total} 集": "{total} episodes",
+    "已看完 · {total} 集": "Watched · {total} episodes",
+    "已更新观看状态": "Watched status updated",
+    "评分已保存": "Rating saved",
 
     "本机存储读写失败。": "Local storage error.",
     "后端连续退出，已停止自动重启。": "Backend exited repeatedly. Automatic restart stopped.",

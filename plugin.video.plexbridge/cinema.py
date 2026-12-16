@@ -113,6 +113,26 @@ def card(row, control):
     return item
 
 
+def season_progress_text(season, episodes=None, total=None, complete=False):
+    count = int((season or {}).get("leafCount") or 0)
+    watched = int((season or {}).get("viewedLeafCount") or 0) if count > 0 else None
+    if count <= 0 and complete and episodes:
+        count = len(episodes)
+        watched = sum(1 for row in episodes if row.get("viewCount"))
+    elif count <= 0 and total:
+        count = int(total)
+    if count <= 0:
+        return ""
+    if watched is None:
+        return tr("共 {total} 集").format(total=count)
+    watched = max(0, min(count, watched))
+    if watched >= count:
+        return tr("已看完 · {total} 集").format(total=count)
+    if watched > 0:
+        return tr("已看 {watched} / {total} 集").format(watched=watched, total=count)
+    return tr("共 {total} 集").format(total=count)
+
+
 def read(action, *args):
     reply = bridge.call(action, *args, timeout=15)
     if reply.get("status") != ("page" if action == "shelf" else action):
@@ -127,7 +147,7 @@ class Cinema(xbmcgui.WindowXML):
         self.screen = "home"
         self.stack = []
         self.section = None
-        self.actor = self.search = self.sort = self.filter = ""
+        self.actor = self.search = self.sort = self.filter = self.genre = self.genre_title = ""
         self.actor_thumb = ""
         self.rows = {}
         self.positions = {}
@@ -136,15 +156,17 @@ class Cinema(xbmcgui.WindowXML):
         self.focus = LIBRARIES
         self.focus_request = None
         self.busy_since = 0
+        self.back_exit_until = 0
         self.alive = True
         self.ready = False
         self.initialized = False
-        self.pending_art = self.pending_hero = self.pending_wallart = None
+        self.pending_art = self.pending_hero = self.pending_wallart = self.pending_cast = None
         self.hero_art = self.detail_art = self.wall_art = ""
         self.actor_id = ""
         self.track_key = None
         self.current = None
         self.series = None
+        self.active_season = None
         self.resume_hint = {}
         self.refresh_after_play = False
         monitor = xbmc.Monitor()
@@ -179,6 +201,11 @@ class Cinema(xbmcgui.WindowXML):
                         self.wall_art = self.pending_wallart[1] or ""
                         self.text("wallart", self.wall_art)
                         self.pending_wallart = None
+                    if self.pending_cast and time.monotonic() >= self.pending_cast[0]:
+                        cast = self.pending_cast[1]
+                        self.pending_cast = None
+                        if self.screen == "detail" and cast != self.rows.get(CAST):
+                            self.bind(CAST, cast)
             finally:
                 self.alive = False
                 for future, _ in self.jobs.values():
@@ -327,8 +354,9 @@ class Cinema(xbmcgui.WindowXML):
             for key in (WALL, SEASONS, EPISODES, 301, 306):
                 if key in self.jobs:
                     self.jobs.pop(key)[0].cancel()
-            parent = (self.section, self.search, self.sort, self.filter, self.actor, self.actor_id, self.actor_thumb,
-                      self.series, self.current, self.sources.copy(),
+            parent = (self.section, self.search, self.sort, self.filter, self.genre, self.genre_title,
+                      self.actor, self.actor_id, self.actor_thumb,
+                      self.series, self.active_season, self.current, self.sources.copy(),
                       {k: (self.rows[k], self.positions[k]) for k in
                        (WALL, SEASONS, EPISODES, CAST) if k in self.rows})
             # A movie opened from a series actor must not inherit its seasons.
@@ -336,14 +364,26 @@ class Cinema(xbmcgui.WindowXML):
                 self.sources.pop(key, None)
                 if self.rows.get(key):
                     self.bind(key, [])
+        self.back_exit_until = 0
         self.stack.append((self.screen, focus, parent))
         self.screen = screen
         self.text("screen", screen)
 
     def back(self):
         if not self.stack:
-            self.alive = False
+            focus = self.getFocusId()
+            if focus in (CONTINUE, RECENT):
+                self.back_exit_until = 0
+                self.focus_on(LIBRARIES if self.rows.get(LIBRARIES) else 101)
+                return
+            now = time.monotonic()
+            if now < self.back_exit_until:
+                self.alive = False
+            else:
+                self.back_exit_until = now + 2.5
+                xbmcgui.Dialog().notification("PlexBridge", tr("再按一次返回退出"), time=2000, sound=False)
             return
+        self.back_exit_until = 0
         controls = (SEASONS, EPISODES, CAST, 301, 306) if self.screen == "detail" else (WALL,)
         self.screen, self.focus, parent = self.stack.pop()
         self.text("screen", self.screen)
@@ -353,17 +393,23 @@ class Cinema(xbmcgui.WindowXML):
             self.sources.pop(control, None)
             if control in self.rows:
                 self.bind(control, [])
-        self.pending_art = self.pending_wallart = None
+        self.pending_art = self.pending_wallart = self.pending_cast = None
         self.detail_art = ""
         self.text("art", "")
         self.text("empty", "")
         if parent:
-            (self.section, self.search, self.sort, self.filter, self.actor, self.actor_id, self.actor_thumb,
-             self.series, self.current, self.sources, lists) = parent
+            (self.section, self.search, self.sort, self.filter, self.genre, self.genre_title,
+             self.actor, self.actor_id, self.actor_thumb,
+             self.series, self.active_season, self.current, self.sources, lists) = parent
             self.wall_header()
             self.text("series", "yes" if self.series else "")
             for key, (rows, pos) in lists.items():
                 self.bind(key, rows, pos)
+            ep_src = self.sources.get(EPISODES) or {}
+            ep_rows = self.rows.get(EPISODES)
+            self.text("season_progress", season_progress_text(
+                self.active_season, ep_rows,
+                complete=bool(ep_rows) and ep_src.get("start", 0) == 0 and not ep_src.get("next")))
             self.describe(self.current, immediate_art=True)
         elif self.screen == "wall" and self.rows.get(WALL):
             pos = self.positions.get(WALL, 0)
@@ -379,7 +425,8 @@ class Cinema(xbmcgui.WindowXML):
         self.navigate("wall")
         self.actor, self.actor_id, self.actor_thumb = actor, person, thumb
         self.section = section
-        self.search, self.sort, self.filter = search, "", ""
+        self.search = search
+        self.sort = self.filter = self.genre = self.genre_title = ""
         self.reload_wall()
 
     def wall_header(self):
@@ -391,8 +438,8 @@ class Cinema(xbmcgui.WindowXML):
         action = "清除搜索" if self.section and self.search else "搜索"
         self.text("wallsearch", tr("返回" if self.actor else action))
         self.text("query", "  ·  ".join(x for x in (
-            self.search if self.section else "", tr({"title": "标题", "recent": "最近添加",
-            "rating": "评分", "year": "年份"}.get(self.sort, "")),
+            self.search if self.section else "", self.genre_title if self.section else "",
+            tr({"title": "标题", "recent": "最近添加", "rating": "评分", "year": "年份"}.get(self.sort, "")),
             tr({"watched": "已观看", "unwatched": "未观看", "progress": "继续观看"}.get(self.filter, ""))) if x))
 
     def reload_wall(self):
@@ -424,7 +471,7 @@ class Cinema(xbmcgui.WindowXML):
             if self.actor_id:
                 args += (self.actor_id,)
         else:
-            filters = (self.search, self.sort, self.filter, "") if control == WALL else ()
+            filters = (self.search, self.sort, self.filter, self.genre) if control == WALL else ()
             if not direction and control in (SEASONS, EPISODES):
                 field = "parentRatingKey" if control == SEASONS else "ratingKey"
                 filters = (src["target"].get(field) or "auto",)
@@ -488,6 +535,9 @@ class Cinema(xbmcgui.WindowXML):
             if control == SEASONS:
                 self.season(rows[pos], src["target"])
             elif control == EPISODES:
+                self.text("season_progress", season_progress_text(
+                    self.active_season, rows, page.get("total"),
+                    complete=src["start"] == 0 and not src["next"]))
                 self.describe(rows[pos], immediate_art=not self.detail_art)
                 self.focus_on(EPISODES)
             elif self.screen == "wall":
@@ -495,6 +545,8 @@ class Cinema(xbmcgui.WindowXML):
                 self.focus_on(WALL)
 
     def season(self, row, target=None):
+        self.active_season = row
+        self.text("season_progress", season_progress_text(row))
         self.text("empty", "")
         self.focus_on(SEASONS)
         self.describe(self.series)
@@ -512,8 +564,10 @@ class Cinema(xbmcgui.WindowXML):
                    "title": target.get("grandparentTitle") or target["title"],
                    "art": target.get("grandparentArt"), "thumb": target.get("grandparentThumb")}
         self.series = row if row["type"] in ("show", "season") else None
+        self.active_season = row if row["type"] == "season" else None
         self.text("series", "yes" if self.series else "")
-        self.pending_art = None
+        self.text("season_progress", season_progress_text(self.active_season))
+        self.pending_art = self.pending_cast = None
         self.detail_art = ""
         self.text("art", "")
         self.describe(row, immediate_art=True)
@@ -558,6 +612,8 @@ class Cinema(xbmcgui.WindowXML):
             self.tracks, self.version = {}, None
             self.text("audiochoice", "")
             self.text("subtitlechoice", "")
+            self.text("has_audiochoice", "")
+            self.text("has_subtitlechoice", "")
         self.media_info(row, show)
         summary = " ".join((row.get("summary") or show.get("summary") or "").split())
         plot, clipped = short_plot(summary, max_units=54, max_lines=3)
@@ -579,7 +635,13 @@ class Cinema(xbmcgui.WindowXML):
             self.pending_art = None
         cast = people(row, show)
         if cast != self.rows.get(CAST):
-            self.bind(CAST, cast)
+            if immediate_art or not self.rows.get(CAST):
+                self.pending_cast = None
+                self.bind(CAST, cast)
+            else:
+                self.pending_cast = (time.monotonic() + 0.18, cast)
+        else:
+            self.pending_cast = None
 
     def media_info(self, row, show):
         self.bind(340, badges(row, show))
@@ -600,44 +662,278 @@ class Cinema(xbmcgui.WindowXML):
             if not versions:
                 dialog.notification("PlexBridge", tr("此项目没有可直接播放的单文件版本。"))
                 return
+            def pick_version():
+                choice = dialog.select(tr("选择版本"), [facts({"Media": [v]}) for v in versions])
+                return versions[choice] if choice >= 0 else None
             version = next((v for v in versions if v["id"] == self.version), None)
             if not version and len(versions) > 1:
-                choice = dialog.select(tr("选择版本"), [facts({"Media": [v]}) for v in versions])
+                version = pick_version()
+                if not version:
+                    return
+            version = version or versions[0]
+            while True:
+                streams = [v for v in version.get("streams", []) if v["streamType"] == (2 if kind == "audio" else 3)]
+                labels = [tr("自动")] + ([tr("关闭")] if kind == "subtitle" else [])
+                ids = [""] + (["off"] if kind == "subtitle" else [])
+                for v in streams:
+                    label = v.get("displayTitle") or v.get("title") or v.get("language") or v.get("codec", "")
+                    labels.append(label + ("  ·  " + v["title"] if v.get("title") and v["title"] not in label else ""))
+                    ids.append(str(v["id"]))
+                if len(labels) == 1 and len(versions) <= 1:
+                    dialog.notification("PlexBridge", tr("无可用音轨"))
+                    return
+                if len(versions) > 1:
+                    labels.append(tr("选择版本"))
+                    ids.append("__version__")
+                previous = self.tracks.get(kind, "")
+                choice = dialog.select(tr("音轨" if kind == "audio" else "字幕"), labels,
+                                       preselect=ids.index(previous) if previous in ids else 0)
                 if choice < 0:
                     return
-                version = versions[choice]
-            version = version or versions[0]
-            streams = [v for v in version.get("streams", []) if v["streamType"] == (2 if kind == "audio" else 3)]
-            labels = [tr("自动")] + ([tr("关闭")] if kind == "subtitle" else [])
-            ids = [""] + (["off"] if kind == "subtitle" else [])
-            for v in streams:
-                label = v.get("displayTitle") or v.get("title") or v.get("language") or v.get("codec", "")
-                labels.append(label + ("  ·  " + v["title"] if v.get("title") and v["title"] not in label else ""))
-                ids.append(str(v["id"]))
-            if len(labels) == 1:
-                dialog.notification("PlexBridge", tr("无可用音轨"))
+                if ids[choice] == "__version__":
+                    picked = pick_version()
+                    if not picked:
+                        continue
+                    if picked["id"] != version["id"]:
+                        version = picked
+                        self.version = version["id"]
+                        self.tracks = {}
+                        for k in ("audio", "subtitle"):
+                            self.text(k + "choice", "")
+                            self.text("has_" + k + "choice", "")
+                        self.media_info(self.current, self.series or {})
+                    continue
+                self.version = version["id"]
+                if choice:
+                    self.tracks[kind] = ids[choice]
+                    self.text(kind + "choice", labels[choice])
+                    self.text("has_" + kind + "choice", "yes")
+                else:
+                    self.tracks.pop(kind, None)
+                    self.text(kind + "choice", "")
+                    self.text("has_" + kind + "choice", "")
+                self.media_info(self.current, self.series or {})
                 return
-            previous = self.tracks.get(kind, "")
-            choice = dialog.select(tr("音轨" if kind == "audio" else "字幕"), labels,
-                                   preselect=ids.index(previous) if previous in ids else 0)
+        self.submit(306, lambda: read("play_options", self.server, key)["versions"], choose)
+
+    def choose_genre(self):
+        if not self.section:
+            return
+        section = self.section
+        def pick(page):
+            if self.screen != "wall" or self.section != section:
+                return
+            items = page.get("items") or []
+            if not items:
+                xbmcgui.Dialog().notification("PlexBridge", tr("暂无内容"))
+                return
+            labels = [tr("全部类型")] + [entry["title"] for entry in items]
+            keys = [""] + [entry["ratingKey"] for entry in items]
+            preselect = keys.index(self.genre) if self.genre in keys else 0
+            choice = xbmcgui.Dialog().select(tr("按类型筛选"), labels, preselect=preselect)
             if choice < 0:
                 return
-            self.version = version["id"]
-            if choice:
-                self.tracks[kind] = ids[choice]
+            self.genre = keys[choice]
+            self.genre_title = "" if choice == 0 else labels[choice]
+            self.reload_wall()
+        self.submit(202, lambda: read("genres", self.server, section["type"], section["key"], "0", "50")["page"], pick)
+
+    def context_menu(self):
+        control = self.getFocusId()
+        row = None
+        if self.screen == "home" and control in (CONTINUE, RECENT):
+            row = self.selected(control)
+        elif self.screen == "wall" and control == WALL:
+            row = self.selected(WALL)
+        elif self.screen == "detail":
+            row = self.selected(EPISODES) if control == EPISODES else self.current
+        if not row or not row.get("ratingKey"):
+            return
+        kind = row.get("type")
+        actions = []
+        if self.screen in ("home", "wall"):
+            actions.append((tr("详情"), lambda: self.detail(row)))
+        if kind in ("movie", "episode"):
+            if self.screen == "home" or (self.screen == "detail" and control == EPISODES):
+                actions.append((tr("从头播放"), lambda: self.play(row, False)))
+            if self.screen == "detail" and control == EPISODES:
+                actions.append((tr("音轨"), lambda: self.choose_track("audio")))
+                actions.append((tr("字幕"), lambda: self.choose_track("subtitle")))
+            watched = bool(row.get("viewCount"))
+            actions.append((tr("标为未观看") if watched else tr("标为已观看"),
+                            lambda: self.toggle_watched(row, "unwatched" if watched else "watched", control)))
+        if kind in ("movie", "show", "episode"):
+            actions.append((tr("设置评分"), lambda: self.rate_item(row)))
+        if not actions:
+            return
+        choice = xbmcgui.Dialog().contextmenu([label for label, _ in actions])
+        if choice >= 0:
+            actions[choice][1]()
+
+    def toggle_watched(self, row, state, source_control):
+        key = row["ratingKey"]
+        def done(reply):
+            if reply.get("status") != "ok":
+                xbmcgui.Dialog().notification("PlexBridge", tr("更新观看状态失败。"))
+                return
+            row["viewCount"] = 1 if state == "watched" else 0
+            row.pop("viewOffset", None)
+            xbmcgui.Dialog().notification("PlexBridge", tr("已更新观看状态"))
+            self.load_home()
+            if self.screen == "detail" and self.current:
+                if source_control == EPISODES and self.rows.get(EPISODES):
+                    self.bind(EPISODES, self.rows[EPISODES], self.positions.get(EPISODES, 0))
+                self.describe(self.current, immediate_art=True)
+            elif self.screen == "wall" and self.rows.get(WALL):
+                self.bind(WALL, self.rows[WALL], self.positions.get(WALL, 0))
+        self.submit(301, lambda: bridge.call("watch_mark", self.server, key, state, timeout=15), done)
+
+    def rate_item(self, row):
+        key = row["ratingKey"]
+        choices = [tr("清除评分")] + [f"{value / 2:.1f} ★" for value in range(1, 11)]
+        current = row.get("userRating")
+        preselect = max(0, min(10, round(float(current) * 2))) if current else 0
+        choice = xbmcgui.Dialog().select(tr("设置评分"), choices, preselect=preselect)
+        if choice < 0:
+            return
+        score = -1 if choice == 0 else choice
+        def done(reply):
+            status = reply.get("status")
+            if status not in ("ok", "saved_cache_error"):
+                xbmcgui.Dialog().notification("PlexBridge", tr("无法保存评分。"))
+                return
+            if score < 0:
+                row.pop("userRating", None)
             else:
-                self.tracks.pop(kind, None)
-            self.text(kind + "choice", labels[choice])
-            self.media_info(self.current, self.series or {})
-        self.submit(306, lambda: read("play_options", self.server, key)["versions"], choose)
+                row["userRating"] = score / 2.0
+            xbmcgui.Dialog().notification("PlexBridge", tr("评分已保存，本地缓存稍后更新。") if status == "saved_cache_error" else tr("评分已保存"))
+            if self.screen == "detail" and self.current:
+                self.describe(self.current, immediate_art=True)
+        self.submit(301, lambda: bridge.call("rating_set", self.server, key, str(score), timeout=15), done)
+
+    def open_account_menu(self):
+        choices = [tr("同步范围"), tr("同步状态"), tr("切换服务器"), tr("插件设置")]
+        choice = xbmcgui.Dialog().select(self.home.get("name") or "PlexBridge", choices)
+        if choice == 0:
+            self.open_sync_settings()
+        elif choice == 1:
+            self.show_sync_status()
+        elif choice == 2:
+            self.switch_server()
+        elif choice == 3:
+            xbmcaddon.Addon().openSettings()
+
+    def open_sync_settings(self):
+        def pick(options):
+            dialog = xbmcgui.Dialog()
+            if options.get("status") != "sync_options":
+                dialog.notification("PlexBridge", tr("无法读取同步设置，请检查连接。"))
+                return
+            libraries = options.get("sections") or []
+            selected = options["selected"]
+            current = 0 if selected is None else (1 if selected else 2)
+            modes = [tr("全部媒体库（包括以后新增的库）"), tr("指定媒体库"), tr("仅在线浏览")]
+            choice = dialog.select(options["name"] + " · " + tr("同步范围"), modes, preselect=current)
+            if choice < 0:
+                return
+            keys = []
+            if choice == 1:
+                labels = [lib["title"] + " · " + (tr("电影") if lib["type"] == "movie" else tr("剧集"))
+                          for lib in libraries]
+                labels = [label + " #" + lib["key"] if labels.count(label) > 1 else label
+                          for label, lib in zip(labels, libraries)]
+                initial = [i for i, lib in enumerate(libraries) if selected is None or lib["key"] in selected]
+                result = dialog.multiselect(tr("选择要同步的媒体库"), labels, preselect=initial)
+                if result is None:
+                    return
+                if not result:
+                    dialog.ok("PlexBridge", tr("请至少选择一个库，或使用仅在线浏览。"))
+                    return
+                keys = [libraries[i]["key"] for i in result]
+            def saved(reply):
+                if reply.get("status") != "ok":
+                    dialog.notification("PlexBridge", tr("未保存，请重新打开同步设置。"))
+                    return
+                dialog.notification("PlexBridge", tr("同步范围已保存。"))
+                self.load_home()
+            self.submit(103, lambda: bridge.call("sync_save", options["revision"], ("all", "selected", "none")[choice], *keys, timeout=15), saved)
+        self.submit(103, lambda: bridge.call("sync_options", timeout=15), pick)
+
+    def show_sync_status(self):
+        def show(data):
+            if data.get("status") != "sync_status":
+                xbmcgui.Dialog().notification("PlexBridge", tr("无法读取同步设置，请检查连接。"))
+                return
+            labels = {"online": tr("仅在线浏览"), "idle": tr("尚未开始"), "running": tr("正在同步"),
+                      "complete": tr("同步完成"), "error": tr("本轮同步失败，可手动重试")}
+            message = labels.get(data.get("state"), tr("同步状态未知"))
+            if data.get("state") in ("running", "complete", "error"):
+                message += " · " + tr("本轮已处理 {lists} 个列表、{items} 个条目").format(
+                    lists=data.get("lists", 0), items=data.get("items", 0))
+            if "websocket" in data:
+                message += " · " + tr("实时连接已建立" if data["websocket"] else "实时连接未建立")
+            xbmcgui.Dialog().notification("PlexBridge", message, time=5000)
+        self.submit(103, lambda: bridge.call("sync_status", timeout=15), show)
+
+    def switch_server(self):
+        def pick(data):
+            if data.get("status") not in ("servers", "unavailable"):
+                xbmcgui.Dialog().notification("PlexBridge", tr("无法连接 Plex，请检查网络。"))
+                return
+            servers = data.get("servers") or []
+            if not servers:
+                xbmcgui.Dialog().notification("PlexBridge", tr("无法连接 Plex，请检查网络。"))
+                return
+            labels = []
+            preselect = 0
+            for i, srv in enumerate(servers):
+                label = srv["name"]
+                if sum(1 for other in servers if other["name"] == srv["name"]) > 1:
+                    label += "  ·  " + srv["id"][-6:]
+                if srv["id"] == self.server:
+                    preselect = i
+                    label += tr("  ·  上次使用")
+                if srv.get("offline"):
+                    label += tr("  ·  离线")
+                labels.append(label)
+            choice = xbmcgui.Dialog().select(tr("选择 Plex 服务器"), labels, preselect=preselect)
+            if choice < 0 or servers[choice]["id"] == self.server:
+                return
+            target = servers[choice]["id"]
+            def switched(home):
+                if home.get("status") != "sections":
+                    xbmcgui.Dialog().notification("PlexBridge", tr("无法连接所选服务器，请重新选择。"))
+                    return
+                self.server = home["server"]
+                self.home = home
+                self.stack.clear()
+                self.screen = "home"
+                self.hero_art = self.detail_art = self.wall_art = ""
+                self.pending_hero = self.pending_art = self.pending_wallart = self.pending_cast = None
+                self.text("screen", "home")
+                self.text("server", home.get("name"))
+                self.text("hero", "")
+                self.text("feature", "")
+                self.text("featureinfo", "")
+                self.bind(LIBRARIES, home.get("sections", []))
+                self.submit(103, lambda: read("avatar", self.server).get("path"),
+                            lambda path: self.text("avatar", path))
+                self.focus_on(LIBRARIES if self.rows[LIBRARIES] else 101)
+                self.load_home()
+            self.submit(103, lambda: bridge.call("select", target, timeout=15), switched)
+        self.submit(103, lambda: bridge.call("servers", timeout=15), pick)
 
     def onAction(self, action):
         key = action.getId()
         if key in (9, 10, 92, 110):
             self.back()
             return
+        if key in (11, 117):
+            self.context_menu()
+            return
         if self.focus_request or key not in (1, 2, 3, 4, 5, 6, 104, 105, 107):
             return
+        self.back_exit_until = 0
         control = self.getFocusId()
         # onFocus fires for the XML default before onInit on a skin reload.
         # Remember navigation here so that transient focus cannot overwrite it.
@@ -689,19 +985,34 @@ class Cinema(xbmcgui.WindowXML):
                 else:
                     self.open_wall(search=term.strip())
         elif control == 103:
-            xbmcaddon.Addon().openSettings()
+            self.open_account_menu()
         elif control in (306, 307):
             self.choose_track("audio" if control == 306 else "subtitle")
-        elif control in (201, 202):
-            options = (("", "默认"), ("title", "标题"), ("year", "年份"), ("recent", "最近添加"), ("rating", "评分")) if control == 201 else (
-                ("", "全部"), ("unwatched", "未观看"), ("watched", "已观看"), ("progress", "继续观看"))
-            choice = xbmcgui.Dialog().select(tr("排序" if control == 201 else "筛选"), [tr(x[1]) for x in options])
+        elif control == 201:
+            options = (("", "默认"), ("title", "标题"), ("year", "年份"), ("recent", "最近添加"), ("rating", "评分"))
+            keys = [x[0] for x in options]
+            choice = xbmcgui.Dialog().select(tr("排序"), [tr(x[1]) for x in options],
+                                             preselect=keys.index(self.sort) if self.sort in keys else 0)
             if choice >= 0:
-                if control == 201:
-                    self.sort = options[choice][0]
-                else:
-                    self.filter = options[choice][0]
+                self.sort = keys[choice]
                 self.reload_wall()
+        elif control == 202:
+            options = [("", "全部"), ("unwatched", "未观看"), ("watched", "已观看"), ("progress", "继续观看"), ("__genre__", "按类型筛选")]
+            if self.search or self.sort or self.filter or self.genre:
+                options.append(("__clear__", "清除搜索与筛选"))
+            keys = [x[0] for x in options]
+            preselect = keys.index(self.filter) if self.filter in keys else 0
+            choice = xbmcgui.Dialog().select(tr("筛选"), [tr(x[1]) for x in options], preselect=preselect)
+            if choice >= 0:
+                picked = keys[choice]
+                if picked == "__genre__":
+                    self.choose_genre()
+                elif picked == "__clear__":
+                    self.search = self.sort = self.filter = self.genre = self.genre_title = ""
+                    self.reload_wall()
+                else:
+                    self.filter = picked
+                    self.reload_wall()
         elif control in (301, 305):
             self.play(self.current, control == 301)
         elif control == 302:
