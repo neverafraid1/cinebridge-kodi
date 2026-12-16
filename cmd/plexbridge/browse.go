@@ -113,10 +113,16 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e0 != nil || key == 0 || e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "movie" && args[1] != "show") {
 			return view{Status: "invalid"}
 		}
-		if db != nil && db.Local(ctx, s.Scope, args[0], args[2], args[1]) {
-			l := store.List{Scope: s.Scope, Server: args[0], Kind: args[1], Key: args[2]}
-			if page, e := db.Genres(ctx, l, start, size); e == nil {
-				return view{Status: "genres", Server: args[0], Page: &page}
+		if db != nil {
+			if err := db.CheckLocal(ctx, s.Scope, args[0], args[2], args[1]); err == nil {
+				l := store.List{Scope: s.Scope, Server: args[0], Kind: args[1], Key: args[2]}
+				if page, e := db.Genres(ctx, l, start, size); e == nil {
+					return view{Status: "genres", Server: args[0], Page: &page}
+				} else if e != store.ErrMissing {
+					return view{Status: "storage_error"}
+				}
+			} else if err != store.ErrMissing {
+				return view{Status: "storage_error"}
 			}
 		}
 		return openGenres(ctx, api, s, args[0], args[2], start, size)
@@ -165,7 +171,11 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		requested = s.LastServer
 		if db != nil && requested != "" {
 			selected, _, e := db.Selection(ctx, s.Scope, requested)
-			if name, sections, err := db.Libraries(ctx, s.Scope, requested); err == nil && name != "" && e == nil && (selected == nil || len(selected) > 0) {
+			name, sections, err := db.Libraries(ctx, s.Scope, requested)
+			if e != nil || (err != nil && err != store.ErrMissing) {
+				return view{Status: "storage_error"}
+			}
+			if name != "" && (selected == nil || len(selected) > 0) {
 				return view{Status: "sections", Name: name, Sections: sections, Server: requested}
 			}
 		}
@@ -316,10 +326,19 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 	}
 	if db != nil && s.Scope != "" && q.Genre == "" {
 		l := store.List{Scope: s.Scope, Server: id, Kind: q.Kind, Key: q.Key}
-		if section, e := db.Section(ctx, l); e == nil && db.Local(ctx, s.Scope, id, section, q.Kind) {
-			if page, e := db.QueryPage(ctx, l, q); e == nil {
+		section, e := db.Section(ctx, l)
+		if e == nil {
+			e = db.CheckLocal(ctx, s.Scope, id, section, q.Kind)
+		}
+		if e == nil {
+			var page plex.Page
+			page, e = db.QueryPage(ctx, l, q)
+			if e == nil {
 				return view{Status: "page", Server: id, Page: &page, serverRef: &plex.Server{ClientIdentifier: id}}
 			}
+		}
+		if e != store.ErrMissing {
+			return view{Status: "storage_error"}
 		}
 	}
 	if q.LocalGenre != "" {

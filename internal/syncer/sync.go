@@ -74,14 +74,14 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			}
 			if checkpoint > 0 && fullAt > 0 && time.Since(time.Unix(fullAt, 0)) < 24*time.Hour && checkpoint <= scanStarted {
 				used, e := incremental(ctx, delta, src, db, scope, srv, section, oldMarker, marker, checkpoint, &stats, observe)
-				if e == nil && used {
+				if e != nil {
+					return stats, e
+				}
+				if used {
 					if e = db.FinishDelta(ctx, scope, srv.ClientIdentifier, section.Key, marker, scanStarted); e != nil {
 						return stats, e
 					}
 					continue
-				}
-				if ctx.Err() != nil {
-					return stats, ctx.Err()
 				}
 				forceFull = true
 			}
@@ -128,18 +128,16 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 				if e == nil {
 					_, e = bulkLists(ctx, bulk, db, scope, srv, section.Key, "episode", seasons, &stats, observe)
 				}
-				if e == nil {
-					for _, t := range children {
-						seen[t] = true
-					}
-					for _, t := range seasons {
-						seen[t] = true
-					}
-					continue
+				if e != nil {
+					return stats, e
 				}
-				if ctx.Err() != nil {
-					return stats, ctx.Err()
+				for _, t := range children {
+					seen[t] = true
 				}
+				for _, t := range seasons {
+					seen[t] = true
+				}
+				continue
 			}
 			queue = append(queue, children...)
 		}
@@ -318,7 +316,7 @@ func incremental(ctx context.Context, delta changeSource, src Source, db *store.
 			return false, err
 		}
 		changes = append(changes, rows...)
-		if len(changes) > 2000 {
+		if len(changes) > plex.ChangeLimit {
 			return false, nil
 		}
 	}

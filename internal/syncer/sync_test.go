@@ -155,7 +155,7 @@ func (f *bulkFake) BulkChildren(_ context.Context, _ plex.Server, section, kind 
 	}
 	return plex.Page{}, nil
 }
-func TestBulkSyncAndFallback(t *testing.T) {
+func TestBulkFailureStopsWithoutIndividualRequests(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
 			ctx := context.Background()
@@ -167,24 +167,25 @@ func TestBulkSyncAndFallback(t *testing.T) {
 			f := &bulkFake{missing: missing}
 			srv := plex.Server{ClientIdentifier: "server"}
 			_, e = Run(ctx, f, db, "a", srv)
+			if missing {
+				if e == nil || f.bulk != 1 || f.fallback != 1 {
+					t.Fatalf("err=%v bulk=%d individual=%d", e, f.bulk, f.fallback)
+				}
+				return
+			}
 			if e != nil {
 				t.Fatal(e)
 			}
-			if !missing && (f.bulk != 2 || f.fallback != 1) {
+			if f.bulk != 2 || f.fallback != 1 {
 				t.Fatalf("bulk=%d individual=%d", f.bulk, f.fallback)
-			}
-			if missing && f.fallback < 2 {
-				t.Fatal("did not fall back")
 			}
 			p, e := db.Page(ctx, store.List{Scope: "a", Server: "server", Kind: "episode", Key: "20"}, 0, 50)
 			if e != nil || len(p.Items) != 1 || p.Items[0].RatingKey != "30" {
 				t.Fatal(p, e)
 			}
-			if !missing {
-				p, e = db.Page(ctx, store.List{Scope: "a", Server: "server", Kind: "season", Key: "11"}, 0, 50)
-				if e != nil || len(p.Items) != 0 {
-					t.Fatal("empty show not recorded", p, e)
-				}
+			p, e = db.Page(ctx, store.List{Scope: "a", Server: "server", Kind: "season", Key: "11"}, 0, 50)
+			if e != nil || len(p.Items) != 0 {
+				t.Fatal("empty show not recorded", p, e)
 			}
 		})
 	}
@@ -247,6 +248,7 @@ func TestRemovedShowsPrunedOnlyAfterSuccessfulScan(t *testing.T) {
 }
 
 type deltaFake struct {
+	fail             bool
 	marker           int64
 	changed, deleted bool
 	calls            map[string]int
@@ -274,6 +276,9 @@ func (f *deltaFake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.P
 	return plex.Page{}, nil
 }
 func (f *deltaFake) Changes(_ context.Context, _ plex.Server, _, kind string, _ int64) ([]plex.Change, error) {
+	if f.fail {
+		return nil, plex.ErrUnavailable
+	}
 	if f.changed && kind == "episode" {
 		return []plex.Change{{Kind: "episode", Key: "30", Parent: "20", Grandparent: "10"}}, nil
 	}
@@ -292,6 +297,11 @@ func TestIncrementalRefreshAndDeletionFallback(t *testing.T) {
 		t.Fatal(e)
 	}
 	f.calls = map[string]int{}
+	f.fail = true
+	if _, e = Run(ctx, f, db, "a", srv); e != plex.ErrUnavailable || len(f.calls) != 0 {
+		t.Fatal("failed delta triggered full scan", e, f.calls)
+	}
+	f.fail = false
 	f.changed = true
 	f.marker = 2
 	if _, e = Run(ctx, f, db, "a", srv); e != nil {

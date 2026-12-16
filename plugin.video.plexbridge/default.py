@@ -61,8 +61,17 @@ def add_command(label, action, **params):
     xbmcplugin.addDirectoryItem(handle, path, xbmcgui.ListItem(label=label), isFolder=False)
 
 
+class RequestError(Exception):
+    pass
+
+
 def fetch(action, *args):
-    return bridge.call(action, *args, timeout=60)
+    result = bridge.call(action, *args, timeout=20)
+    if result.get("status") == "storage_error":
+        raise RequestError(tr("本机存储读写失败。"))
+    if result.get("status") == "overloaded":
+        raise RequestError(tr("后端繁忙，请稍后重试。"))
+    return result
 
 
 def media_item(entry, kind, mixed=False):
@@ -254,7 +263,7 @@ def show():
         if not xbmcgui.Dialog().yesno(title, tr("重置损坏的授权文件并重新登录？")):
             return False
         if fetch("reset_session").get("status") != "login":
-            xbmcgui.Dialog().ok(title, tr("无法读取或保存本机授权文件。"))
+            xbmcgui.Dialog().ok(title, tr("本机存储读写失败。"))
             return False
         add(tr("登录 Plex"), "link")
         return True
@@ -431,7 +440,7 @@ def show():
             add(label, "select", server=srv["id"])
         add(tr("刷新服务器列表"), "servers")
     elif status == "sync_status":
-        labels = {"online": tr("仅在线浏览"), "idle": tr("尚未开始"), "running": tr("正在同步"), "complete": tr("同步完成"), "error": tr("同步中断，将稍后重试")}
+        labels = {"online": tr("仅在线浏览"), "idle": tr("尚未开始"), "running": tr("正在同步"), "complete": tr("同步完成"), "error": tr("本轮同步失败，可手动重试")}
         message = labels.get(data.get("state"), tr("同步状态未知"))
         if data.get("state") in ("running", "complete", "error"):
             message += " · " + tr("本轮已处理 {lists} 个列表、{items} 个条目").format(
@@ -456,9 +465,6 @@ def show():
     elif status == "corrupt_session":
         add(tr("重置损坏的授权文件"), "reset_session")
         return True
-    elif status == "storage_error":
-        xbmcgui.Dialog().ok(title, tr("无法读取或保存本机授权文件。"))
-        return False
     else:
         xbmcgui.Dialog().notification(title, tr("无法连接 Plex，请检查网络。"))
         add(tr("重试"), "home")
@@ -470,7 +476,7 @@ def show_details():
     query = parse_qs(sys.argv[2].lstrip("?"))
     data = fetch("item_details", query["server"][0], query["key"][0])
     if data.get("status") != "item_details":
-        raise ValueError("details unavailable")
+        raise RequestError(tr("获取媒体详情失败。"))
     entry = data["item"]
     xbmcgui.Dialog().info(media_item(entry, entry["type"]))
     return True
@@ -480,7 +486,7 @@ def mark_watched():
     query = parse_qs(sys.argv[2].lstrip("?"))
     result = fetch("watch_mark", query["server"][0], query["key"][0], query["state"][0])
     if result.get("status") != "ok":
-        raise ValueError("watch state update failed")
+        raise RequestError(tr("更新观看状态失败。"))
     xbmc.executebuiltin("Container.Refresh")
     return True
 
@@ -520,7 +526,7 @@ def queue_play():
                 data = fetch("playlists", server, "items", key, str(start), str(size))
                 expected = "playlists"
             if data.get("status") != expected:
-                raise ValueError("queue unavailable")
+                raise RequestError(tr("获取播放队列失败。"))
             page = data["page"]
             for entry in page.get("items", []):
                 scanned += 1
@@ -541,7 +547,7 @@ def queue_play():
             next_size = page.get("size", size)
             if (pages >= 100 or type(next_start) is not int or next_start <= start or
                     type(next_size) is not int or not 1 <= next_size <= 50):
-                raise ValueError("invalid queue pagination")
+                raise RequestError(tr("播放队列分页异常。"))
             start, size = next_start, next_size
         else:
             return False
@@ -570,7 +576,7 @@ def play():
     server, key = query["server"][0], query["key"][0]
     details = fetch("play_details", server, key)
     if details.get("status") != "play_details":
-        raise ValueError("playback details unavailable")
+        raise RequestError(tr("获取播放信息失败。"))
     details = details["details"]
     versions = details.get("versions", [])
     if not versions:
@@ -591,7 +597,7 @@ def play():
         resume = choice == 0
     result = fetch("play_prepare", server, key, str(versions[chosen]["id"]))
     if result.get("status") != "prepared":
-        raise ValueError("playback preparation failed")
+        raise RequestError(tr("准备播放失败。"))
     resume_ms = max(0, int(result.get("offset", offset))) if resume else 0
     item = xbmcgui.ListItem(path=result["url"])
     item.setProperty("IsPlayable", "true")
@@ -610,7 +616,13 @@ try:
     actions = {"details": show_details, "mark": mark_watched, "rate": rate,
                "queue_play": queue_play, "sync_settings": sync_settings}
     success = play() if is_play else actions.get(route, show)()
-except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+except RequestError as error:
+    xbmcgui.Dialog().ok(title, str(error))
+    success = False
+except (ValueError, KeyError, RuntimeError):
+    xbmcgui.Dialog().ok(title, tr("插件请求或响应格式异常。"))
+    success = False
+except (OSError, subprocess.SubprocessError):
     xbmcgui.Dialog().ok(title, tr("无法启动 PlexBridge 或请求超时。"))
     success = False
 if is_play:

@@ -190,3 +190,21 @@ func TestSetRatingUsesVerifiedServerAndValidRange(t *testing.T) {
 		t.Fatal("identity check bypassed")
 	}
 }
+
+func TestWriteFailureDoesNotReplayOnAnotherEndpoint(t *testing.T) {
+	var writes int
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/identity") {
+			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"id"}}`)
+			return
+		}
+		writes++
+		w.WriteHeader(503)
+	}))
+	defer ts.Close()
+	a := API{id: "test", http: ts.Client()}
+	s := Server{ClientIdentifier: "id", AccessToken: "test", Connections: []Connection{{URI: ts.URL}, {URI: ts.URL + "/alternate"}}}
+	if a.Timeline(context.Background(), s, "1", "playing", 1, 3) == nil || a.SetRating(context.Background(), s, "1", 8) == nil || a.MarkWatched(context.Background(), s, "1", true) == nil || writes != 3 {
+		t.Fatal(writes)
+	}
+}

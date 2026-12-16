@@ -22,9 +22,8 @@ func (p *player) posterMode(args []string) view {
 		return view{Status: "invalid"}
 	}
 	p.paused.Store(args[0] == "pause")
-	if !p.preload.Swap(args[0] != "off") && args[0] != "off" {
-		p.wakePosters()
-	}
+	p.preload.Store(args[0] != "off")
+	p.wakePosters()
 	return view{Status: "ok"}
 }
 
@@ -32,39 +31,38 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 	var srv plex.Server
 	var paths []string
 	var batch *posters.Batch
-	var retry time.Time
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
+	// Sleep until a server, completed sync or setting change supplies work.
+	var tick <-chan time.Time
+	var next time.Time
+	var refresh bool
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case updated := <-servers:
-			srv = updated
-			if srv.ClientIdentifier == "" {
-				paths = nil
-				batch = nil
-			}
-			continue
+		case srv = <-servers:
+			refresh = true
 		case <-p.posterWake:
-			retry = time.Time{}
-			continue
-		case <-timer.C:
+			refresh = true
+		case <-tick:
 		}
-		timer.Reset(time.Second)
-		if !p.preload.Load() {
+		tick = nil
+		if !p.preload.Load() || srv.ClientIdentifier != s.LastServer || srv.AccessToken == "" {
 			paths = nil
 			batch = nil
-			retry = time.Time{}
 			continue
 		}
-		if srv.ClientIdentifier != s.LastServer || srv.AccessToken == "" || p.paused.Load() || time.Now().Before(retry) {
+		if p.paused.Load() {
 			continue
 		}
+		if wait := time.Until(next); wait > 0 {
+			tick = time.After(wait)
+			continue
+		}
+		next = time.Now().Add(time.Second)
 		if batch == nil {
+			refresh = false
 			src, err := p.db.PosterPaths(ctx, s.Scope, s.LastServer)
 			if err != nil {
-				retry = time.Now().Add(5 * time.Second)
 				continue
 			}
 			keep := make(map[string]bool, len(src))
@@ -81,7 +79,6 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 			batch, err = p.posters.Begin(ctx, s.Scope, s.LastServer, keep)
 			if err != nil {
 				batch = nil
-				retry = time.Now().Add(time.Minute)
 				continue
 			}
 		}
@@ -94,24 +91,22 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 				continue
 			}
 			if !batch.Space() {
-				retry = time.Now().Add(15 * time.Minute)
-				batch = nil
+				paths = nil
 				break
 			}
 			paths = paths[1:]
-			if e := p.savePoster(ctx, api, srv, batch, id, path); e != nil {
-				if errors.Is(e, posters.ErrSpace) {
-					batch = nil
-					retry = time.Now().Add(15 * time.Minute)
-				} else {
-					retry = time.Now().Add(5 * time.Second)
+			if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
+				if errors.Is(err, posters.ErrSpace) || errors.Is(err, plex.ErrUnavailable) || errors.Is(err, plex.ErrUnauthorized) {
+					paths = nil
 				}
 			}
 			break
 		}
 		if len(paths) == 0 {
 			batch = nil
-			retry = time.Now().Add(15 * time.Minute)
+		}
+		if batch != nil || refresh {
+			tick = time.After(time.Second)
 		}
 	}
 }

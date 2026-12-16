@@ -519,6 +519,8 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 			if item, e := p.db.Item(ctx, s.Scope, s.LastServer, request.Args[1]); e == nil {
 				p.decorate(s.Scope, p.artwork(dir, s), plex.Server{ClientIdentifier: s.LastServer}, &item)
 				return map[string]any{"status": "item_details", "item": item}
+			} else if e != store.ErrMissing {
+				return map[string]any{"status": "storage_error"}
 			}
 		}
 		if len(request.Args) != 2 {

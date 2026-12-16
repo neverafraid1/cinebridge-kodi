@@ -319,3 +319,19 @@ func TestCachedPageUsesCurrentWatchState(t *testing.T) {
 		t.Fatal("removed library remained available", err)
 	}
 }
+
+func TestStorageFailureDoesNotContactPlex(t *testing.T) {
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := session{Scope: "a", LastServer: "s"}
+	// A nil API catches any unexpected attempt to reach the server.
+	v := openPageWithStore(context.Background(), nil, s, "s", plex.Query{Kind: "movie", Key: "1", Size: 50}, db)
+	if v.Status != "storage_error" {
+		t.Fatal(v.Status)
+	}
+}

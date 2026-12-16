@@ -147,6 +147,7 @@ def main():
     monitor = xbmc.Monitor()
     player = PlaybackMonitor()
     child = None
+    last_restart = None
     poster_mode = None
     try:
         os.makedirs(profile, mode=0o700, exist_ok=True)
@@ -154,6 +155,11 @@ def main():
             os.chmod(binary, 0o755)
         while not monitor.abortRequested():
             if child is None or child.poll() is not None:
+                if child is not None:
+                    if last_restart is not None and time.monotonic() - last_restart < 60:
+                        xbmc.executebuiltin("Notification(PlexBridge," + tr("后端连续退出，已停止自动重启。") + ")")
+                        break
+                    last_restart = time.monotonic()
                 env = dict(os.environ)
                 env.pop("GODEBUG", None)
                 env.setdefault("GOMAXPROCS", str(min(os.cpu_count() or 1, 2)))
@@ -162,18 +168,25 @@ def main():
                                          stderr=subprocess.DEVNULL, env=env)
             if monitor.waitForAbort(1):
                 break
+            if child.poll() is not None:
+                continue
             player.tick()
             # Only forward user preference and activity. The backend owns
             # the files, download policy and scheduling.
+            mode = None
             try:
                 enabled = xbmcaddon.Addon().getSettingBool("prefetch_posters")
                 mode = "off"
                 if enabled:
                     mode = "pause" if player.isPlaying() or xbmc.getGlobalIdleTime() < 15 else "on"
-                if mode != poster_mode and bridge.call("poster_mode", mode, timeout=2).get("status") == "ok":
+                if mode != poster_mode:
+                    if bridge.call("poster_mode", mode, timeout=2).get("status") != "ok":
+                        raise RuntimeError("poster_mode")
                     poster_mode = mode
             except (OSError, RuntimeError, ValueError):
-                pass
+                if (mode or "error") != poster_mode:
+                    xbmc.executebuiltin("Notification(PlexBridge," + tr("无法更新海报预下载状态。") + ")")
+                poster_mode = mode or "error"
     finally:
         player.close()
         if child and child.poll() is None:

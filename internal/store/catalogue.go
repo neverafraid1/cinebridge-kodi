@@ -35,36 +35,48 @@ func (s *Store) Libraries(ctx context.Context, scope, server string) (string, []
 	err = json.Unmarshal(raw, &sections)
 	return name, sections, err
 }
-func (s *Store) Local(ctx context.Context, scope, server, section, kind string) bool {
+
+// Only ErrMissing permits an online lookup. Surface local read failures.
+func (s *Store) CheckLocal(ctx context.Context, scope, server, section, kind string) error {
 	if scope == "" || server == "" || section == "" {
-		return false
+		return ErrMissing
 	}
 	selected, _, err := s.Selection(ctx, scope, server)
-	if err != nil || !selected.Includes(section) {
-		return false
+	if err != nil {
+		return err
+	}
+	if !selected.Includes(section) {
+		return ErrMissing
 	}
 	_, sections, err := s.Libraries(ctx, scope, server)
-	// Existing synchronized lists predate the first saved section snapshot.
+	// Older snapshots may predate the section catalogue.
 	if errors.Is(err, ErrMissing) {
-		return true
+		return nil
 	}
 	if err != nil {
-		return false
+		return err
 	}
 	for _, lib := range sections {
 		if lib.Key == section && ((lib.Type == "movie" && kind == "movie") || (lib.Type == "show" && (kind == "show" || kind == "season" || kind == "episode"))) {
-			return true
+			return nil
 		}
 	}
-	return false
+	return ErrMissing
 }
+
 func (s *Store) Item(ctx context.Context, scope, server, key string) (plex.Item, error) {
 	var data []byte
 	var section, kind string
 	err := s.read.QueryRowContext(ctx, `SELECT i.data,l.section,l.kind FROM items i JOIN lists l USING(scope,server,kind,key,generation)
  WHERE i.scope=? AND i.server=? AND i.rating_key=? LIMIT 1`, scope, server, key).Scan(&data, &section, &kind)
-	if err != nil || !s.Local(ctx, scope, server, section, kind) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return plex.Item{}, ErrMissing
+	}
+	if err != nil {
+		return plex.Item{}, err
+	}
+	if err = s.CheckLocal(ctx, scope, server, section, kind); err != nil {
+		return plex.Item{}, err
 	}
 	var item plex.Item
 	err = json.Unmarshal(data, &item)

@@ -2,6 +2,18 @@
 import xbmc
 
 _EN = {
+    "本机存储读写失败。": "Local storage error.",
+    "后端连续退出，已停止自动重启。": "Backend exited repeatedly. Automatic restart stopped.",
+    "无法更新海报预下载状态。": "Could not update poster preloading.",
+    "后端繁忙，请稍后重试。": "Backend busy. Try again later.",
+    "获取媒体详情失败。": "Failed to load media details.",
+    "更新观看状态失败。": "Failed to update watched status.",
+    "获取播放队列失败。": "Failed to load the play queue.",
+    "播放队列分页异常。": "Invalid play queue pagination.",
+    "获取播放信息失败。": "Failed to load playback details.",
+    "准备播放失败。": "Could not prepare playback.",
+    "插件请求或响应格式异常。": "Invalid plugin request or response.",
+
     "请先登录并选择服务器。": "Sign in and choose a server first.",
     "无法读取同步设置，请检查连接。": "Cannot load sync settings. Check your connection.",
     "全部媒体库（包括以后新增的库）": "All libraries, including future additions",
@@ -22,7 +34,7 @@ _EN = {
     "全部": "All", "全部类型": "All genres", "按类型筛选": "Filter by genre", "冲突": "Conflict", "切换服务器": "Switch server", "合集": "Collections", "播放列表": "Playlists",
     "刷新同步状态": "Refresh sync status", "刷新服务器列表": "Refresh server list",
     "实时连接已建立": "Live updates connected", "实时连接未建立": "Live updates disconnected",
-    "同步中断，将稍后重试": "Sync interrupted. It will retry later.", "同步完成": "Sync complete",
+    "本轮同步失败，可手动重试": "Sync failed. You can retry manually.", "同步完成": "Sync complete",
     "同步状态": "Sync status", "同步状态未知": "Sync status unknown", "尚未开始": "Not started",
     "已观看": "Watched", "年份": "Year", "当前账号没有可见的媒体库。": "No visible libraries for this account.",
     "待发送": "Pending", "待处理的观看进度": "Pending watch progress",
@@ -35,7 +47,6 @@ _EN = {
     "正在准备播放队列…": "Preparing the play queue…", "播放队列过长，请缩小范围。": "The play queue is too large.", "播放队列为空。": "The play queue is empty.",
     "无法保存授权。": "Could not save authorization.", "无法启动 PlexBridge 或请求超时。": "PlexBridge could not start or the request timed out.",
     "无法读取 Plex 上的进度，请检查网络。": "Could not read Plex progress. Check your connection.",
-    "无法读取或保存本机授权文件。": "Could not read or save local authorization.",
     "无法连接 Plex，请检查网络。": "Could not connect to Plex. Check your connection.",
     "无法连接所选服务器，请重新选择。": "Could not connect to that server. Choose another.",
     "显示媒体详情": "Show media details", "最近添加": "Recently added", "最近新增": "Recently added", "未观看": "Unwatched",

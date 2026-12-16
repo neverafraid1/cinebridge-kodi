@@ -192,7 +192,6 @@ func (a API) media(ctx context.Context, s Server, path string, page *Query) (*co
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	failure := ErrUnavailable
 	for _, base := range endpoints(s) {
 		if ctx.Err() != nil {
 			break
@@ -212,14 +211,14 @@ func (a API) media(ctx context.Context, s Server, path string, page *Query) (*co
 			// Older PMS versions expose the directory at /library/sections.
 			headers, err = a.get(ctx, base+"/library/sections", s.AccessToken, &data, nil)
 		}
-		if err == ErrUnauthorized {
-			failure = err
+		if err == ErrUnauthorized || err == errNotFound {
+			return nil, nil, err
 		}
 		if err == nil && data.MediaContainer != nil {
 			return data.MediaContainer, headers, nil
 		}
 	}
-	return nil, nil, failure
+	return nil, nil, ErrUnavailable
 }
 
 func (a API) Sections(ctx context.Context, s Server) ([]Section, error) {

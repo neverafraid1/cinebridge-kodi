@@ -105,6 +105,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 		var srv plex.Server
 		var batch map[string]bool
 		var deadline time.Time
+		retried := false
 		for ctx.Err() == nil {
 			m.mu.Lock()
 			m.state = "running"
@@ -156,26 +157,18 @@ func (m *syncManager) start(parent context.Context, s session) {
 			if batch == nil {
 				deadline = time.Now().Add(15 * time.Minute)
 			}
-			if err != nil {
-				if batch != nil {
-					// A server can still be scanning when the event arrives. Retain
-					// deletion hints until a complete list replaces the old snapshot.
-					for section, deleted := range batch {
-						if deleted {
-							events.add(plex.LibraryEvent{Section: section, Deleted: true})
-						}
-					}
-				}
-				if batch == nil || time.Until(deadline) > time.Minute {
-					deadline = time.Now().Add(time.Minute)
-				}
-				// Do not keep retrying every burst while PMS is still scanning.
+			// A scan can race Plex importing media. Retry this batch once;
+			// further failures wait for new events or the normal schedule.
+			if err != nil && !retried {
+				retried = true
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(min(30*time.Second, time.Until(deadline))):
+				case <-time.After(30 * time.Second):
+					continue
 				}
 			}
+			retried = false
 			var ok bool
 			batch, ok = events.wait(ctx, deadline)
 			if !ok {

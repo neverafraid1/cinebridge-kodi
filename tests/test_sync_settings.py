@@ -32,6 +32,6 @@ class LibrarySettings(unittest.TestCase):
                     self.assertEqual(dialog.multiselect.call_args.kwargs["preselect"], [1])
                     self.assertEqual(len(set(dialog.multiselect.call_args.args[1])), 2)
                 if expected:
-                    call.assert_called_with("sync_save", "r", *expected, timeout=60)
+                    call.assert_called_with("sync_save", "r", *expected, timeout=20)
                 else:
-                    call.assert_called_once_with("sync_options", timeout=60)
+                    call.assert_called_once_with("sync_options", timeout=20)

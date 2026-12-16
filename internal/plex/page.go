@@ -231,7 +231,7 @@ func (a API) Hub(ctx context.Context, s Server, hub, search string, start, size 
 	}
 	q := Query{Kind: "mixed", Start: start, Size: size}
 	c, headers, err := a.media(ctx, s, path, &q)
-	if err == ErrUnavailable && hub == "continue" && ctx.Err() == nil {
+	if err == errNotFound && hub == "continue" && ctx.Err() == nil {
 		// Older Plex servers expose the same video shelf as library/onDeck.
 		c, headers, err = a.media(ctx, s, "/library/onDeck", &q)
 	}

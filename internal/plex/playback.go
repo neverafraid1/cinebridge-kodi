@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	plexapi "github.com/cplieger/plexapi/v3"
 	"net/http"
 	"net/url"
@@ -235,26 +234,7 @@ func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, 
 		return ErrUnavailable
 	}
 	q := url.Values{"ratingKey": {key}, "key": {"/library/metadata/" + key}, "state": {state}, "time": {strconv.FormatInt(offset, 10)}, "duration": {strconv.FormatInt(duration, 10)}, "identifier": {"com.plexapp.plugins.library"}}
-	for _, base := range endpoints(s) {
-		if !a.identifyServer(ctx, base, s) {
-			continue
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/:/timeline?"+q.Encode(), nil)
-		if err != nil {
-			continue
-		}
-		identify(req, a.id)
-		req.Header.Set("X-Plex-Token", s.AccessToken)
-		res, err := a.http.Do(req)
-		if err != nil {
-			continue
-		}
-		res.Body.Close()
-		if res.StatusCode/100 == 2 {
-			return nil
-		}
-	}
-	return fmt.Errorf("timeline: %w", ErrUnavailable)
+	return a.writeAction(ctx, s, http.MethodGet, "timeline", q)
 }
 
 func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
@@ -316,6 +296,12 @@ func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*ht
 			return res, nil
 		}
 		res.Body.Close()
+		if res.StatusCode == http.StatusNotFound {
+			return nil, errNotFound
+		}
+		if res.StatusCode == 401 || res.StatusCode == 403 {
+			return nil, ErrUnauthorized
+		}
 	}
 	return nil, ErrUnavailable
 }
@@ -415,26 +401,7 @@ func (a API) MarkWatched(ctx context.Context, s Server, key string, watched bool
 		action = "scrobble"
 	}
 	q := url.Values{"key": {key}, "identifier": {"com.plexapp.plugins.library"}}
-	for _, base := range endpoints(s) {
-		if !a.identifyServer(ctx, base, s) {
-			continue
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, base+"/:/"+action+"?"+q.Encode(), nil)
-		if err != nil {
-			continue
-		}
-		identify(req, a.id)
-		req.Header.Set("X-Plex-Token", s.AccessToken)
-		res, err := a.http.Do(req)
-		if err != nil {
-			return ErrUnavailable
-		}
-		res.Body.Close()
-		if res.StatusCode/100 == 2 {
-			return nil
-		}
-	}
-	return ErrUnavailable
+	return a.writeAction(ctx, s, http.MethodPut, action, q)
 }
 
 // SetRating changes a user's Plex rating. -1 clears it, otherwise Plex uses 0–10.
@@ -443,13 +410,22 @@ func (a API) SetRating(ctx context.Context, s Server, key string, rating int) er
 		return ErrUnavailable
 	}
 	q := url.Values{"key": {key}, "identifier": {"com.plexapp.plugins.library"}, "rating": {strconv.Itoa(rating)}}
+	return a.writeAction(ctx, s, http.MethodPut, "rate", q)
+}
+
+// Try alternate endpoints only during identity checks. Once dispatched,
+// even a failed response can mean the server applied the change.
+func (a API) writeAction(ctx context.Context, s Server, method, action string, q url.Values) error {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return ErrUnauthorized
+	}
 	for _, base := range endpoints(s) {
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, base+"/:/rate?"+q.Encode(), nil)
+		req, err := http.NewRequestWithContext(ctx, method, base+"/:/"+action+"?"+q.Encode(), nil)
 		if err != nil {
-			continue
+			return ErrUnavailable
 		}
 		identify(req, a.id)
 		req.Header.Set("X-Plex-Token", s.AccessToken)
@@ -461,6 +437,7 @@ func (a API) SetRating(ctx context.Context, s Server, key string, rating int) er
 		if res.StatusCode/100 == 2 {
 			return nil
 		}
+		return ErrUnavailable
 	}
 	return ErrUnavailable
 }

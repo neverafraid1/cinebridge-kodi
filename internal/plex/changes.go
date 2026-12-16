@@ -10,6 +10,9 @@ import (
 	plexapi "github.com/cplieger/plexapi/v3"
 )
 
+// Return one extra row to signal a large import without retrying other endpoints.
+const ChangeLimit = 2000
+
 type Change struct{ Kind, Key, Parent, Grandparent string }
 type identifiedTransport struct {
 	id   string
@@ -65,9 +68,8 @@ func (a API) Changes(ctx context.Context, s Server, section, kind string, since 
 				break
 			}
 			changes = append(changes, Change{Kind: kind, Key: item.RatingKey, Parent: item.ParentRatingKey, Grandparent: item.GrandparentRatingKey})
-			if len(changes) > 2000 {
-				failed = true
-				break
+			if len(changes) > ChangeLimit {
+				return changes, nil
 			}
 		}
 		if !failed {
@@ -109,8 +111,8 @@ func (a API) parentChanges(ctx context.Context, s Server, section, kind string, 
 			seen[item.RatingKey] = true
 			last = item.UpdatedAt
 			changes = append(changes, Change{Kind: kind, Key: item.RatingKey, Parent: item.ParentRatingKey, Grandparent: item.GrandparentRatingKey})
-			if len(changes) > 2000 {
-				return nil, ErrUnavailable
+			if len(changes) > ChangeLimit {
+				return changes, nil
 			}
 		}
 		if page.Next == 0 {

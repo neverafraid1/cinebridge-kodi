@@ -41,5 +41,23 @@ class BridgePaths(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge.call("watch_mark")
             self.assertEqual(connect.call_count, 4)
+            client.makefile.side_effect = [io.BytesIO(b'{"status":"overloaded"}') for _ in range(2)]
+            self.assertEqual(bridge.call("watch_mark")["status"], "overloaded")
+            self.assertEqual(connect.call_count, 6)
+
+    def test_no_resend_after_broken_pipe(self):
+        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "bridge.py"
+        addon = types.SimpleNamespace(getAddonInfo=lambda _: "/tmp/profile")
+        with patch.dict(sys.modules, {"xbmcaddon": types.SimpleNamespace(Addon=lambda: addon),
+                                      "xbmcvfs": types.SimpleNamespace(translatePath=str)}):
+            spec = importlib.util.spec_from_file_location("bridge_send_test", script)
+            bridge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(bridge)
+        with patch.object(bridge.socket, "socket") as sock:
+            sock.return_value.sendall.side_effect = BrokenPipeError
+            with self.assertRaises(BrokenPipeError):
+                bridge.call("rating_set")
+            self.assertEqual(sock.call_count, 1)
+            sock.return_value.close.assert_called_once()
 
 if __name__ == "__main__": unittest.main()
