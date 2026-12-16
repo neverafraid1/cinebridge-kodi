@@ -9,7 +9,7 @@ import xbmcgui
 import xbmcvfs
 
 import bridge
-from presentation import people, badges, quality, short_plot
+from presentation import people, badges, quality, short_plot, visual_width
 from i18n import tr
 
 
@@ -32,6 +32,10 @@ def facts(row):
         values.append(str(row["year"]))
     if row.get("duration"):
         values.append(tr("{n} 分钟").format(n=round(row["duration"] / 60000)))
+    if row.get("type") != "episode":
+        genres = [g["tag"] for g in (row.get("Genre") or [])[:2] if g.get("tag")]
+        if genres:
+            values.append(" / ".join(genres))
     if row.get("contentRating"):
         values.append(row["contentRating"])
     media = row.get("Media") or []
@@ -42,7 +46,34 @@ def facts(row):
         for key in ("videoCodec", "audioCodec"):
             if version.get(key):
                 values.append(version[key].upper())
-    return "    ·    ".join(values)
+    return "  ·  ".join(values)
+
+
+def media_format(media):
+    if not media:
+        return ""
+    parts = []
+    vcodec = media.get("videoCodec")
+    if vcodec:
+        parts.append({"hevc": "HEVC", "h264": "H.264", "av1": "AV1", "vp9": "VP9"}.get(vcodec.lower(), vcodec.upper()))
+    acodec = media.get("audioCodec")
+    if acodec:
+        label = {"dca": "DTS", "eac3": "DD+", "ac3": "DD", "truehd": "TrueHD", "aac": "AAC", "flac": "FLAC"}.get(
+            acodec.lower(), acodec.upper())
+        profile = (media.get("audioProfile") or "").lower()
+        channels = media.get("audioChannels") or 0
+        if "atmos" in profile:
+            label += " Atmos"
+        elif "ma" in profile and label == "DTS":
+            label = "DTS-HD MA"
+        elif channels == 8:
+            label += " 7.1"
+        elif channels == 6:
+            label += " 5.1"
+        elif channels == 2:
+            label += " 2.0"
+        parts.append(label)
+    return "  ·  ".join(parts)
 
 
 def card(row, control):
@@ -97,6 +128,7 @@ class Cinema(xbmcgui.WindowXML):
         self.stack = []
         self.section = None
         self.actor = self.search = self.sort = self.filter = ""
+        self.actor_thumb = ""
         self.rows = {}
         self.positions = {}
         self.sources = {}
@@ -107,7 +139,8 @@ class Cinema(xbmcgui.WindowXML):
         self.alive = True
         self.ready = False
         self.initialized = False
-        self.pending_art = self.pending_hero = None
+        self.pending_art = self.pending_hero = self.pending_wallart = None
+        self.hero_art = self.detail_art = self.wall_art = ""
         self.actor_id = ""
         self.track_key = None
         self.current = None
@@ -135,11 +168,17 @@ class Cinema(xbmcgui.WindowXML):
                         self.focus_request = None
                     self.drain()
                     if self.pending_hero and time.monotonic() >= self.pending_hero[0]:
-                        self.text("hero", self.pending_hero[1])
+                        self.hero_art = self.pending_hero[1] or ""
+                        self.text("hero", self.hero_art)
                         self.pending_hero = None
                     if self.pending_art and time.monotonic() >= self.pending_art[0]:
-                        self.setProperty("pb.art", self.pending_art[1])
+                        self.detail_art = self.pending_art[1] or ""
+                        self.text("art", self.detail_art)
                         self.pending_art = None
+                    if self.pending_wallart and time.monotonic() >= self.pending_wallart[0]:
+                        self.wall_art = self.pending_wallart[1] or ""
+                        self.text("wallart", self.wall_art)
+                        self.pending_wallart = None
             finally:
                 self.alive = False
                 for future, _ in self.jobs.values():
@@ -251,13 +290,33 @@ class Cinema(xbmcgui.WindowXML):
             self.resume_hint = {r["grandparentRatingKey"]: r for r in reversed(rows)
                                 if r.get("grandparentRatingKey") and r["type"] == "episode"}
 
-    def highlight(self, row):
+    def highlight(self, row, immediate=False):
         name = row.get("grandparentTitle") or row["title"]
         self.text("feature", name)
         info = title(row) if row["type"] == "episode" else facts(row)
         self.text("featureinfo", info)
-        art = row.get("grandparentArt") or row.get("art") or row.get("parentArt")
-        self.pending_hero = (time.monotonic() + 0.22, art)
+        art = row.get("grandparentArt") or row.get("art") or row.get("parentArt") or ""
+        if immediate or not self.hero_art:
+            self.pending_hero = None
+            self.hero_art = art
+            self.text("hero", art)
+        elif art != self.hero_art:
+            self.pending_hero = (time.monotonic() + 0.20, art)
+        else:
+            self.pending_hero = None
+
+    def wall_highlight(self, row, immediate=False):
+        art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or ""
+        if immediate or not self.wall_art:
+            self.pending_wallart = None
+            self.wall_art = art
+            self.text("wallart", art)
+        elif art != self.wall_art:
+            self.pending_wallart = (time.monotonic() + 0.20, art)
+        else:
+            self.pending_wallart = None
+        info = facts(row)
+        self.text("wallfocus", info)
 
     def navigate(self, screen):
         # An actor wall reuses the same controls as its parent wall. Preserve
@@ -268,7 +327,7 @@ class Cinema(xbmcgui.WindowXML):
             for key in (WALL, SEASONS, EPISODES, 301, 306):
                 if key in self.jobs:
                     self.jobs.pop(key)[0].cancel()
-            parent = (self.section, self.search, self.sort, self.filter, self.actor, self.actor_id,
+            parent = (self.section, self.search, self.sort, self.filter, self.actor, self.actor_id, self.actor_thumb,
                       self.series, self.current, self.sources.copy(),
                       {k: (self.rows[k], self.positions[k]) for k in
                        (WALL, SEASONS, EPISODES, CAST) if k in self.rows})
@@ -294,22 +353,31 @@ class Cinema(xbmcgui.WindowXML):
             self.sources.pop(control, None)
             if control in self.rows:
                 self.bind(control, [])
-        self.pending_art = None
+        self.pending_art = self.pending_wallart = None
+        self.detail_art = ""
         self.text("art", "")
         self.text("empty", "")
         if parent:
-            (self.section, self.search, self.sort, self.filter, self.actor, self.actor_id,
+            (self.section, self.search, self.sort, self.filter, self.actor, self.actor_id, self.actor_thumb,
              self.series, self.current, self.sources, lists) = parent
             self.wall_header()
             self.text("series", "yes" if self.series else "")
             for key, (rows, pos) in lists.items():
                 self.bind(key, rows, pos)
-            self.describe(self.current)
+            self.describe(self.current, immediate_art=True)
+        elif self.screen == "wall" and self.rows.get(WALL):
+            pos = self.positions.get(WALL, 0)
+            if 0 <= pos < len(self.rows[WALL]):
+                self.wall_highlight(self.rows[WALL][pos], immediate=True)
+        elif self.screen == "home":
+            self.wall_art = ""
+            self.text("wallart", "")
+            self.text("wallfocus", "")
         self.focus_on(self.focus)
 
-    def open_wall(self, section=None, search="", actor="", person=""):
+    def open_wall(self, section=None, search="", actor="", person="", thumb=""):
         self.navigate("wall")
-        self.actor, self.actor_id = actor, person
+        self.actor, self.actor_id, self.actor_thumb = actor, person, thumb
         self.section = section
         self.search, self.sort, self.filter = search, "", ""
         self.reload_wall()
@@ -318,14 +386,20 @@ class Cinema(xbmcgui.WindowXML):
         self.text("empty", "")
         self.text("heading", self.section["title"] if self.section else self.actor or self.search)
         self.text("local", "yes" if self.section else "")
+        self.text("isactor", "yes" if self.actor else "")
+        self.text("actorthumb", self.actor_thumb if self.actor else "")
         action = "清除搜索" if self.section and self.search else "搜索"
         self.text("wallsearch", tr("返回" if self.actor else action))
-        self.text("query", "   ·   ".join(x for x in (
+        self.text("query", "  ·  ".join(x for x in (
             self.search if self.section else "", tr({"title": "标题", "recent": "最近添加",
             "rating": "评分", "year": "年份"}.get(self.sort, "")),
             tr({"watched": "已观看", "unwatched": "未观看", "progress": "继续观看"}.get(self.filter, ""))) if x))
 
     def reload_wall(self):
+        self.pending_wallart = None
+        self.wall_art = ""
+        self.text("wallart", "")
+        self.text("wallfocus", "")
         self.wall_header()
         self.focus_on(203)
         if self.section:
@@ -414,9 +488,10 @@ class Cinema(xbmcgui.WindowXML):
             if control == SEASONS:
                 self.season(rows[pos], src["target"])
             elif control == EPISODES:
-                self.describe(rows[pos])
+                self.describe(rows[pos], immediate_art=not self.detail_art)
                 self.focus_on(EPISODES)
             elif self.screen == "wall":
+                self.wall_highlight(rows[pos], immediate=True)
                 self.focus_on(WALL)
 
     def season(self, row, target=None):
@@ -438,8 +513,10 @@ class Cinema(xbmcgui.WindowXML):
                    "art": target.get("grandparentArt"), "thumb": target.get("grandparentThumb")}
         self.series = row if row["type"] in ("show", "season") else None
         self.text("series", "yes" if self.series else "")
+        self.pending_art = None
+        self.detail_art = ""
         self.text("art", "")
-        self.describe(row)
+        self.describe(row, immediate_art=True)
         if row["type"] == "show":
             self.refresh_title(row["ratingKey"])
             self.pages(SEASONS, "season", row["ratingKey"], target or self.resume_hint.get(row["ratingKey"]))
@@ -456,7 +533,7 @@ class Cinema(xbmcgui.WindowXML):
                 return
             if self.series and self.series.get("ratingKey") == key:
                 self.series.update(item)
-                self.describe(self.current)
+                self.describe(self.current, immediate_art=not self.detail_art)
                 return
             if self.current.get("ratingKey") != key:
                 return
@@ -464,13 +541,15 @@ class Cinema(xbmcgui.WindowXML):
             for field in ("viewOffset", "viewCount", "userRating"):
                 self.current.pop(field, None)
             self.current.update(item)
-            self.describe(self.current)
+            self.describe(self.current, immediate_art=not self.detail_art)
         self.submit(301, lambda: read("item_details", self.server, key)["item"], update)
 
-    def describe(self, row):
+    def describe(self, row, immediate_art=False):
         self.current = row
         show = self.series or {}
-        self.text("title", title(row))
+        heading_title = title(row)
+        self.text("title", heading_title)
+        self.text("longtitle", "yes" if visual_width(heading_title) > 22 else "")
         heading = row.get("grandparentTitle") or show.get("title") or row.get("originalTitle")
         self.text("eyebrow", heading if heading != row["title"] else "")
         self.text("facts", facts(row))
@@ -481,15 +560,23 @@ class Cinema(xbmcgui.WindowXML):
             self.text("subtitlechoice", "")
         self.media_info(row, show)
         summary = " ".join((row.get("summary") or show.get("summary") or "").split())
-        plot, clipped = short_plot(summary)
+        plot, clipped = short_plot(summary, max_units=54, max_lines=3)
         self.text("plot", plot)
         self.text("clipped", "yes" if clipped else "")
         self.text("play", tr("继续观看") if row.get("viewOffset") else tr("播放"))
+        self.text("resuming", "yes" if row.get("viewOffset") else "")
         self.text("restart", tr("从头播放"))
         self.text("playable", "yes" if row["type"] in ("episode", "movie") else "")
         self.text("poster", show.get("thumb") or row.get("thumb"))
-        art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art")
-        self.pending_art = (time.monotonic() + 0.2, art or "")
+        art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art") or ""
+        if immediate_art or not self.detail_art:
+            self.pending_art = None
+            self.detail_art = art
+            self.text("art", art)
+        elif art != self.detail_art:
+            self.pending_art = (time.monotonic() + 0.18, art)
+        else:
+            self.pending_art = None
         cast = people(row, show)
         if cast != self.rows.get(CAST):
             self.bind(CAST, cast)
@@ -502,7 +589,7 @@ class Cinema(xbmcgui.WindowXML):
         res, hdr = quality(media)
         self.text("resolution", res)
         self.text("dynamic", hdr)
-        self.text("format", "   ·   ".join({"dca": "DTS", "eac3": "DD+", "ac3": "DD"}.get(x, x.upper()) for x in (media.get("videoCodec"), media.get("audioCodec")) if x))
+        self.text("format", media_format(media))
 
     def choose_track(self, kind):
         key = self.track_key
@@ -562,6 +649,8 @@ class Cinema(xbmcgui.WindowXML):
             return
         if control in (CONTINUE, RECENT):
             self.highlight(row)
+        if control == WALL:
+            self.wall_highlight(row)
         if control == EPISODES and self.current != row:
             self.describe(row)
         if control in self.sources and control not in self.jobs:
@@ -633,7 +722,7 @@ class Cinema(xbmcgui.WindowXML):
             elif control in (CONTINUE, EPISODES) and row["type"] in ("episode", "movie"):
                 self.play(row)
             elif control == CAST:
-                self.open_wall(actor=row["tag"], person=row.get("person", ""))
+                self.open_wall(actor=row["tag"], person=row.get("person", ""), thumb=row.get("thumb", ""))
             else:
                 self.detail(row)
 

@@ -38,3 +38,14 @@ class Presentation(unittest.TestCase):
         self.assertEqual(ui.track_index(streams, 3, "off"), -1)
         with self.assertRaises(ValueError):
             ui.track_index(streams, 3, "9")
+
+    def test_short_plot_and_visual_width(self):
+        self.assertGreater(ui.visual_width("浪客剑心：京都大火篇"), ui.visual_width("2046"))
+        plot, clipped = ui.short_plot("简短简介", max_units=54, max_lines=3)
+        self.assertFalse(clipped)
+        self.assertEqual(plot, "简短简介")
+        long_text = "王家卫这部突破性的第二部长片，标志着其标志性迷离风格的首次盛放。" * 5
+        plot, clipped = ui.short_plot(long_text, max_units=54, max_lines=3)
+        self.assertTrue(clipped)
+        self.assertEqual(len(plot.split("[CR]")), 3)
+        self.assertTrue(plot.endswith("…"))

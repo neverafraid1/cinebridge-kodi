@@ -88,13 +88,18 @@ def track_index(streams, kind, selected):
             return index
     raise ValueError("stream changed")
 
-def short_plot(text):
+def visual_width(text):
+    return sum(2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
+               for ch in text)
+
+
+def short_plot(text, max_units=56, max_lines=3):
     # Explicit line breaks prevent Kodi from orphaning Latin words in CJK text.
     lines, line, width = [], "", 0
     for ch in text:
-        units = 2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.4 if ch.isupper() else 1.1)
-        if width + units > 78:
-            if len(lines) == 2:
+        units = 2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
+        if width + units > max_units:
+            if len(lines) == max_lines - 1:
                 return "[CR]".join(lines + [line.rstrip() + " …"]), True
             lines.append(line.rstrip())
             line, width = "", 0
