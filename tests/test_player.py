@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import types
@@ -15,7 +16,10 @@ class TestPlayer(unittest.TestCase):
             def isPlaying(self): return True
             def getTime(self): return 12.0
             def getTotalTime(self): return 90.0
-        modules = {"xbmc": types.SimpleNamespace(Player=Player, executebuiltin=lambda *args: None),
+        properties = {"pb.tracks": json.dumps({"session": "a" * 32, "audio": 1, "subtitle": -1})}
+        window = types.SimpleNamespace(getProperty=properties.get, clearProperty=properties.pop)
+        modules = {"xbmcgui": types.SimpleNamespace(Window=lambda _: window),
+                   "xbmc": types.SimpleNamespace(Player=Player, executebuiltin=lambda *args: None),
                    "xbmcaddon": types.SimpleNamespace(), "xbmcvfs": types.SimpleNamespace(),
                    "i18n": types.SimpleNamespace(tr=lambda text: text),
                    "bridge": types.SimpleNamespace(call=lambda *args, **kw: calls.append(args) or {"status": "ok"})}
@@ -24,6 +28,10 @@ class TestPlayer(unittest.TestCase):
             service = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(service)
             player = service.PlaybackMonitor()
+            track_calls = []
+            player.getAvailableAudioStreams = lambda: ["en", "zh"]
+            player.setAudioStream = lambda index: track_calls.append(("audio", index))
+            player.showSubtitles = lambda enabled: track_calls.append(("subs", enabled))
             player.file = "http://other.example/movie.mkv"
             player.onAVStarted()
             player.onPlayBackStopped()
@@ -31,6 +39,8 @@ class TestPlayer(unittest.TestCase):
             player.file = "http://127.0.0.1:1234/play/" + "a" * 32 + ".mkv"
             player.onAVStarted()
             self.assertEqual(calls, [])
+            self.assertEqual(track_calls, [("audio", 1), ("subs", False)])
+            self.assertFalse(properties)
             player.onPlayBackPaused()
             player.onPlayBackResumed()
             player.onPlayBackStopped()
@@ -58,7 +68,8 @@ class TestPlayer(unittest.TestCase):
             def getTime(self): return 15.0
             def getTotalTime(self): return 90.0
 
-        modules = {"xbmc": types.SimpleNamespace(Player=Player), "xbmcaddon": types.SimpleNamespace(),
+        modules = {"xbmcgui": types.SimpleNamespace(Window=lambda _: types.SimpleNamespace(getProperty=lambda _: "")),
+                   "xbmc": types.SimpleNamespace(Player=Player), "xbmcaddon": types.SimpleNamespace(),
                    "xbmcvfs": types.SimpleNamespace(), "i18n": types.SimpleNamespace(tr=str),
                    "bridge": types.SimpleNamespace(call=send)}
         with patch.dict(sys.modules, modules):

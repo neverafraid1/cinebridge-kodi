@@ -205,8 +205,10 @@ func (p *player) decorate(scope string, api imageSource, s plex.Server, item *pl
 	item.GrandparentThumb = p.image(scope, api, s, item.GrandparentThumb)
 	item.ParentArt = p.image(scope, api, s, item.ParentArt)
 	item.GrandparentArt = p.image(scope, api, s, item.GrandparentArt)
-	for i := range item.Role {
-		item.Role[i].Thumb = p.image(scope, api, s, item.Role[i].Thumb)
+	for _, group := range item.CreditGroups() {
+		for i := range group {
+			group[i].Thumb = p.image(scope, api, s, group[i].Thumb)
+		}
 	}
 }
 func (p *player) close() { p.clear(); p.clearImages(); p.server.Close() }
@@ -537,6 +539,20 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		p.decorate(s.Scope, api, srv, &item)
 		return map[string]any{"status": "item_details", "item": item}
 	}
+	if request.Action == "play_options" {
+		if len(request.Args) != 2 {
+			return view{Status: "invalid"}
+		}
+		api, srv, e := p.selectedServer(ctx, s, request.Args[0])
+		if e != nil {
+			return view{Status: "unavailable"}
+		}
+		d, e := api.PlaybackDetails(ctx, srv, request.Args[1])
+		if e != nil {
+			return view{Status: "unavailable"}
+		}
+		return map[string]any{"status": "play_options", "versions": d.Versions}
+	}
 	if request.Action == "play_prepare" {
 		if len(request.Args) != 2 && len(request.Args) != 3 {
 			return map[string]any{"status": "invalid"}
@@ -567,7 +583,14 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		for i, sub := range subtitles {
 			subtitleURLs = append(subtitleURLs, "http://"+p.listener.Addr().String()+"/subtitle/"+id+"/"+subtitleName(i, sub))
 		}
-		return map[string]any{"status": "prepared", "id": id, "url": endpoint, "duration": details.Duration, "offset": details.ViewOffset, "subtitles": subtitleURLs}
+		var streams []plex.Stream
+		for _, v := range details.Versions {
+			if v.ID == version {
+				streams = v.Streams
+				break
+			}
+		}
+		return map[string]any{"streams": streams, "status": "prepared", "id": id, "url": endpoint, "duration": details.Duration, "offset": details.ViewOffset, "subtitles": subtitleURLs}
 	}
 	if request.Action == "play_event" {
 		if len(request.Args) != 4 {

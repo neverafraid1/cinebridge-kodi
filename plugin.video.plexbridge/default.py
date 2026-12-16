@@ -573,6 +573,19 @@ def queue_play():
 def play():
     query = parse_qs(sys.argv[2].lstrip("?"))
     server, key = query["server"][0], query["key"][0]
+    if "version" in query:
+        from presentation import track_index
+        result = fetch("play_prepare", server, key, query["version"][0])
+        if result.get("status") != "prepared":
+            raise RequestError(tr("准备播放失败。"))
+        try:
+            choices = {name: track_index(result.get("streams") or [], typ, query[name][0])
+                       for name, typ in (("audio", 2), ("subtitle", 3)) if name in query}
+        except ValueError:
+            raise RequestError(tr("音轨或字幕已变化"))
+        if choices:
+            xbmcgui.Window(10000).setProperty("pb.tracks", json.dumps(dict(choices, session=result["id"])))
+        return resolve_playback(result, query.get("position", [""])[0] == "resume")
     details = fetch("play_prepare", server, key)
     if details.get("status") == "prepared":
         return resolve_playback(details, False)

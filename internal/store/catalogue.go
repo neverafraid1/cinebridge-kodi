@@ -78,9 +78,11 @@ func (s *Store) Item(ctx context.Context, scope, server, key string) (plex.Item,
 	if err = s.CheckLocal(ctx, scope, server, section, kind); err != nil {
 		return plex.Item{}, err
 	}
-	var item plex.Item
-	err = json.Unmarshal(data, &item)
-	return item, err
+	items := make([]plex.Item, 1)
+	if err = json.Unmarshal(data, &items[0]); err == nil {
+		err = s.AttachCredits(ctx, scope, server, items)
+	}
+	return items[0], err
 }
 
 // QueryPage keeps ordinary scrolling on the indexed position range. Only
@@ -234,8 +236,8 @@ func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string
 }
 
 // Filmography searches only published movie and series lists in selected
-// libraries. Plex's list snapshots supply names, not stable person identifiers.
-func (s *Store) Filmography(ctx context.Context, scope, server, name string, start, size int) (plex.Page, error) {
+// libraries. Resolve full credits by identity, including guest and crew jobs.
+func (s *Store) Filmography(ctx context.Context, scope, server, name, person string, start, size int) (plex.Page, error) {
 	if scope == "" || server == "" || name == "" || start < 0 || size < 1 || size > plex.PageSize {
 		return plex.Page{}, ErrMissing
 	}
@@ -245,6 +247,24 @@ func (s *Store) Filmography(ctx context.Context, scope, server, name string, sta
 	if err != nil {
 		return plex.Page{}, err
 	}
+	match := "instr(i.data,?)>0 AND EXISTS (SELECT 1 FROM json_each(i.data,'$.Role') r WHERE r.value->>'tag'=?)"
+	args := []any{scope, server, needle, name}
+	if person != "" {
+		match = `i.rating_key IN (SELECT x.work FROM credit_people p JOIN credit_items x USING(scope,server,digest)
+           WHERE p.scope=? AND p.server=? AND p.person=?)`
+		args = []any{scope, server, scope, server, person}
+	}
+	return s.findTitles(ctx, match, args, start, size)
+}
+
+func (s *Store) SearchTitles(ctx context.Context, scope, server, term string, start, size int) (plex.Page, error) {
+	if scope == "" || server == "" || term == "" || start < 0 || size < 1 || size > plex.PageSize {
+		return plex.Page{}, ErrMissing
+	}
+	return s.findTitles(ctx, `(instr(lower(i.data->>'title'),lower(?))>0 OR instr(lower(i.data->>'originalTitle'),lower(?))>0)`, []any{scope, server, term, term}, start, size)
+}
+
+func (s *Store) findTitles(ctx context.Context, match string, args []any, start, size int) (plex.Page, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT i.data FROM lists l
  JOIN catalogue c USING(scope,server)
  LEFT JOIN sync_preferences p USING(scope,server)
@@ -252,8 +272,7 @@ func (s *Store) Filmography(ctx context.Context, scope, server, name string, sta
  WHERE l.scope=? AND l.server=? AND l.kind IN ('movie','show')
  AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
  AND (p.selection IS NULL OR p.selection='null' OR l.section IN (SELECT value FROM json_each(p.selection)))
- AND instr(i.data,?)>0 AND EXISTS (SELECT 1 FROM json_each(i.data,'$.Role') r WHERE r.value->>'tag'=?)
- ORDER BY i.data->>'year' DESC, i.rating_key LIMIT ? OFFSET ?`, scope, server, needle, name, size+1, start)
+ AND `+match+` GROUP BY i.rating_key ORDER BY i.data->>'year' DESC, i.rating_key LIMIT ? OFFSET ?`, append(args, size+1, start)...)
 	if err != nil {
 		return plex.Page{}, err
 	}

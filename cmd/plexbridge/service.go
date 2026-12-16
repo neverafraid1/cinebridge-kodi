@@ -204,7 +204,7 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			switch request.Action {
-			case "play_prepare", "item_details", "play_event",
+			case "play_prepare", "play_options", "item_details", "play_event",
 				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
 				enc.Encode(player.command(requestCtx, dir, request))
 				return
@@ -240,7 +240,11 @@ func serve(ctx context.Context, dir string) error {
 			if request.Action == "serve" {
 				return
 			}
-			v := browseWithStore(requestCtx, dir, request.Action, request.Args, db, &cache)
+			action := request.Action
+			if action == "shelf" {
+				action = "page"
+			}
+			v := browseWithStore(requestCtx, dir, action, request.Args, db, &cache)
 			if v.Status == "unavailable" || v.Status == "reauth" {
 				cache.clear()
 			}
@@ -251,6 +255,13 @@ func serve(ctx context.Context, dir string) error {
 			}
 			if v.Page != nil && v.serverRef != nil {
 				if current, e := readSession(dir); e == nil {
+					// Poster grids don't need thousands of individual portraits.
+					if request.Action == "page" && v.Status == "page" {
+						if e = db.AttachCredits(requestCtx, current.Scope, v.Server, v.Page.Items); e != nil {
+							enc.Encode(view{Status: "storage_error"})
+							return
+						}
+					}
 					var api imageSource = plex.NewAPI(current.ClientID)
 					if v.serverRef.AccessToken == "" {
 						api = player.artwork(dir, current)

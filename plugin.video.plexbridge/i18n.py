@@ -2,6 +2,9 @@
 import xbmc
 
 _EN = {
+    "演员": "Cast", "客串": "Guest star", "导演": "Director", "编剧": "Writer", "制片人": "Producer",
+    "音轨": "Audio", "字幕": "Subtitles", "关闭": "Off", "自动": "Auto", "无可用音轨": "No audio tracks",
+    "音轨或字幕已变化": "Audio or subtitle tracks have changed", "无法切换音轨或字幕": "Unable to switch audio or subtitles",
     "进入影院": "Open Cinema",
     "搜索": "Search",
     "返回": "Back",

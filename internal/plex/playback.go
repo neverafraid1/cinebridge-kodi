@@ -17,16 +17,21 @@ import (
 var partPath = regexp.MustCompile(`^/library/parts/[0-9]+/[0-9]+/[A-Za-z0-9._~-]+$`)
 
 type Stream struct {
-	ID           int64  `json:"id"`
-	StreamType   int    `json:"streamType"`
-	Codec        string `json:"codec,omitempty"`
-	Language     string `json:"language,omitempty"`
-	LanguageCode string `json:"languageCode,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Channels     int    `json:"channels,omitempty"`
-	Selected     bool   `json:"selected,omitempty"`
-	Forced       bool   `json:"forced,omitempty"`
-	Key          string `json:"key,omitempty"`
+	DisplayTitle string           `json:"displayTitle,omitempty"`
+	DOVIPresent  plexapi.FlexBool `json:"DOVIPresent,omitempty"`
+	DOVIProfile  plexapi.FlexInt  `json:"DOVIProfile,omitempty"`
+	ColorTrc     string           `json:"colorTrc,omitempty"`
+	External     bool             `json:"external,omitempty"`
+	ID           int64            `json:"id"`
+	StreamType   int              `json:"streamType"`
+	Codec        string           `json:"codec,omitempty"`
+	Language     string           `json:"language,omitempty"`
+	LanguageCode string           `json:"languageCode,omitempty"`
+	Title        string           `json:"title,omitempty"`
+	Channels     int              `json:"channels,omitempty"`
+	Selected     bool             `json:"selected,omitempty"`
+	Forced       bool             `json:"forced,omitempty"`
+	Key          string           `json:"key,omitempty"`
 }
 
 // Plex has emitted stream numbers as both numbers and numeric strings.
@@ -164,6 +169,17 @@ func playbackDetails(d rawDetails) (PlaybackDetails, error) {
 		}
 		streams := append([]Stream(nil), m.Part[0].Stream...)
 		for i := range streams {
+			streams[i].External = streams[i].Key != ""
+			if streams[i].External && streams[i].StreamType == 3 {
+				switch strings.ToLower(streams[i].Codec) {
+				case "srt", "ass", "ssa", "vtt":
+					if !subtitlePath.MatchString(streams[i].Key) {
+						streams[i].StreamType = 0
+					}
+				default:
+					streams[i].StreamType = 0
+				}
+			}
 			streams[i].Key = ""
 		}
 		result.Versions = append(result.Versions, Version{ID: m.ID, Container: m.Container, VideoCodec: m.VideoCodec, AudioCodec: m.AudioCodec, Width: m.Width, Height: m.Height, Bitrate: m.Bitrate, Streams: streams})
@@ -240,9 +256,10 @@ func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, 
 func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
 	d, err := a.details(ctx, s, key)
 	for _, media := range d.Media {
-		d.Item.Media = append(d.Item.Media, MediaInfo{Container: media.Container, VideoCodec: media.VideoCodec,
+		d.Item.Media = append(d.Item.Media, MediaInfo{ID: plexapi.FlexInt64(media.ID), Container: media.Container, VideoCodec: media.VideoCodec,
 			AudioCodec: media.AudioCodec, Width: plexapi.FlexInt(media.Width), Height: plexapi.FlexInt(media.Height),
 			AudioChannels: plexapi.FlexInt(media.AudioChannels)})
+		d.Item.Media[len(d.Item.Media)-1].readVideo(media.Part)
 	}
 	return d.Item, err
 }

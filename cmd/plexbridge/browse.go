@@ -135,11 +135,11 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		return openGenres(ctx, api, s, args[0], args[2], start, size)
 	}
 	if action == "hub" {
-		if (len(args) != 4 && len(args) != 5) || args[0] == "" || args[0] != s.LastServer {
+		if (len(args) != 4 && len(args) != 5 && !(len(args) == 6 && args[1] == "actor")) || args[0] == "" || args[0] != s.LastServer {
 			return view{Status: "invalid"}
 		}
 		search := ""
-		if len(args) == 5 {
+		if len(args) >= 5 {
 			search = args[4]
 		}
 		start, e1 := strconv.Atoi(args[2])
@@ -147,11 +147,31 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "continue" && args[1] != "recent" && args[1] != "search" && args[1] != "actor") {
 			return view{Status: "invalid"}
 		}
+		if args[1] == "search" && db != nil {
+			if strings.TrimSpace(search) == "" || len(search) > 300 {
+				return view{Status: "invalid"}
+			}
+			selected, _, err := db.Selection(ctx, s.Scope, args[0])
+			if err != nil {
+				return view{Status: "storage_error"}
+			}
+			if selected == nil || len(selected) > 0 {
+				page, e := db.SearchTitles(ctx, s.Scope, args[0], search, start, size)
+				if e != nil {
+					return view{Status: "storage_error"}
+				}
+				return view{Status: "hub", Server: args[0], Page: &page, serverRef: &plex.Server{ClientIdentifier: args[0]}}
+			}
+		}
 		if args[1] == "actor" {
 			if db == nil || strings.TrimSpace(search) == "" {
 				return view{Status: "invalid"}
 			}
-			page, err := db.Filmography(ctx, s.Scope, args[0], search, start, size)
+			person := ""
+			if len(args) == 6 {
+				person = args[5]
+			}
+			page, err := db.Filmography(ctx, s.Scope, args[0], search, person, start, size)
 			if err != nil {
 				return view{Status: "storage_error"}
 			}

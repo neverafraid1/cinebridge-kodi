@@ -1,5 +1,6 @@
 """Keep the backend and playback event monitor alive while Kodi is running."""
 from collections import deque
+import json
 import os
 import re
 import subprocess
@@ -75,8 +76,35 @@ class PlaybackMonitor(xbmc.Player):
                 self.duration = 0
                 self.state = "playing"
                 self.last_sent = time.monotonic()
+            self.apply_tracks(match.group(1))
         except (RuntimeError, OSError, ValueError):
             pass
+
+    def apply_tracks(self, session):
+        import xbmcgui
+        window = xbmcgui.Window(10000)
+        raw = window.getProperty("pb.tracks")
+        if not raw:
+            return
+        choices = json.loads(raw)
+        if choices.get("session") != session:
+            return
+        window.clearProperty("pb.tracks")
+        try:
+            if "audio" in choices:
+                index = choices["audio"]
+                if not 0 <= index < len(self.getAvailableAudioStreams()):
+                    raise ValueError()
+                self.setAudioStream(index)
+            if "subtitle" in choices:
+                index = choices["subtitle"]
+                if index >= 0:
+                    if index >= len(self.getAvailableSubtitleStreams()):
+                        raise ValueError()
+                    self.setSubtitleStream(index)
+                self.showSubtitles(index >= 0)
+        except (ValueError, RuntimeError):
+            xbmcgui.Dialog().notification("PlexBridge", tr("无法切换音轨或字幕"))
 
     def emit(self, state, ended=False):
         with self.lock:

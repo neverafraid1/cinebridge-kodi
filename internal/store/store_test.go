@@ -349,7 +349,7 @@ func TestFilmography(t *testing.T) {
 		}
 	}
 	for i, key := range []string{"1", "2"} {
-		p, e := db.Filmography(ctx, "a", "s", "林 & 李", i, 1)
+		p, e := db.Filmography(ctx, "a", "s", "林 & 李", "", i, 1)
 		if e != nil || len(p.Items) != 1 || p.Items[0].RatingKey != key || p.Next != 1-i {
 			t.Fatal(p, e)
 		}

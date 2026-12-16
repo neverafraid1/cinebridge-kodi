@@ -92,13 +92,17 @@ func TestVideoHubPagingAndIdentity(t *testing.T) {
 				t.Error("token sent to identity")
 			}
 			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"machine"}}`)
-		case "/hubs/continueWatching/items", "/library/recentlyAdded", "/search":
+		case "/hubs/continueWatching/items", "/library/recentlyAdded", "/library/search":
 			calls++
-			if r.URL.Path == "/search" && r.URL.Query().Get("query") != "中文 & film" {
+			if r.URL.Path == "/library/search" && r.URL.Query().Get("query") != "中文 & film" {
 				t.Error("search query not encoded correctly")
 			}
 			if r.Header.Get("X-Plex-Token") != "server" || r.Header.Get("X-Plex-Container-Size") != "3" {
 				t.Error("missing hub credentials or pagination")
+			}
+			if r.URL.Path == "/library/search" {
+				fmt.Fprint(w, `{"MediaContainer":{"size":2,"SearchResult":[{"Metadata":{"ratingKey":"9","type":"movie","title":"Movie"}},{"score":1}]}}`)
+				return
 			}
 			fmt.Fprint(w, `{"MediaContainer":{"offset":0,"totalSize":4,"Metadata":[{"ratingKey":"1","type":"movie","title":"Movie"},{"ratingKey":"2","type":"track","title":"Music"},{"ratingKey":"3","type":"episode","title":"Episode"}]}}`)
 		default:
@@ -114,7 +118,7 @@ func TestVideoHubPagingAndIdentity(t *testing.T) {
 			t.Fatal(hub, page, err)
 		}
 	}
-	if _, err := a.Hub(context.Background(), s, "search", "中文 & film", 0, 3); err != nil {
+	if result, err := a.Hub(context.Background(), s, "search", "中文 & film", 0, 3); err != nil || len(result.Items) != 1 || result.Items[0].RatingKey != "9" {
 		t.Fatal(err)
 	}
 	if _, err := a.Hub(context.Background(), s, "search", "", 0, 3); err == nil {

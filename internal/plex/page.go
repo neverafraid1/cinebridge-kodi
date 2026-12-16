@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -124,6 +125,9 @@ type Tag struct {
 	Tag string `json:"tag"`
 }
 type Person struct {
+	ID     plexapi.FlexInt64 `json:"id,omitempty"`
+	TagKey string            `json:"tagKey,omitempty"`
+
 	Tag   string `json:"tag"`
 	Role  string `json:"role,omitempty"`
 	Thumb string `json:"thumb,omitempty"`
@@ -131,15 +135,61 @@ type Person struct {
 
 // MediaInfo deliberately excludes Part, file paths, stream keys and tokens.
 type MediaInfo struct {
-	Container     string          `json:"container,omitempty"`
-	VideoCodec    string          `json:"videoCodec,omitempty"`
-	AudioCodec    string          `json:"audioCodec,omitempty"`
-	Width         plexapi.FlexInt `json:"width,omitempty"`
-	Height        plexapi.FlexInt `json:"height,omitempty"`
-	AudioChannels plexapi.FlexInt `json:"audioChannels,omitempty"`
+	ID            plexapi.FlexInt64 `json:"id,omitempty"`
+	DynamicRange  string            `json:"dynamicRange,omitempty"`
+	DVProfile     plexapi.FlexInt   `json:"dvProfile,omitempty"`
+	AudioProfile  string            `json:"audioProfile,omitempty"`
+	Container     string            `json:"container,omitempty"`
+	VideoCodec    string            `json:"videoCodec,omitempty"`
+	AudioCodec    string            `json:"audioCodec,omitempty"`
+	Width         plexapi.FlexInt   `json:"width,omitempty"`
+	Height        plexapi.FlexInt   `json:"height,omitempty"`
+	AudioChannels plexapi.FlexInt   `json:"audioChannels,omitempty"`
+}
+
+// Retain presentation facts without serializing Part, URLs or file names.
+func (m *MediaInfo) UnmarshalJSON(data []byte) error {
+	type plain MediaInfo
+	var wire struct {
+		*plain
+		Part []rawPart
+	}
+	wire.plain = (*plain)(m)
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	m.readVideo(wire.Part)
+	return nil
+}
+func (m *MediaInfo) readVideo(parts []rawPart) {
+	for _, p := range parts {
+		for _, v := range p.Stream {
+			if v.StreamType != 1 {
+				continue
+			}
+			label := strings.ToLower(v.DisplayTitle)
+			switch {
+			case v.DOVIPresent.Bool() || v.DOVIProfile > 0 || strings.Contains(label, "dovi") || strings.Contains(label, "dolby vision"):
+				m.DynamicRange = "Dolby Vision"
+				m.DVProfile = v.DOVIProfile
+			case strings.Contains(label, "hdr10+"):
+				m.DynamicRange = "HDR10+"
+			case v.ColorTrc == "arib-std-b67" || strings.Contains(label, "hlg"):
+				m.DynamicRange = "HLG"
+			case strings.Contains(label, "hdr10"):
+				m.DynamicRange = "HDR10"
+			case v.ColorTrc == "smpte2084" || strings.Contains(label, "hdr"):
+				m.DynamicRange = "HDR"
+			}
+			return
+		}
+	}
 }
 
 type Item struct {
+	RatingImage           string           `json:"ratingImage,omitempty"`
+	AudienceRatingImage   string           `json:"audienceRatingImage,omitempty"`
+	FullCredits           bool             `json:"fullCredits,omitempty"`
 	RatingKey             string           `json:"ratingKey"`
 	Type                  string           `json:"type"`
 	Title                 string           `json:"title"`
@@ -182,8 +232,10 @@ type Item struct {
 	GUIDs                 []GUID           `json:"Guid,omitempty"`
 	Genre                 []Tag            `json:"Genre,omitempty"`
 	Country               []Tag            `json:"Country,omitempty"`
-	Director              []Tag            `json:"Director,omitempty"`
-	Writer                []Tag            `json:"Writer,omitempty"`
+	Director              []Person         `json:"Director,omitempty"`
+	Writer                []Person         `json:"Writer,omitempty"`
+	Producer              []Person         `json:"Producer,omitempty"`
+	GuestStar             []Person         `json:"GuestStar,omitempty"`
 	Role                  []Person         `json:"Role,omitempty"`
 	Media                 []MediaInfo      `json:"Media,omitempty"`
 }
@@ -224,7 +276,7 @@ func (a API) Hub(ctx context.Context, s Server, hub, search string, start, size 
 	paths := map[string]string{"continue": "/hubs/continueWatching/items", "recent": "/library/recentlyAdded"}
 	path := paths[hub]
 	if hub == "search" && len(search) > 0 && len(search) <= 300 && strings.TrimSpace(search) != "" && !strings.ContainsAny(search, "\r\n\x00") {
-		path = "/search?" + url.Values{"query": {search}}.Encode()
+		path = "/library/search?" + url.Values{"query": {search}}.Encode()
 	} else if search != "" {
 		return Page{}, ErrUnavailable
 	}
@@ -239,6 +291,12 @@ func (a API) Hub(ctx context.Context, s Server, hub, search string, start, size 
 	}
 	if err != nil {
 		return Page{}, err
+	}
+	if hub == "search" && c.SearchResult != nil {
+		c.Metadata = make([]Item, len(c.SearchResult))
+		for n, hit := range c.SearchResult {
+			c.Metadata[n] = hit.Metadata
+		}
 	}
 	return c.page(q, headers)
 }

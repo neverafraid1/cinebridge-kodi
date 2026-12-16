@@ -242,3 +242,18 @@ func TestPreparePlaybackUsesOneMetadataRead(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoRange(t *testing.T) {
+	for field, want := range map[string]string{
+		`"DOVIPresent":true,"DOVIProfile":5,"colorTrc":"smpte2084"`: "Dolby Vision",
+		`"colorTrc":"smpte2084","displayTitle":"4K HDR10"`:          "HDR10",
+		`"colorTrc":"arib-std-b67"`:                                 "HLG",
+		`"bitDepth":10,"displayTitle":"4K"`:                         "",
+	} {
+		var info MediaInfo
+		err := json.Unmarshal([]byte(`{"Part":[{"Stream":[{"streamType":1,`+field+`}]}]}`), &info)
+		if err != nil || info.DynamicRange != want {
+			t.Fatal(field, info, err)
+		}
+	}
+}

@@ -30,6 +30,7 @@ type syncManager struct {
 	progressMu    *itemLocks
 	active        func(progress.Record) bool
 	state         string
+	credits       string
 	lists, items  int
 }
 
@@ -106,6 +107,29 @@ func (m *syncManager) start(parent context.Context, s session) {
 			}
 			posterServers <- next
 		}
+		creditJobs := make(chan plex.Server, 1)
+		creditDone := make(chan struct{})
+		go func() {
+			defer close(creditDone)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case server := <-creditJobs:
+					m.mu.Lock()
+					m.credits = "running"
+					m.mu.Unlock()
+					err := syncer.SyncCredits(ctx, api, m.db, s.Scope, server)
+					m.mu.Lock()
+					m.credits = "complete"
+					if err != nil {
+						m.credits = "error"
+					}
+					m.mu.Unlock()
+				}
+			}
+		}()
+		defer func() { cancel(); <-creditDone }()
 		var srv plex.Server
 		var batch map[string]bool
 		var deadline time.Time
@@ -146,6 +170,13 @@ func (m *syncManager) start(parent context.Context, s session) {
 			var stats syncer.Stats
 			if err == nil {
 				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) { m.mu.Lock(); m.lists, m.items = v.Lists, v.Items; m.mu.Unlock() })
+			}
+			if err == nil && (batch == nil || stats.Lists > 0) {
+				select {
+				case <-creditJobs:
+				default:
+				}
+				creditJobs <- srv
 			}
 			if m.player != nil && stats.Lists > 0 {
 				m.player.wakePosters()
@@ -196,7 +227,7 @@ func (m *syncManager) status() map[string]any {
 		connected = m.events.connected
 		m.events.mu.Unlock()
 	}
-	return map[string]any{"status": "sync_status", "websocket": connected, "state": state, "lists": m.lists, "items": m.items}
+	return map[string]any{"status": "sync_status", "websocket": connected, "state": state, "credits": m.credits, "lists": m.lists, "items": m.items}
 }
 
 type progressSource interface {

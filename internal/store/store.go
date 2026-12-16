@@ -69,6 +69,10 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS sync_sections (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, completed INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
  CREATE TABLE IF NOT EXISTS sync_delta (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, checkpoint INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
  INSERT OR IGNORE INTO sync_delta(scope,server,section,marker,checkpoint) SELECT scope,server,section,marker,completed FROM sync_sections;
+ CREATE TABLE IF NOT EXISTS credit_items(scope TEXT, server TEXT, rating_key TEXT, updated INTEGER, work TEXT, digest BLOB, details BLOB NOT NULL, PRIMARY KEY(scope,server,rating_key)) WITHOUT ROWID;
+ CREATE INDEX IF NOT EXISTS credits_by_cast ON credit_items(scope,server,digest,work);
+ CREATE TABLE IF NOT EXISTS credit_sets(scope TEXT, server TEXT, digest BLOB, data BLOB NOT NULL, PRIMARY KEY(scope,server,digest)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS credit_people(scope TEXT, server TEXT, person TEXT, digest BLOB, PRIMARY KEY(scope,server,person,digest)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0);`
 	if _, err = db.ExecContext(ctx, schema); err != nil {
 		db.Close()
@@ -256,7 +260,7 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"items", "lists", "catalogue", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
+	for _, table := range []string{"credit_people", "credit_items", "credit_sets", "items", "lists", "catalogue", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope=?", scope); err != nil {
 			return err
 		}

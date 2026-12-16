@@ -179,6 +179,7 @@ func endpoints(s Server) []string {
 }
 
 type container struct {
+	SearchResult            []struct{ Metadata Item }
 	Directory               []Section
 	Metadata                []Item
 	Size, Offset, TotalSize *int
