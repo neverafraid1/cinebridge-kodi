@@ -191,12 +191,7 @@ func playbackDetails(d rawDetails) (PlaybackDetails, error) {
 		for i := range streams {
 			streams[i].External = streams[i].Key != ""
 			if streams[i].External && streams[i].StreamType == 3 {
-				switch strings.ToLower(streams[i].Codec) {
-				case "srt", "ass", "ssa", "vtt":
-					if !subtitlePath.MatchString(streams[i].Key) {
-						streams[i].StreamType = 0
-					}
-				default:
+				if externalSubtitleExt(streams[i].Codec) == "" || !subtitlePath.MatchString(streams[i].Key) {
 					streams[i].StreamType = 0
 				}
 			}
@@ -428,6 +423,27 @@ func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*ht
 
 var subtitlePath = regexp.MustCompile(`^/library/streams/[0-9]+(?:\.[A-Za-z0-9]+)?$`)
 
+func externalSubtitleExt(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "srt", "subrip":
+		return "srt"
+	case "ass":
+		return "ass"
+	case "ssa":
+		return "ssa"
+	case "vtt", "webvtt":
+		return "vtt"
+	case "sup", "pgs", "hdmv_pgs_subtitle":
+		return "sup"
+	case "sub":
+		return "sub"
+	case "smi", "sami":
+		return "smi"
+	default:
+		return ""
+	}
+}
+
 func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string) (*http.Response, error) {
 	if s.AccessToken == "" || s.ClientIdentifier == "" {
 		return nil, ErrUnauthorized
@@ -494,14 +510,11 @@ func (a API) SelectPlayback(ctx context.Context, s Server, key, version string) 
 		if m.ID == id && len(m.Part) == 1 && partPath.MatchString(m.Part[0].Key) && !strings.Contains(m.Part[0].Key, "..") {
 			var subtitles []Subtitle
 			for _, track := range m.Part[0].Stream {
-				ext := strings.ToLower(track.Codec)
-				if track.StreamType != 3 || !subtitlePath.MatchString(track.Key) {
+				ext := externalSubtitleExt(track.Codec)
+				if track.StreamType != 3 || ext == "" || !subtitlePath.MatchString(track.Key) {
 					continue
 				}
-				switch ext {
-				case "srt", "ass", "ssa", "vtt":
-					subtitles = append(subtitles, Subtitle{Path: track.Key, Extension: ext, Language: track.LanguageCode, Forced: track.Forced})
-				}
+				subtitles = append(subtitles, Subtitle{Path: track.Key, Extension: ext, Language: track.LanguageCode, Forced: track.Forced})
 			}
 			return info, m.Part[0].Key, subtitles, nil
 		}

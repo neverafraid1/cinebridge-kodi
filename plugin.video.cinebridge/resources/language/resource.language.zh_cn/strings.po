@@ -49,3 +49,11 @@ msgstr "启动延迟（秒）"
 msgctxt "#32011"
 msgid "Seconds to wait on the Kodi home screen before auto-launching Cinema (0 for immediate)."
 msgstr "在 Kodi 首页就绪后等待指定秒数再自动进入影院（0 为立即进入）。"
+
+msgctxt "#32012"
+msgid "Reduce motion"
+msgstr "减弱动态效果（防眩晕）"
+
+msgctxt "#32013"
+msgid "Disable card zoom, slide transitions, and screen fades for a calmer big-screen browsing experience."
+msgstr "关闭卡片缩放、位移动效与过渡淡入淡出，减少大屏浏览时的视觉眩晕。"

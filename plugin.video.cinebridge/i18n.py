@@ -6,6 +6,7 @@ _EN = {
     "音轨": "Audio", "字幕": "Subtitles", "关闭": "Off", "自动": "Auto", "无可用音轨": "No audio tracks",
     "音轨或字幕已变化": "Audio or subtitle tracks have changed", "无法切换音轨或字幕": "Unable to switch audio or subtitles",
     "进入影院": "Open Cinema",
+    "首页": "Home",
     "搜索": "Search",
     "返回": "Back",
     "刷新": "Refresh",
@@ -146,6 +147,7 @@ _EN = {
     "请求参数无效。": "Invalid request.",
     "操作已取消。": "Action cancelled.",
     "换一部": "Shuffle again",
+    "减弱动态效果（防眩晕）": "Reduce Motion",
 }
 
 

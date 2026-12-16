@@ -77,7 +77,7 @@
         <label>$INFO[Window.Property(pb.ov_cta)]</label>
         <textcolor>00FFFFFF</textcolor>
         <focusedcolor>00FFFFFF</focusedcolor>
-        <texturefocus border="32">pb-focus-frame.png</texturefocus>
+        <texturefocus border="24">pb-focus-rim.png</texturefocus>
         <texturenofocus>-</texturenofocus>
       </control>
       <!-- Episode 16:9 Thumbnail -->

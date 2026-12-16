@@ -49,3 +49,11 @@ msgstr ""
 msgctxt "#32011"
 msgid "Seconds to wait on the Kodi home screen before auto-launching Cinema (0 for immediate)."
 msgstr ""
+
+msgctxt "#32012"
+msgid "Reduce motion"
+msgstr ""
+
+msgctxt "#32013"
+msgid "Disable card zoom, slide transitions, and screen fades for a calmer big-screen browsing experience."
+msgstr ""

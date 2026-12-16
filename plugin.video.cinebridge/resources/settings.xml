@@ -45,6 +45,11 @@
           </constraints>
           <control type="spinner" format="integer"/>
         </setting>
+        <setting id="reduce_motion" type="boolean" label="32012" help="32013">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
       </group>
     </category>
   </section>

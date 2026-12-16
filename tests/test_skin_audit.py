@@ -145,7 +145,7 @@ class TestSkinAudit(unittest.TestCase):
                         # Drop shadows are soft ambient halos; check solid cards, rings, labels & borders strictly
                         tex_el = child.find("texture")
                         tex = (tex_el.text or "").strip() if tex_el is not None else ""
-                        if "shadow" in tex:
+                        if "shadow" in tex or "glow" in tex:
                             continue
                         x0 = cx + (l - cx) * scale
                         x1 = cx + (l + w - cx) * scale

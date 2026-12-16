@@ -138,6 +138,19 @@ func TestFlexibleStreamNumbers(t *testing.T) {
 	}
 }
 
+func TestExternalSubtitleExt(t *testing.T) {
+	cases := map[string]string{
+		"srt": "srt", "subrip": "srt", "ass": "ass", "SSA": "ssa",
+		"vtt": "vtt", "webvtt": "vtt", "sup": "sup", "pgs": "sup",
+		"sub": "sub", "smi": "smi", "unknown": "", "": "",
+	}
+	for in, want := range cases {
+		if got := externalSubtitleExt(in); got != want {
+			t.Fatalf("externalSubtitleExt(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestMediaInfoContainsNoFilePaths(t *testing.T) {
 	var item Item
 	err := json.Unmarshal([]byte(`{"ratingKey":"5","type":"movie","title":"Sample","Media":[{"width":"3840","height":2160,"videoCodec":"hevc","audioCodec":"truehd","audioChannels":"8","Part":[{"file":"/private/movie.mkv","key":"/library/parts/secret","Stream":[{"key":"token-secret"}]}]}]}`), &item)

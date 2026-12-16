@@ -60,214 +60,6 @@
         <colordiffuse>FF090A0F</colordiffuse>
       </control>
 
-      <!-- Top Bar: Server Name (left), tvOS Floating Library Nav Bar (center), Search & Avatar (right) -->
-      <control type="label">
-        <left>84</left>
-        <top>36</top>
-        <width>212</width>
-        <height>56</height>
-        <font>font30_title</font>
-        <align>left</align>
-        <aligny>center</aligny>
-        <textcolor>FFF5F7FA</textcolor>
-        <shadowcolor>99000000</shadowcolor>
-        <label>$INFO[Window.Property(pb.server)]</label>
-        <scroll>true</scroll>
-      </control>
-
-      <!-- Floating Smoked-Glass Nav Track behind Libraries (exact 1:1 48px stadium pill) -->
-      <control type="group">
-        <left>280</left>
-        <top>40</top>
-        <visible>!String.IsEmpty(Window.Property(pb.has100))</visible>
-        <control type="image"><width>1392</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),full)</visible></control>
-        <control type="image"><width>1387</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),11)</visible></control>
-        <control type="image"><width>1262</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),10)</visible></control>
-        <control type="image"><width>1137</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),9)</visible></control>
-        <control type="image"><width>1012</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),8)</visible></control>
-        <control type="image"><width>887</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),7)</visible></control>
-        <control type="image"><width>762</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),6)</visible></control>
-        <control type="image"><width>637</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),5)</visible></control>
-        <control type="image"><width>512</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),4)</visible></control>
-        <control type="image"><width>387</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),3)</visible></control>
-        <control type="image"><width>262</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),2)</visible></control>
-        <control type="image"><width>137</width><height>48</height><aspectratio>stretch</aspectratio><texture border="24">pb-seg-track.png</texture><visible>String.IsEqual(Window.Property(pb.lib_track),1)</visible></control>
-      </control>
-
-      <!-- Compact Library Strip (id=100: 125px balanced rhythm fits 11 full tabs with clean breathing room!) -->
-      <control type="list" id="100">
-        <left>284</left>
-        <top>40</top>
-        <width>1384</width>
-        <height>48</height>
-        <onleft>noop</onleft>
-        <onright>101</onright>
-        <onup>noop</onup>
-        <ondown condition="!String.IsEmpty(Window.Property(pb.has110))">110</ondown>
-        <ondown condition="String.IsEmpty(Window.Property(pb.has110)) + !String.IsEmpty(Window.Property(pb.has120))">120</ondown>
-        <ondown condition="String.IsEmpty(Window.Property(pb.has110)) + String.IsEmpty(Window.Property(pb.has120)) + !String.IsEmpty(Window.Property(pb.has130))">130</ondown>
-        <visible>!String.IsEmpty(Window.Property(pb.has100))</visible>
-        <orientation>horizontal</orientation>
-        <scrolltime tween="cubic" easing="out">130</scrolltime>
-        <preloaditems>4</preloaditems>
-        <itemlayout width="125" height="48">
-          <control type="label">
-            <left>6</left>
-            <top>0</top>
-            <width>113</width>
-            <height>48</height>
-            <font>font12</font>
-            <align>center</align>
-            <aligny>center</aligny>
-            <textcolor>B8DCE6F5</textcolor>
-            <shadowcolor>66000000</shadowcolor>
-            <label>$INFO[ListItem.Label]</label>
-            <scroll>false</scroll>
-          </control>
-        </itemlayout>
-        <focusedlayout width="125" height="48">
-          <control type="image">
-            <left>2</left>
-            <top>4</top>
-            <width>121</width>
-            <height>40</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="20">pb-seg-focus.png</texture>
-            <visible>Control.HasFocus(100)</visible>
-          </control>
-          <control type="image">
-            <left>2</left>
-            <top>4</top>
-            <width>121</width>
-            <height>40</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="20">pb-seg-active.png</texture>
-            <visible>!Control.HasFocus(100)</visible>
-          </control>
-          <control type="label">
-            <left>8</left>
-            <top>0</top>
-            <width>109</width>
-            <height>48</height>
-            <font>font20_title</font>
-            <align>center</align>
-            <aligny>center</aligny>
-            <textcolor>FF090A0F</textcolor>
-            <label>$INFO[ListItem.Label]</label>
-            <scroll>true</scroll>
-            <visible>Control.HasFocus(100)</visible>
-          </control>
-          <control type="label">
-            <left>8</left>
-            <top>0</top>
-            <width>109</width>
-            <height>48</height>
-            <font>font20_title</font>
-            <align>center</align>
-            <aligny>center</aligny>
-            <textcolor>FFF5F7FA</textcolor>
-            <shadowcolor>66000000</shadowcolor>
-            <label>$INFO[ListItem.Label]</label>
-            <scroll>false</scroll>
-            <visible>!Control.HasFocus(100)</visible>
-          </control>
-        </focusedlayout>
-      </control>
-      <control type="image">
-        <left>1628</left>
-        <top>44</top>
-        <width>40</width>
-        <height>40</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-edge-fade-right.png</texture>
-        <colordiffuse>880C0F18</colordiffuse>
-        <visible>String.IsEqual(Window.Property(pb.lib_track),full)</visible>
-      </control>
-
-      <!-- Search Circular Glass Button (id=101, group zooms icon+circle together) -->
-      <control type="group">
-        <animation effect="zoom" start="100" end="108" center="1720,64" time="130" tween="cubic" easing="out" condition="Control.HasFocus(101)">Conditional</animation>
-        <control type="button" id="101">
-          <left>1692</left>
-          <top>36</top>
-          <width>56</width>
-          <height>56</height>
-          <onleft condition="!String.IsEmpty(Window.Property(pb.has100))">100</onleft>
-          <onleft condition="String.IsEmpty(Window.Property(pb.has100))">noop</onleft>
-          <onright>103</onright>
-          <onup>noop</onup>
-          <ondown condition="!String.IsEmpty(Window.Property(pb.has110))">110</ondown>
-          <ondown condition="String.IsEmpty(Window.Property(pb.has110)) + !String.IsEmpty(Window.Property(pb.has120))">120</ondown>
-          <ondown condition="String.IsEmpty(Window.Property(pb.has110)) + String.IsEmpty(Window.Property(pb.has120)) + !String.IsEmpty(Window.Property(pb.has130))">130</ondown>
-          <font>font13</font>
-          <label>$INFO[Window.Property(pb.search)]</label>
-          <textcolor>00FFFFFF</textcolor>
-          <focusedcolor>00FFFFFF</focusedcolor>
-          <texturefocus>pb-circle.png</texturefocus>
-          <texturenofocus>pb-circle-glass.png</texturenofocus>
-        </control>
-        <control type="image">
-          <left>1707</left>
-          <top>51</top>
-          <width>26</width>
-          <height>26</height>
-          <aspectratio>keep</aspectratio>
-          <texture>pb-search.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
-          <visible>Control.HasFocus(101)</visible>
-        </control>
-        <control type="image">
-          <left>1707</left>
-          <top>51</top>
-          <width>26</width>
-          <height>26</height>
-          <aspectratio>keep</aspectratio>
-          <texture>pb-search.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
-          <visible>!Control.HasFocus(101)</visible>
-        </control>
-      </control>
-
-      <!-- Circular User Avatar -> Settings (id=103) -->
-      <control type="group">
-        <animation effect="zoom" start="100" end="108" center="1804,64" time="130" tween="cubic" easing="out" condition="Control.HasFocus(103)">Conditional</animation>
-        <control type="button" id="103">
-          <left>1772</left>
-          <top>32</top>
-          <width>64</width>
-          <height>64</height>
-          <onleft>101</onleft>
-          <onright>noop</onright>
-          <onup>noop</onup>
-          <ondown condition="!String.IsEmpty(Window.Property(pb.has110))">110</ondown>
-          <ondown condition="String.IsEmpty(Window.Property(pb.has110)) + !String.IsEmpty(Window.Property(pb.has120))">120</ondown>
-          <ondown condition="String.IsEmpty(Window.Property(pb.has110)) + String.IsEmpty(Window.Property(pb.has120)) + !String.IsEmpty(Window.Property(pb.has130))">130</ondown>
-          <label>$LOCALIZE[5]</label>
-          <font>font13</font>
-          <textcolor>00FFFFFF</textcolor>
-          <focusedcolor>00FFFFFF</focusedcolor>
-          <texturefocus>pb-ring-circle.png</texturefocus>
-          <texturenofocus>-</texturenofocus>
-        </control>
-        <control type="image">
-          <left>1778</left>
-          <top>38</top>
-          <width>52</width>
-          <height>52</height>
-          <aspectratio>scale</aspectratio>
-          <texture diffuse="pb-mask-circle.png" fallback="pb-person.png">$INFO[Window.Property(pb.avatar)]</texture>
-        </control>
-        <control type="image">
-          <left>1778</left>
-          <top>38</top>
-          <width>52</width>
-          <height>52</height>
-          <aspectratio>stretch</aspectratio>
-          <texture>pb-circle-border.png</texture>
-          <visible>!Control.HasFocus(103)</visible>
-        </control>
-      </control>
-
       <!-- Dynamic Hero Spotlight ClearLogo / Title + Facts + 1-line Synopsis -->
       <control type="group">
         <animation effect="fade" start="100" end="0" time="180" condition="Control.HasFocus(130)">Conditional</animation>
@@ -454,8 +246,17 @@
             </itemlayout>
             <focusedlayout width="438" height="320">
               <control type="group">
-                <animation effect="zoom" start="100" end="103" center="219,133" time="140" tween="cubic" easing="out" condition="Control.HasFocus(110)">Focus</animation>
-                <animation effect="zoom" start="103" end="100" center="219,133" time="110" tween="cubic" easing="out">UnFocus</animation>
+                <animation effect="zoom" start="100" end="103" center="219,133" time="140" tween="cubic" easing="out" condition="Control.HasFocus(110) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                <animation effect="zoom" start="103" end="100" center="219,133" time="110" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
+                <control type="image">
+                  <left>8</left>
+                  <top>8</top>
+                  <width>422</width>
+                  <height>250</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="32">pb-focus-glow.png</texture>
+                  <visible>Control.HasFocus(110)</visible>
+                </control>
                 <control type="image">
                   <left>8</left>
                   <top>14</top>
@@ -463,6 +264,7 @@
                   <height>246</height>
                   <aspectratio>stretch</aspectratio>
                   <texture border="32">pb-shadow.png</texture>
+                  <visible>!Control.HasFocus(110)</visible>
                 </control>
                 <control type="image">
                   <left>22</left>
@@ -498,6 +300,15 @@
                   <texture border="24">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(110)</visible>
                 </control>
+                <control type="image">
+                  <left>22</left>
+                  <top>22</top>
+                  <width>394</width>
+                  <height>222</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="24">pb-focus-rim.png</texture>
+                  <visible>Control.HasFocus(110)</visible>
+                </control>
                 <control type="progress">
                   <left>36</left>
                   <top>228</top>
@@ -510,15 +321,6 @@
                   <righttexture>-</righttexture>
                   <overlaytexture>-</overlaytexture>
                   <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
-                </control>
-                <control type="image">
-                  <left>8</left>
-                  <top>8</top>
-                  <width>422</width>
-                  <height>250</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-frame.png</texture>
-                  <visible>Control.HasFocus(110)</visible>
                 </control>
               </control>
               <control type="label">
@@ -706,8 +508,17 @@
             </itemlayout>
             <focusedlayout width="254" height="412">
               <control type="group">
-                <animation effect="zoom" start="100" end="104" center="127,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(120)">Focus</animation>
-                <animation effect="zoom" start="104" end="100" center="127,184" time="110" tween="cubic" easing="out">UnFocus</animation>
+                <animation effect="zoom" start="100" end="104" center="127,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(120) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                <animation effect="zoom" start="104" end="100" center="127,184" time="110" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
+                <control type="image">
+                  <left>6</left>
+                  <top>10</top>
+                  <width>242</width>
+                  <height>349</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="32">pb-focus-glow.png</texture>
+                  <visible>Control.HasFocus(120)</visible>
+                </control>
                 <control type="image">
                   <left>6</left>
                   <top>16</top>
@@ -715,6 +526,7 @@
                   <height>346</height>
                   <aspectratio>stretch</aspectratio>
                   <texture border="32">pb-shadow.png</texture>
+                  <visible>!Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
                   <left>20</left>
@@ -743,6 +555,15 @@
                   <visible>!Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
+                  <left>20</left>
+                  <top>24</top>
+                  <width>214</width>
+                  <height>321</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="24">pb-focus-rim.png</texture>
+                  <visible>Control.HasFocus(120)</visible>
+                </control>
+                <control type="image">
                   <left>192</left>
                   <top>32</top>
                   <width>34</width>
@@ -763,15 +584,6 @@
                   <righttexture>-</righttexture>
                   <overlaytexture>-</overlaytexture>
                   <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
-                </control>
-                <control type="image">
-                  <left>6</left>
-                  <top>10</top>
-                  <width>242</width>
-                  <height>349</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-frame.png</texture>
-                  <visible>Control.HasFocus(120)</visible>
                 </control>
               </control>
               <control type="label">
@@ -933,8 +745,17 @@
               </itemlayout>
               <focusedlayout width="254" height="412">
                 <control type="group">
-                  <animation effect="zoom" start="100" end="104" center="127,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(130)">Focus</animation>
-                  <animation effect="zoom" start="104" end="100" center="127,184" time="110" tween="cubic" easing="out">UnFocus</animation>
+                  <animation effect="zoom" start="100" end="104" center="127,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(130) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                  <animation effect="zoom" start="104" end="100" center="127,184" time="110" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
+                  <control type="image">
+                    <left>6</left>
+                    <top>10</top>
+                    <width>242</width>
+                    <height>349</height>
+                    <aspectratio>stretch</aspectratio>
+                    <texture border="32">pb-focus-glow.png</texture>
+                    <visible>Control.HasFocus(130)</visible>
+                  </control>
                   <control type="image">
                     <left>6</left>
                     <top>16</top>
@@ -942,6 +763,7 @@
                     <height>346</height>
                     <aspectratio>stretch</aspectratio>
                     <texture border="32">pb-shadow.png</texture>
+                    <visible>!Control.HasFocus(130)</visible>
                   </control>
                   <control type="image">
                     <left>20</left>
@@ -970,12 +792,12 @@
                     <visible>!Control.HasFocus(130)</visible>
                   </control>
                   <control type="image">
-                    <left>6</left>
-                    <top>10</top>
-                    <width>242</width>
-                    <height>349</height>
+                    <left>20</left>
+                    <top>24</top>
+                    <width>214</width>
+                    <height>321</height>
                     <aspectratio>stretch</aspectratio>
-                    <texture border="32">pb-focus-frame.png</texture>
+                    <texture border="24">pb-focus-rim.png</texture>
                     <visible>Control.HasFocus(130)</visible>
                   </control>
                 </control>
@@ -1043,20 +865,18 @@
     <!-- =================================================================== -->
     <control type="group">
       <visible>String.IsEqual(Window.Property(pb.screen),wall)</visible>
-      <animation effect="fade" start="0" end="100" time="180">Visible</animation>
+      <animation effect="fade" start="0" end="100" time="130" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
 
-      <!-- Live Atmospheric Backdrop of Focused Wall Item -->
+      <!-- tvOS Anti-Dizziness Static Cinema Canvas: ZERO moving backdrop behind scrolling grid!
+           Invisible 1x1 GPU pre-warmers silently warm focused item's backdrop & ClearLogo once scrolling stops. -->
       <control type="image">
         <left>0</left>
         <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>scale</aspectratio>
+        <width>1</width>
+        <height>1</height>
         <texture background="true">$INFO[Window.Property(pb.wallart)]</texture>
-        <colordiffuse>42FFFFFF</colordiffuse>
-        <fadetime>550</fadetime>
+        <colordiffuse>01FFFFFF</colordiffuse>
       </control>
-      <!-- Invisible 1x1 ClearLogo pre-warmer for focused wall item (1/255 alpha avoids alpha-0 cull) -->
       <control type="image">
         <left>0</left>
         <top>0</top>
@@ -1065,230 +885,193 @@
         <texture background="true">$INFO[Window.Property(pb.walllogo)]</texture>
         <colordiffuse>01FFFFFF</colordiffuse>
       </control>
+
+      <!-- Whisper Hairline Divider below Persistent Top Nav Bar (tabbed library wall only) -->
       <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
+        <left>72</left>
+        <top>91</top>
+        <width>1776</width>
+        <height>1</height>
         <aspectratio>stretch</aspectratio>
-        <texture>pb-shade.png</texture>
-        <colordiffuse>D8090A0F</colordiffuse>
-      </control>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-fade.png</texture>
-        <colordiffuse>E8090A0F</colordiffuse>
+        <texture>pb-solid.png</texture>
+        <colordiffuse>16FFFFFF</colordiffuse>
+        <visible>!String.IsEmpty(Window.Property(pb.wall_tabbed))</visible>
       </control>
 
-      <!-- Actor Circular Portrait (only when viewing an actor's filmography) -->
+      <!-- Standalone Wall Header: Actor Portrait + Large Heading (Search / Actor / Collection walls only) -->
       <control type="group">
-        <visible>!String.IsEmpty(Window.Property(pb.isactor))</visible>
-        <control type="image">
-          <left>84</left>
-          <top>30</top>
-          <width>76</width>
-          <height>76</height>
-          <aspectratio>stretch</aspectratio>
-          <texture diffuse="pb-mask-circle.png">pb-person.png</texture>
+        <visible>String.IsEmpty(Window.Property(pb.wall_tabbed))</visible>
+        <control type="group">
+          <visible>!String.IsEmpty(Window.Property(pb.isactor))</visible>
+          <control type="image">
+            <left>84</left>
+            <top>30</top>
+            <width>76</width>
+            <height>76</height>
+            <aspectratio>stretch</aspectratio>
+            <texture diffuse="pb-mask-circle.png">pb-person.png</texture>
+          </control>
+          <control type="image">
+            <left>84</left>
+            <top>30</top>
+            <width>76</width>
+            <height>76</height>
+            <aspectratio aligny="top">scale</aspectratio>
+            <texture background="true" diffuse="pb-mask-circle.png" fallback="pb-person.png">$INFO[Window.Property(pb.actorthumb)]</texture>
+            <visible>!String.IsEmpty(Window.Property(pb.actorthumb))</visible>
+          </control>
+          <control type="image">
+            <left>84</left>
+            <top>30</top>
+            <width>76</width>
+            <height>76</height>
+            <texture>pb-circle-border.png</texture>
+          </control>
         </control>
-        <control type="image">
-          <left>84</left>
-          <top>30</top>
-          <width>76</width>
-          <height>76</height>
-          <aspectratio aligny="top">scale</aspectratio>
-          <texture background="true" diffuse="pb-mask-circle.png" fallback="pb-person.png">$INFO[Window.Property(pb.actorthumb)]</texture>
-          <visible>!String.IsEmpty(Window.Property(pb.actorthumb))</visible>
-        </control>
-        <control type="image">
-          <left>84</left>
-          <top>30</top>
-          <width>76</width>
-          <height>76</height>
-          <texture>pb-circle-border.png</texture>
-        </control>
-      </control>
-
-      <!-- Wall Heading + Quiet Count (capped width + scroll so count never clips!) -->
-      <control type="group">
-        <animation effect="slide" end="96,0" time="0" condition="!String.IsEmpty(Window.Property(pb.isactor))">Conditional</animation>
-        <control type="grouplist">
-          <left>84</left>
-          <top>36</top>
-          <width>680</width>
-          <height>56</height>
-          <orientation>horizontal</orientation>
-          <itemgap>16</itemgap>
-          <usecontrolcoords>false</usecontrolcoords>
-          <control type="label">
-            <width max="520">auto</width>
+        <control type="group">
+          <animation effect="slide" end="96,0" time="0" condition="!String.IsEmpty(Window.Property(pb.isactor))">Conditional</animation>
+          <control type="grouplist">
+            <left>84</left>
+            <top>36</top>
+            <width>680</width>
             <height>56</height>
-            <font>font40_title</font>
+            <orientation>horizontal</orientation>
+            <itemgap>16</itemgap>
+            <usecontrolcoords>false</usecontrolcoords>
+            <control type="label">
+              <width max="520">auto</width>
+              <height>56</height>
+              <font>font40_title</font>
+              <align>left</align>
+              <aligny>center</aligny>
+              <textcolor>FFF5F7FA</textcolor>
+              <shadowcolor>99000000</shadowcolor>
+              <label>$INFO[Window.Property(pb.heading)]</label>
+              <scroll>true</scroll>
+            </control>
+            <control type="label">
+              <width>auto</width>
+              <height>48</height>
+              <font>font12</font>
+              <align>left</align>
+              <aligny>bottom</aligny>
+              <textcolor>88C8D6E8</textcolor>
+              <shadowcolor>99000000</shadowcolor>
+              <label>$INFO[Window.Property(pb.wall_count)]</label>
+              <visible>!String.IsEmpty(Window.Property(pb.wall_count))</visible>
+            </control>
+          </control>
+          <control type="label">
+            <left>86</left>
+            <top>89</top>
+            <width>520</width>
+            <height>24</height>
+            <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>FFF5F7FA</textcolor>
-            <shadowcolor>99000000</shadowcolor>
-            <label>$INFO[Window.Property(pb.heading)]</label>
-            <scroll>true</scroll>
+            <textcolor>B8D4E0F2</textcolor>
+            <label>$INFO[Window.Property(pb.query)]</label>
+            <visible>!String.IsEmpty(Window.Property(pb.query))</visible>
           </control>
-          <control type="label">
-            <width>auto</width>
-            <height>48</height>
-            <font>font12</font>
-            <align>left</align>
-            <aligny>bottom</aligny>
-            <textcolor>88C8D6E8</textcolor>
-            <shadowcolor>99000000</shadowcolor>
-            <label>$INFO[Window.Property(pb.wall_count)]</label>
-            <visible>!String.IsEmpty(Window.Property(pb.wall_count))</visible>
-          </control>
-        </control>
-        <control type="label">
-          <left>86</left>
-          <top>89</top>
-          <width>520</width>
-          <height>24</height>
-          <font>font10</font>
-          <align>left</align>
-          <aligny>center</aligny>
-          <textcolor>B8D4E0F2</textcolor>
-          <label>$INFO[Window.Property(pb.query)]</label>
-          <visible>!String.IsEmpty(Window.Property(pb.query))</visible>
         </control>
       </control>
 
-      <!-- Centered tvOS Segmented Mode Bar (id=206: All / Unwatched / 4K / Collections) -->
+      <!-- Slim Borderless Sub-Toolbar (id=206: All / Unwatched / 4K / Collections) + Quiet Count & Filter Summary -->
       <control type="group">
-        <left>792</left>
-        <top>40</top>
+        <left>72</left>
+        <top>98</top>
         <visible>!String.IsEmpty(Window.Property(pb.has206))</visible>
-        <animation effect="slide" end="41,0" time="0" condition="String.IsEqual(Window.Property(pb.wall_modes_n),3)">Conditional</animation>
-        <!-- Exact-radius smoked obsidian outer track (48px tall -> border="24") -->
-        <control type="image">
+        <control type="list" id="206">
           <left>0</left>
           <top>0</top>
           <width>336</width>
           <height>48</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="24">pb-seg-track.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.wall_modes_n),4)</visible>
-        </control>
-        <control type="image">
-          <left>0</left>
-          <top>0</top>
-          <width>254</width>
-          <height>48</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="24">pb-seg-track.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.wall_modes_n),3)</visible>
-        </control>
-        <control type="list" id="206">
-          <left>4</left>
-          <top>0</top>
-          <width>328</width>
-          <height>48</height>
           <onleft>noop</onleft>
           <onright condition="!String.IsEmpty(Window.Property(pb.can_shuffle))">207</onright>
           <onright condition="String.IsEmpty(Window.Property(pb.can_shuffle))">201</onright>
-          <onup>noop</onup>
+          <onup condition="!String.IsEmpty(Window.Property(pb.wall_tabbed))">100</onup>
+          <onup condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">noop</onup>
           <ondown>200</ondown>
           <orientation>horizontal</orientation>
           <scrolltime tween="cubic" easing="out">120</scrolltime>
-          <itemlayout width="82" height="48">
+          <itemlayout width="84" height="48">
             <control type="image">
-              <left>1</left>
-              <top>4</top>
-              <width>80</width>
-              <height>40</height>
+              <left>28</left>
+              <top>37</top>
+              <width>28</width>
+              <height>12</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="20">pb-seg-active.png</texture>
+              <texture border="6">pb-tab-indicator.png</texture>
               <visible>!String.IsEmpty(ListItem.Property(active))</visible>
             </control>
             <control type="label">
               <left>4</left>
-              <top>0</top>
-              <width>74</width>
-              <height>48</height>
-              <font>font20_title</font>
+              <top>2</top>
+              <width>76</width>
+              <height>40</height>
+              <font>font13</font>
               <align>center</align>
               <aligny>center</aligny>
               <textcolor>FFF5F7FA</textcolor>
               <label>$INFO[ListItem.Label]</label>
-              <scroll>true</scroll>
+              <scroll>false</scroll>
               <visible>!String.IsEmpty(ListItem.Property(active))</visible>
             </control>
             <control type="label">
               <left>4</left>
-              <top>0</top>
-              <width>74</width>
-              <height>48</height>
-              <font>font13</font>
+              <top>2</top>
+              <width>76</width>
+              <height>40</height>
+              <font>font12</font>
               <align>center</align>
               <aligny>center</aligny>
-              <textcolor>99C8D6E8</textcolor>
+              <textcolor>78C8D6E8</textcolor>
               <label>$INFO[ListItem.Label]</label>
               <scroll>false</scroll>
               <visible>String.IsEmpty(ListItem.Property(active))</visible>
             </control>
           </itemlayout>
-          <focusedlayout width="82" height="48">
+          <focusedlayout width="84" height="48">
             <control type="image">
-              <left>1</left>
-              <top>4</top>
+              <left>2</left>
+              <top>2</top>
               <width>80</width>
               <height>40</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="20">pb-seg-focus.png</texture>
+              <texture border="20">pb-nav-focus.png</texture>
               <visible>Control.HasFocus(206)</visible>
             </control>
             <control type="image">
-              <left>1</left>
-              <top>4</top>
-              <width>80</width>
-              <height>40</height>
+              <left>28</left>
+              <top>37</top>
+              <width>28</width>
+              <height>12</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="20">pb-seg-active.png</texture>
-              <visible>!Control.HasFocus(206) + !String.IsEmpty(ListItem.Property(active))</visible>
+              <texture border="6">pb-tab-indicator.png</texture>
+              <visible>!String.IsEmpty(ListItem.Property(active))</visible>
             </control>
             <control type="label">
               <left>4</left>
-              <top>0</top>
-              <width>74</width>
-              <height>48</height>
-              <font>font20_title</font>
-              <align>center</align>
-              <aligny>center</aligny>
-              <textcolor>FF090A0F</textcolor>
-              <label>$INFO[ListItem.Label]</label>
-              <scroll>true</scroll>
-              <visible>Control.HasFocus(206)</visible>
-            </control>
-            <control type="label">
-              <left>4</left>
-              <top>0</top>
-              <width>74</width>
-              <height>48</height>
-              <font>font20_title</font>
-              <align>center</align>
-              <aligny>center</aligny>
-              <textcolor>FFF5F7FA</textcolor>
-              <label>$INFO[ListItem.Label]</label>
-              <scroll>true</scroll>
-              <visible>!Control.HasFocus(206) + !String.IsEmpty(ListItem.Property(active))</visible>
-            </control>
-            <control type="label">
-              <left>4</left>
-              <top>0</top>
-              <width>74</width>
-              <height>48</height>
+              <top>2</top>
+              <width>76</width>
+              <height>40</height>
               <font>font13</font>
               <align>center</align>
               <aligny>center</aligny>
-              <textcolor>99C8D6E8</textcolor>
+              <textcolor>FFFFFFFF</textcolor>
+              <label>$INFO[ListItem.Label]</label>
+              <scroll>true</scroll>
+              <visible>Control.HasFocus(206) | !String.IsEmpty(ListItem.Property(active))</visible>
+            </control>
+            <control type="label">
+              <left>4</left>
+              <top>2</top>
+              <width>76</width>
+              <height>40</height>
+              <font>font12</font>
+              <align>center</align>
+              <aligny>center</aligny>
+              <textcolor>78C8D6E8</textcolor>
               <label>$INFO[ListItem.Label]</label>
               <scroll>false</scroll>
               <visible>!Control.HasFocus(206) + String.IsEmpty(ListItem.Property(active))</visible>
@@ -1297,47 +1080,81 @@
         </control>
       </control>
 
-      <!-- Top-Right Circular Icon Actions (207 Shuffle, 201 Sort, 202 Filter, 203 Search/Clear/Back) -->
-      <!-- 207: Shuffle ("随便看") -->
+      <!-- Tabbed Wall Count & Active Filter Tag inline beside mode strip -->
+      <control type="grouplist">
+        <left>430</left>
+        <top>100</top>
+        <width>880</width>
+        <height>44</height>
+        <orientation>horizontal</orientation>
+        <itemgap>18</itemgap>
+        <usecontrolcoords>false</usecontrolcoords>
+        <visible>!String.IsEmpty(Window.Property(pb.wall_tabbed))</visible>
+        <animation effect="slide" end="-84,0" time="0" condition="String.IsEqual(Window.Property(pb.wall_modes_n),3)">Conditional</animation>
+        <control type="label">
+          <width>auto</width>
+          <height>44</height>
+          <font>font12</font>
+          <align>left</align>
+          <aligny>center</aligny>
+          <textcolor>76C4D2E6</textcolor>
+          <label>$INFO[Window.Property(pb.wall_count)]</label>
+          <visible>!String.IsEmpty(Window.Property(pb.wall_count))</visible>
+        </control>
+        <control type="label">
+          <width max="620">auto</width>
+          <height>44</height>
+          <font>font12</font>
+          <align>left</align>
+          <aligny>center</aligny>
+          <textcolor>D8F2C879</textcolor>
+          <label>$INFO[Window.Property(pb.query)]</label>
+          <visible>!String.IsEmpty(Window.Property(pb.query))</visible>
+        </control>
+      </control>
+
+      <!-- Compact Frosted Circular Action Icons (207 Shuffle, 201 Sort, 202 Filter, 203 Search/Clear/Back) -->
+      <!-- 207: Shuffle -->
       <control type="group">
         <visible>!String.IsEmpty(Window.Property(pb.can_shuffle))</visible>
-        <animation effect="zoom" start="100" end="108" center="1592,66" time="130" tween="cubic" easing="out" condition="Control.HasFocus(207)">Conditional</animation>
+        <animation effect="zoom" start="100" end="108" center="1630,120" time="130" tween="cubic" easing="out" condition="Control.HasFocus(207) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
         <control type="button" id="207">
-          <left>1564</left>
-          <top>38</top>
-          <width>56</width>
-          <height>56</height>
+          <left>1608</left>
+          <top>98</top>
+          <width>44</width>
+          <height>44</height>
           <onleft condition="!String.IsEmpty(Window.Property(pb.has206))">206</onleft>
           <onleft condition="String.IsEmpty(Window.Property(pb.has206))">noop</onleft>
           <onright>201</onright>
-          <onup>noop</onup>
+          <onup condition="!String.IsEmpty(Window.Property(pb.wall_tabbed))">100</onup>
+          <onup condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">noop</onup>
           <ondown>200</ondown>
           <visible>!String.IsEmpty(Window.Property(pb.can_shuffle))</visible>
           <font>font13</font>
           <label>$INFO[Window.Property(pb.shuffle)]</label>
           <textcolor>00FFFFFF</textcolor>
           <focusedcolor>00FFFFFF</focusedcolor>
-          <texturefocus>pb-circle.png</texturefocus>
+          <texturefocus>pb-circle-focus.png</texturefocus>
           <texturenofocus>pb-circle-glass.png</texturenofocus>
         </control>
         <control type="image">
-          <left>1579</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1620</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-shuffle.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
+          <colordiffuse>FFFFFFFF</colordiffuse>
           <visible>Control.HasFocus(207)</visible>
         </control>
         <control type="image">
-          <left>1579</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1620</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-shuffle.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
+          <colordiffuse>CCD8E4F4</colordiffuse>
           <visible>!Control.HasFocus(207)</visible>
         </control>
       </control>
@@ -1345,53 +1162,54 @@
       <!-- 201: Sort -->
       <control type="group">
         <visible>!String.IsEmpty(Window.Property(pb.local))</visible>
-        <animation effect="zoom" start="100" end="108" center="1664,66" time="130" tween="cubic" easing="out" condition="Control.HasFocus(201)">Conditional</animation>
+        <animation effect="zoom" start="100" end="108" center="1686,120" time="130" tween="cubic" easing="out" condition="Control.HasFocus(201) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
         <control type="button" id="201">
-          <left>1636</left>
-          <top>38</top>
-          <width>56</width>
-          <height>56</height>
+          <left>1664</left>
+          <top>98</top>
+          <width>44</width>
+          <height>44</height>
           <onleft condition="!String.IsEmpty(Window.Property(pb.can_shuffle))">207</onleft>
           <onleft condition="String.IsEmpty(Window.Property(pb.can_shuffle)) + !String.IsEmpty(Window.Property(pb.has206))">206</onleft>
           <onleft condition="String.IsEmpty(Window.Property(pb.can_shuffle)) + String.IsEmpty(Window.Property(pb.has206))">noop</onleft>
           <onright>202</onright>
-          <onup>noop</onup>
+          <onup condition="!String.IsEmpty(Window.Property(pb.wall_tabbed))">100</onup>
+          <onup condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">noop</onup>
           <ondown>200</ondown>
           <visible>!String.IsEmpty(Window.Property(pb.local))</visible>
           <font>font13</font>
           <label>$INFO[Window.Property(pb.sort)]</label>
           <textcolor>00FFFFFF</textcolor>
           <focusedcolor>00FFFFFF</focusedcolor>
-          <texturefocus>pb-circle.png</texturefocus>
+          <texturefocus>pb-circle-focus.png</texturefocus>
           <texturenofocus>pb-circle-glass.png</texturenofocus>
         </control>
         <control type="image">
-          <left>1651</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1676</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-sort.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
+          <colordiffuse>FFFFFFFF</colordiffuse>
           <visible>Control.HasFocus(201)</visible>
         </control>
         <control type="image">
-          <left>1651</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1676</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-sort.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
+          <colordiffuse>CCD8E4F4</colordiffuse>
           <visible>!Control.HasFocus(201)</visible>
         </control>
         <control type="image">
-          <left>1680</left>
-          <top>40</top>
-          <width>10</width>
-          <height>10</height>
+          <left>1699</left>
+          <top>99</top>
+          <width>8</width>
+          <height>8</height>
           <texture>pb-circle.png</texture>
-          <colordiffuse>FFF5C518</colordiffuse>
+          <colordiffuse>FFF2C879</colordiffuse>
           <visible>!String.IsEmpty(Window.Property(pb.has_sort))</visible>
         </control>
       </control>
@@ -1399,142 +1217,142 @@
       <!-- 202: Filter -->
       <control type="group">
         <visible>!String.IsEmpty(Window.Property(pb.local))</visible>
-        <animation effect="zoom" start="100" end="108" center="1736,66" time="130" tween="cubic" easing="out" condition="Control.HasFocus(202)">Conditional</animation>
+        <animation effect="zoom" start="100" end="108" center="1742,120" time="130" tween="cubic" easing="out" condition="Control.HasFocus(202) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
         <control type="button" id="202">
-          <left>1708</left>
-          <top>38</top>
-          <width>56</width>
-          <height>56</height>
+          <left>1720</left>
+          <top>98</top>
+          <width>44</width>
+          <height>44</height>
           <onleft>201</onleft>
           <onright>203</onright>
-          <onup>noop</onup>
+          <onup condition="!String.IsEmpty(Window.Property(pb.wall_tabbed))">100</onup>
+          <onup condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">noop</onup>
           <ondown>200</ondown>
           <visible>!String.IsEmpty(Window.Property(pb.local))</visible>
           <font>font13</font>
           <label>$INFO[Window.Property(pb.filter)]</label>
           <textcolor>00FFFFFF</textcolor>
           <focusedcolor>00FFFFFF</focusedcolor>
-          <texturefocus>pb-circle.png</texturefocus>
+          <texturefocus>pb-circle-focus.png</texturefocus>
           <texturenofocus>pb-circle-glass.png</texturenofocus>
         </control>
         <control type="image">
-          <left>1723</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1732</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-filter.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
+          <colordiffuse>FFFFFFFF</colordiffuse>
           <visible>Control.HasFocus(202)</visible>
         </control>
         <control type="image">
-          <left>1723</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1732</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-filter.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
+          <colordiffuse>CCD8E4F4</colordiffuse>
           <visible>!Control.HasFocus(202)</visible>
         </control>
         <control type="image">
-          <left>1752</left>
-          <top>40</top>
-          <width>10</width>
-          <height>10</height>
+          <left>1755</left>
+          <top>99</top>
+          <width>8</width>
+          <height>8</height>
           <texture>pb-circle.png</texture>
-          <colordiffuse>FFF5C518</colordiffuse>
+          <colordiffuse>FFF2C879</colordiffuse>
           <visible>!String.IsEmpty(Window.Property(pb.has_filter))</visible>
         </control>
       </control>
 
-      <!-- 203: Search / Clear Search / Back -->
+      <!-- 203: Search / Clear Search / Back (slides up on standalone Search/Actor/Collection wall) -->
       <control type="group">
-        <animation effect="zoom" start="100" end="108" center="1808,66" time="130" tween="cubic" easing="out" condition="Control.HasFocus(203)">Conditional</animation>
+        <animation effect="slide" end="0,-58" time="0" condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">Conditional</animation>
+        <animation effect="zoom" start="100" end="108" center="1798,120" time="130" tween="cubic" easing="out" condition="Control.HasFocus(203) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
         <control type="button" id="203">
-          <left>1780</left>
-          <top>38</top>
-          <width>56</width>
-          <height>56</height>
+          <left>1776</left>
+          <top>98</top>
+          <width>44</width>
+          <height>44</height>
           <onleft condition="!String.IsEmpty(Window.Property(pb.local))">202</onleft>
           <onleft condition="String.IsEmpty(Window.Property(pb.local))">noop</onleft>
           <onright>noop</onright>
-          <onup>noop</onup>
+          <onup condition="!String.IsEmpty(Window.Property(pb.wall_tabbed))">103</onup>
+          <onup condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">noop</onup>
           <ondown condition="!String.IsEmpty(Window.Property(pb.has208))">208</ondown>
           <ondown condition="String.IsEmpty(Window.Property(pb.has208))">200</ondown>
           <font>font13</font>
           <label>$INFO[Window.Property(pb.wallsearch)]</label>
           <textcolor>00FFFFFF</textcolor>
           <focusedcolor>00FFFFFF</focusedcolor>
-          <texturefocus>pb-circle.png</texturefocus>
+          <texturefocus>pb-circle-focus.png</texturefocus>
           <texturenofocus>pb-circle-glass.png</texturenofocus>
         </control>
-        <!-- Search icon -->
         <control type="image">
-          <left>1795</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1788</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-search.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
+          <colordiffuse>FFFFFFFF</colordiffuse>
           <visible>Control.HasFocus(203) + String.IsEmpty(Window.Property(pb.wall_back)) + String.IsEmpty(Window.Property(pb.has_wallsearch))</visible>
         </control>
         <control type="image">
-          <left>1795</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1788</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-search.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
+          <colordiffuse>CCD8E4F4</colordiffuse>
           <visible>!Control.HasFocus(203) + String.IsEmpty(Window.Property(pb.wall_back)) + String.IsEmpty(Window.Property(pb.has_wallsearch))</visible>
         </control>
-        <!-- Clear search icon -->
         <control type="image">
-          <left>1796</left>
-          <top>54</top>
-          <width>24</width>
-          <height>24</height>
+          <left>1788</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-clear.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
+          <colordiffuse>FFFFFFFF</colordiffuse>
           <visible>Control.HasFocus(203) + !String.IsEmpty(Window.Property(pb.has_wallsearch))</visible>
         </control>
         <control type="image">
-          <left>1796</left>
-          <top>54</top>
-          <width>24</width>
-          <height>24</height>
+          <left>1788</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-clear.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
+          <colordiffuse>CCD8E4F4</colordiffuse>
           <visible>!Control.HasFocus(203) + !String.IsEmpty(Window.Property(pb.has_wallsearch))</visible>
         </control>
-        <!-- Back arrow icon (Actor or Collection Wall) -->
         <control type="image">
-          <left>1795</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1788</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-back.png</texture>
-          <colordiffuse>FF090A0F</colordiffuse>
+          <colordiffuse>FFFFFFFF</colordiffuse>
           <visible>Control.HasFocus(203) + !String.IsEmpty(Window.Property(pb.wall_back))</visible>
         </control>
         <control type="image">
-          <left>1795</left>
-          <top>53</top>
-          <width>26</width>
-          <height>26</height>
+          <left>1788</left>
+          <top>110</top>
+          <width>20</width>
+          <height>20</height>
           <aspectratio>keep</aspectratio>
           <texture>pb-back.png</texture>
-          <colordiffuse>FFF5F7FA</colordiffuse>
+          <colordiffuse>CCD8E4F4</colordiffuse>
           <visible>!Control.HasFocus(203) + !String.IsEmpty(Window.Property(pb.wall_back))</visible>
         </control>
       </control>
 
-      <!-- Search People Horizontal Strip (id=208, glides out cleanly when browsing Wall 200 so 200 never clips below 1080p!) -->
+      <!-- Search People Horizontal Strip (id=208, standalone search only) -->
       <control type="group">
         <visible>!String.IsEmpty(Window.Property(pb.has208))</visible>
         <animation effect="fade" start="100" end="0" time="160" condition="Control.HasFocus(200) | Control.HasFocus(204) | Control.HasFocus(205)">Conditional</animation>
@@ -1617,8 +1435,8 @@
           </itemlayout>
           <focusedlayout width="136" height="164">
             <control type="group">
-              <animation effect="zoom" start="100" end="106" center="68,63" time="135" tween="cubic" easing="out" condition="Control.HasFocus(208)">Focus</animation>
-              <animation effect="zoom" start="106" end="100" center="68,63" time="105" tween="cubic" easing="out">UnFocus</animation>
+              <animation effect="zoom" start="100" end="106" center="68,63" time="135" tween="cubic" easing="out" condition="Control.HasFocus(208) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+              <animation effect="zoom" start="106" end="100" center="68,63" time="105" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
               <control type="image">
                 <left>22</left>
                 <top>17</top>
@@ -1697,12 +1515,13 @@
         </control>
       </control>
 
-      <!-- Floating Rounded Poster Panel (id=200, adaptive 6/7/8/9/10 column density!) -->
+      <!-- Floating Rounded Poster Panel (id=200: 6/7/8/9/10 cols, crisp tvOS 220ms settle, 3-row preload, zero balloon-zoom dizziness) -->
       <control type="panel" id="200">
         <left>56</left>
-        <top>116</top>
+        <top>150</top>
         <width>1752</width>
-        <height>956</height>
+        <height>920</height>
+        <animation effect="slide" end="0,-34" time="0" condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">Conditional</animation>
         <animation effect="slide" end="0,174" time="180" tween="cubic" easing="out" condition="!String.IsEmpty(Window.Property(pb.has208)) + !Control.HasFocus(200) + !Control.HasFocus(204) + !Control.HasFocus(205)">Conditional</animation>
         <onleft>noop</onleft>
         <onright condition="!String.IsEmpty(Window.Property(pb.has204))">204</onright>
@@ -1715,10 +1534,10 @@
         <ondown>noop</ondown>
         <visible>!String.IsEmpty(Window.Property(pb.has200))</visible>
         <orientation>vertical</orientation>
-        <scrolltime tween="sine" easing="out">240</scrolltime>
-        <preloaditems>21</preloaditems>
+        <scrolltime tween="cubic" easing="out">220</scrolltime>
+        <preloaditems>3</preloaditems>
         <!-- 6 columns per row (256x384 exact 2:3 poster) -->
-        <itemlayout width="292" height="472" condition="String.IsEqual(Window.Property(pb.cols),6)">
+        <itemlayout width="292" height="460" condition="String.IsEqual(Window.Property(pb.cols),6)">
           <control type="image">
             <left>8</left>
             <top>6</top>
@@ -1743,6 +1562,7 @@
             <height>384</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>D8FFFFFF</colordiffuse>
           </control>
           <control type="image">
             <left>18</left>
@@ -1778,29 +1598,39 @@
             <left>18</left>
             <top>405</top>
             <width>256</width>
-            <height>34</height>
+            <height>32</height>
             <font>font13</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
           </control>
           <control type="label">
             <left>18</left>
-            <top>436</top>
+            <top>435</top>
             <width>256</width>
-            <height>24</height>
+            <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
           </control>
         </itemlayout>
-        <focusedlayout width="292" height="472" condition="String.IsEqual(Window.Property(pb.cols),6)">
+        <focusedlayout width="292" height="460" condition="String.IsEqual(Window.Property(pb.cols),6)">
           <control type="group">
+            <control type="image">
+              <left>4</left>
+              <top>0</top>
+              <width>284</width>
+              <height>412</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-glow.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
+            </control>
             <control type="image">
               <left>8</left>
               <top>6</top>
@@ -1808,6 +1638,7 @@
               <height>414</height>
               <aspectratio>stretch</aspectratio>
               <texture border="32">pb-shadow.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>18</left>
@@ -1836,6 +1667,15 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
+              <left>18</left>
+              <top>14</top>
+              <width>256</width>
+              <height>384</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="24">pb-focus-rim.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+            </control>
+            <control type="image">
               <left>234</left>
               <top>20</top>
               <width>34</width>
@@ -1857,22 +1697,12 @@
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
             </control>
-            <control type="image">
-              <left>4</left>
-              <top>0</top>
-              <width>284</width>
-              <height>412</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-frame.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
-            </control>
           </control>
           <control type="label">
             <left>18</left>
             <top>405</top>
             <width>256</width>
-            <height>34</height>
+            <height>32</height>
             <font>font20_title</font>
             <align>left</align>
             <aligny>center</aligny>
@@ -1885,44 +1715,44 @@
             <left>18</left>
             <top>405</top>
             <width>256</width>
-            <height>34</height>
+            <height>32</height>
             <font>font13</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>18</left>
-            <top>436</top>
+            <top>435</top>
             <width>256</width>
-            <height>24</height>
+            <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>B8D4E0F0</textcolor>
+            <textcolor>C0D4E0F0</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>18</left>
-            <top>436</top>
+            <top>435</top>
             <width>256</width>
-            <height>24</height>
+            <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
         </focusedlayout>
         <!-- 7 columns per row (218x327 exact 2:3 poster) -->
-        <itemlayout width="250" height="424" condition="String.IsEqual(Window.Property(pb.cols),7) | String.IsEmpty(Window.Property(pb.cols))">
+        <itemlayout width="250" height="412" condition="String.IsEqual(Window.Property(pb.cols),7) | String.IsEmpty(Window.Property(pb.cols))">
           <control type="image">
             <left>6</left>
             <top>6</top>
@@ -1947,6 +1777,7 @@
             <height>327</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>D8FFFFFF</colordiffuse>
           </control>
           <control type="image">
             <left>16</left>
@@ -1982,29 +1813,39 @@
             <left>16</left>
             <top>348</top>
             <width>218</width>
-            <height>34</height>
+            <height>32</height>
             <font>font12</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
           </control>
           <control type="label">
             <left>16</left>
-            <top>379</top>
+            <top>378</top>
             <width>218</width>
-            <height>24</height>
+            <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
           </control>
         </itemlayout>
-        <focusedlayout width="250" height="424" condition="String.IsEqual(Window.Property(pb.cols),7) | String.IsEmpty(Window.Property(pb.cols))">
+        <focusedlayout width="250" height="412" condition="String.IsEqual(Window.Property(pb.cols),7) | String.IsEmpty(Window.Property(pb.cols))">
           <control type="group">
+            <control type="image">
+              <left>2</left>
+              <top>0</top>
+              <width>246</width>
+              <height>355</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-glow.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
+            </control>
             <control type="image">
               <left>6</left>
               <top>6</top>
@@ -2012,6 +1853,7 @@
               <height>357</height>
               <aspectratio>stretch</aspectratio>
               <texture border="32">pb-shadow.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>16</left>
@@ -2038,6 +1880,15 @@
               <aspectratio>stretch</aspectratio>
               <texture border="24">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
+            </control>
+            <control type="image">
+              <left>16</left>
+              <top>14</top>
+              <width>218</width>
+              <height>327</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="24">pb-focus-rim.png</texture>
+              <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>194</left>
@@ -2061,22 +1912,12 @@
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
             </control>
-            <control type="image">
-              <left>2</left>
-              <top>0</top>
-              <width>246</width>
-              <height>355</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-frame.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
-            </control>
           </control>
           <control type="label">
             <left>16</left>
             <top>348</top>
             <width>218</width>
-            <height>34</height>
+            <height>32</height>
             <font>font20_title</font>
             <align>left</align>
             <aligny>center</aligny>
@@ -2089,47 +1930,47 @@
             <left>16</left>
             <top>348</top>
             <width>218</width>
-            <height>34</height>
+            <height>32</height>
             <font>font12</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>16</left>
-            <top>379</top>
+            <top>378</top>
             <width>218</width>
-            <height>24</height>
+            <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>B8D4E0F0</textcolor>
+            <textcolor>C0D4E0F0</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>16</left>
-            <top>379</top>
+            <top>378</top>
             <width>218</width>
-            <height>24</height>
+            <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
         </focusedlayout>
         <!-- 8 columns per row (191x286 exact 2:3 poster) -->
-        <itemlayout width="219" height="376" condition="String.IsEqual(Window.Property(pb.cols),8)">
+        <itemlayout width="219" height="370" condition="String.IsEqual(Window.Property(pb.cols),8)">
           <control type="image">
             <left>4</left>
-            <top>6</top>
+            <top>4</top>
             <width>211</width>
             <height>316</height>
             <aspectratio>stretch</aspectratio>
@@ -2137,7 +1978,7 @@
           </control>
           <control type="image">
             <left>14</left>
-            <top>14</top>
+            <top>12</top>
             <width>191</width>
             <height>286</height>
             <aspectratio>stretch</aspectratio>
@@ -2146,15 +1987,16 @@
           </control>
           <control type="image">
             <left>14</left>
-            <top>14</top>
+            <top>12</top>
             <width>191</width>
             <height>286</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>D8FFFFFF</colordiffuse>
           </control>
           <control type="image">
             <left>14</left>
-            <top>14</top>
+            <top>12</top>
             <width>191</width>
             <height>286</height>
             <aspectratio>stretch</aspectratio>
@@ -2162,7 +2004,7 @@
           </control>
           <control type="image">
             <left>169</left>
-            <top>20</top>
+            <top>18</top>
             <width>30</width>
             <height>30</height>
             <aspectratio>keep</aspectratio>
@@ -2171,7 +2013,7 @@
           </control>
           <control type="progress">
             <left>22</left>
-            <top>287</top>
+            <top>285</top>
             <width>175</width>
             <height>5</height>
             <info>ListItem.Property(progress)</info>
@@ -2184,42 +2026,53 @@
           </control>
           <control type="label">
             <left>14</left>
-            <top>307</top>
+            <top>305</top>
             <width>191</width>
             <height>30</height>
             <font>font12</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
           </control>
           <control type="label">
             <left>14</left>
-            <top>334</top>
+            <top>332</top>
             <width>191</width>
             <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
           </control>
         </itemlayout>
-        <focusedlayout width="219" height="376" condition="String.IsEqual(Window.Property(pb.cols),8)">
+        <focusedlayout width="219" height="370" condition="String.IsEqual(Window.Property(pb.cols),8)">
           <control type="group">
             <control type="image">
+              <left>0</left>
+              <top>-2</top>
+              <width>219</width>
+              <height>314</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-glow.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
+            </control>
+            <control type="image">
               <left>4</left>
-              <top>6</top>
+              <top>4</top>
               <width>211</width>
               <height>316</height>
               <aspectratio>stretch</aspectratio>
               <texture border="32">pb-shadow.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>14</left>
-              <top>14</top>
+              <top>12</top>
               <width>191</width>
               <height>286</height>
               <aspectratio>stretch</aspectratio>
@@ -2228,7 +2081,7 @@
             </control>
             <control type="image">
               <left>14</left>
-              <top>14</top>
+              <top>12</top>
               <width>191</width>
               <height>286</height>
               <aspectratio>scale</aspectratio>
@@ -2236,7 +2089,7 @@
             </control>
             <control type="image">
               <left>14</left>
-              <top>14</top>
+              <top>12</top>
               <width>191</width>
               <height>286</height>
               <aspectratio>stretch</aspectratio>
@@ -2244,8 +2097,17 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
+              <left>14</left>
+              <top>12</top>
+              <width>191</width>
+              <height>286</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="24">pb-focus-rim.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+            </control>
+            <control type="image">
               <left>169</left>
-              <top>20</top>
+              <top>18</top>
               <width>30</width>
               <height>30</height>
               <aspectratio>keep</aspectratio>
@@ -2254,7 +2116,7 @@
             </control>
             <control type="progress">
               <left>22</left>
-              <top>287</top>
+              <top>285</top>
               <width>175</width>
               <height>5</height>
               <info>ListItem.Property(progress)</info>
@@ -2265,20 +2127,10 @@
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
             </control>
-            <control type="image">
-              <left>0</left>
-              <top>0</top>
-              <width>219</width>
-              <height>314</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-frame.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
-            </control>
           </control>
           <control type="label">
             <left>14</left>
-            <top>307</top>
+            <top>305</top>
             <width>191</width>
             <height>30</height>
             <font>font13</font>
@@ -2291,49 +2143,49 @@
           </control>
           <control type="label">
             <left>14</left>
-            <top>307</top>
+            <top>305</top>
             <width>191</width>
             <height>30</height>
             <font>font12</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>14</left>
-            <top>334</top>
+            <top>332</top>
             <width>191</width>
             <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>B8D4E0F0</textcolor>
+            <textcolor>C0D4E0F0</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>14</left>
-            <top>334</top>
+            <top>332</top>
             <width>191</width>
             <height>22</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
         </focusedlayout>
         <!-- 9 columns per row (170x255 exact 2:3 poster) -->
-        <itemlayout width="194" height="338" condition="String.IsEqual(Window.Property(pb.cols),9)">
+        <itemlayout width="194" height="334" condition="String.IsEqual(Window.Property(pb.cols),9)">
           <control type="image">
             <left>2</left>
-            <top>4</top>
+            <top>2</top>
             <width>190</width>
             <height>285</height>
             <aspectratio>stretch</aspectratio>
@@ -2341,7 +2193,7 @@
           </control>
           <control type="image">
             <left>12</left>
-            <top>12</top>
+            <top>10</top>
             <width>170</width>
             <height>255</height>
             <aspectratio>stretch</aspectratio>
@@ -2350,15 +2202,16 @@
           </control>
           <control type="image">
             <left>12</left>
-            <top>12</top>
+            <top>10</top>
             <width>170</width>
             <height>255</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>D8FFFFFF</colordiffuse>
           </control>
           <control type="image">
             <left>12</left>
-            <top>12</top>
+            <top>10</top>
             <width>170</width>
             <height>255</height>
             <aspectratio>stretch</aspectratio>
@@ -2366,7 +2219,7 @@
           </control>
           <control type="image">
             <left>148</left>
-            <top>18</top>
+            <top>16</top>
             <width>28</width>
             <height>28</height>
             <aspectratio>keep</aspectratio>
@@ -2375,7 +2228,7 @@
           </control>
           <control type="progress">
             <left>20</left>
-            <top>254</top>
+            <top>252</top>
             <width>154</width>
             <height>4</height>
             <info>ListItem.Property(progress)</info>
@@ -2388,42 +2241,53 @@
           </control>
           <control type="label">
             <left>12</left>
-            <top>274</top>
+            <top>272</top>
             <width>170</width>
             <height>28</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
           </control>
           <control type="label">
             <left>12</left>
-            <top>299</top>
+            <top>297</top>
             <width>170</width>
             <height>20</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
           </control>
         </itemlayout>
-        <focusedlayout width="194" height="338" condition="String.IsEqual(Window.Property(pb.cols),9)">
+        <focusedlayout width="194" height="334" condition="String.IsEqual(Window.Property(pb.cols),9)">
           <control type="group">
             <control type="image">
               <left>2</left>
-              <top>4</top>
+              <top>0</top>
+              <width>190</width>
+              <height>275</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-glow-compact.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
+            </control>
+            <control type="image">
+              <left>2</left>
+              <top>2</top>
               <width>190</width>
               <height>285</height>
               <aspectratio>stretch</aspectratio>
               <texture border="32">pb-shadow.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>12</left>
-              <top>12</top>
+              <top>10</top>
               <width>170</width>
               <height>255</height>
               <aspectratio>stretch</aspectratio>
@@ -2432,7 +2296,7 @@
             </control>
             <control type="image">
               <left>12</left>
-              <top>12</top>
+              <top>10</top>
               <width>170</width>
               <height>255</height>
               <aspectratio>scale</aspectratio>
@@ -2440,7 +2304,7 @@
             </control>
             <control type="image">
               <left>12</left>
-              <top>12</top>
+              <top>10</top>
               <width>170</width>
               <height>255</height>
               <aspectratio>stretch</aspectratio>
@@ -2448,8 +2312,17 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
+              <left>12</left>
+              <top>10</top>
+              <width>170</width>
+              <height>255</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="24">pb-focus-rim.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+            </control>
+            <control type="image">
               <left>148</left>
-              <top>18</top>
+              <top>16</top>
               <width>28</width>
               <height>28</height>
               <aspectratio>keep</aspectratio>
@@ -2458,7 +2331,7 @@
             </control>
             <control type="progress">
               <left>20</left>
-              <top>254</top>
+              <top>252</top>
               <width>154</width>
               <height>4</height>
               <info>ListItem.Property(progress)</info>
@@ -2469,20 +2342,10 @@
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
             </control>
-            <control type="image">
-              <left>2</left>
-              <top>2</top>
-              <width>190</width>
-              <height>275</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-frame-compact.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
-            </control>
           </control>
           <control type="label">
             <left>12</left>
-            <top>274</top>
+            <top>272</top>
             <width>170</width>
             <height>28</height>
             <font>font12</font>
@@ -2495,46 +2358,46 @@
           </control>
           <control type="label">
             <left>12</left>
-            <top>274</top>
+            <top>272</top>
             <width>170</width>
             <height>28</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>12</left>
-            <top>299</top>
+            <top>297</top>
             <width>170</width>
             <height>20</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>B8D4E0F0</textcolor>
+            <textcolor>C0D4E0F0</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>Control.HasFocus(200)</visible>
           </control>
           <control type="label">
             <left>12</left>
-            <top>299</top>
+            <top>297</top>
             <width>170</width>
             <height>20</height>
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
           </control>
         </focusedlayout>
         <!-- 10 columns per row (155x232 exact 2:3 poster) -->
-        <itemlayout width="175" height="310" condition="String.IsEqual(Window.Property(pb.cols),10)">
+        <itemlayout width="175" height="306" condition="String.IsEqual(Window.Property(pb.cols),10)">
           <control type="image">
             <left>0</left>
             <top>2</top>
@@ -2559,6 +2422,7 @@
             <height>232</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>D8FFFFFF</colordiffuse>
           </control>
           <control type="image">
             <left>10</left>
@@ -2598,7 +2462,7 @@
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
           </control>
@@ -2610,13 +2474,23 @@
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
           </control>
         </itemlayout>
-        <focusedlayout width="175" height="310" condition="String.IsEqual(Window.Property(pb.cols),10)">
+        <focusedlayout width="175" height="306" condition="String.IsEqual(Window.Property(pb.cols),10)">
           <control type="group">
+            <control type="image">
+              <left>0</left>
+              <top>0</top>
+              <width>175</width>
+              <height>252</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-glow-compact.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
+            </control>
             <control type="image">
               <left>0</left>
               <top>2</top>
@@ -2624,6 +2498,7 @@
               <height>262</height>
               <aspectratio>stretch</aspectratio>
               <texture border="32">pb-shadow.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>10</left>
@@ -2652,6 +2527,15 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
+              <left>10</left>
+              <top>10</top>
+              <width>155</width>
+              <height>232</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="24">pb-focus-rim.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+            </control>
+            <control type="image">
               <left>133</left>
               <top>16</top>
               <width>26</width>
@@ -2672,16 +2556,6 @@
               <righttexture>-</righttexture>
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
-            </control>
-            <control type="image">
-              <left>0</left>
-              <top>0</top>
-              <width>175</width>
-              <height>252</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-frame-compact.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
             </control>
           </control>
           <control type="label">
@@ -2705,7 +2579,7 @@
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>C8D4E0EE</textcolor>
+            <textcolor>B8D4E0EE</textcolor>
             <label>$INFO[ListItem.Label]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
@@ -2718,7 +2592,7 @@
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>B8D4E0F0</textcolor>
+            <textcolor>C0D4E0F0</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>Control.HasFocus(200)</visible>
@@ -2731,7 +2605,7 @@
             <font>font10</font>
             <align>left</align>
             <aligny>center</aligny>
-            <textcolor>78B8C7DC</textcolor>
+            <textcolor>70B8C7DC</textcolor>
             <label>$INFO[ListItem.Label2]</label>
             <scroll>false</scroll>
             <visible>!Control.HasFocus(200)</visible>
@@ -2742,11 +2616,12 @@
       <!-- PM4K-Style Right-Edge Vertical A-Z Jump List (id=204) -->
       <control type="group">
         <visible>!String.IsEmpty(Window.Property(pb.has204))</visible>
+        <animation effect="slide" end="0,-30" time="0" condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">Conditional</animation>
         <control type="image">
           <left>1822</left>
-          <top>120</top>
+          <top>152</top>
           <width>36</width>
-          <height>924</height>
+          <height>896</height>
           <aspectratio>stretch</aspectratio>
           <texture border="18">pb-rail-bg.png</texture>
           <colordiffuse>16FFFFFF</colordiffuse>
@@ -2754,9 +2629,9 @@
         </control>
         <control type="image">
           <left>1822</left>
-          <top>120</top>
+          <top>152</top>
           <width>36</width>
-          <height>924</height>
+          <height>896</height>
           <aspectratio>stretch</aspectratio>
           <texture border="18">pb-rail-bg.png</texture>
           <colordiffuse>2EFFFFFF</colordiffuse>
@@ -2764,9 +2639,9 @@
         </control>
         <control type="list" id="204">
           <left>1818</left>
-          <top>124</top>
+          <top>156</top>
           <width>44</width>
-          <height>918</height>
+          <height>891</height>
           <onleft>200</onleft>
           <onright condition="!String.IsEmpty(Window.Property(pb.has205))">205</onright>
           <onright condition="String.IsEmpty(Window.Property(pb.has205))">noop</onright>
@@ -2774,12 +2649,12 @@
           <ondown>noop</ondown>
           <orientation>vertical</orientation>
           <scrolltime tween="cubic" easing="out">110</scrolltime>
-          <itemlayout width="44" height="34">
+          <itemlayout width="44" height="33">
             <control type="label">
               <left>0</left>
               <top>0</top>
               <width>44</width>
-              <height>34</height>
+              <height>33</height>
               <font>font_flag</font>
               <align>center</align>
               <aligny>center</aligny>
@@ -2787,21 +2662,20 @@
               <label>$INFO[ListItem.Label]</label>
             </control>
           </itemlayout>
-          <focusedlayout width="44" height="34">
+          <focusedlayout width="44" height="33">
             <control type="image">
               <left>6</left>
               <top>1</top>
               <width>32</width>
-              <height>32</height>
-              <texture>pb-circle.png</texture>
-              <colordiffuse>FFFFFFFF</colordiffuse>
+              <height>31</height>
+              <texture>pb-circle-focus.png</texture>
               <visible>Control.HasFocus(204)</visible>
             </control>
             <control type="image">
               <left>8</left>
               <top>3</top>
               <width>28</width>
-              <height>28</height>
+              <height>27</height>
               <texture>pb-circle.png</texture>
               <colordiffuse>28FFFFFF</colordiffuse>
               <visible>!Control.HasFocus(204)</visible>
@@ -2810,29 +2684,15 @@
               <left>0</left>
               <top>0</top>
               <width>44</width>
-              <height>34</height>
-              <font>font_flag</font>
-              <align>center</align>
-              <aligny>center</aligny>
-              <textcolor>FF090A0F</textcolor>
-              <label>$INFO[ListItem.Label]</label>
-              <visible>Control.HasFocus(204)</visible>
-            </control>
-            <control type="label">
-              <left>0</left>
-              <top>0</top>
-              <width>44</width>
-              <height>34</height>
+              <height>33</height>
               <font>font_flag</font>
               <align>center</align>
               <aligny>center</aligny>
               <textcolor>FFFFFFFF</textcolor>
               <label>$INFO[ListItem.Label]</label>
-              <visible>!Control.HasFocus(204)</visible>
             </control>
           </focusedlayout>
         </control>
-        <!-- Floating Cinema Letter Loupe when focusing Jump List -->
         <control type="group">
           <visible>Control.HasFocus(204) + !String.IsEmpty(Container(204).ListItem.Label)</visible>
           <animation effect="fade" start="0" end="100" time="120">VisibleChange</animation>
@@ -2865,16 +2725,16 @@
         </control>
       </control>
 
-      <!-- Global Vertical Scrollbar / Fast Scrubber (id=205, stays passive while 204 active) -->
+      <!-- Global Vertical Scrollbar / Fast Scrubber (id=205) -->
       <control type="group">
         <visible>!String.IsEmpty(Window.Property(pb.has205))</visible>
+        <animation effect="slide" end="0,-30" time="0" condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">Conditional</animation>
         <animation effect="fade" start="100" end="38" time="150" condition="Control.HasFocus(204)">Conditional</animation>
-        <!-- Sleek Full-Height Track -->
         <control type="image">
           <left>1877</left>
-          <top>124</top>
+          <top>156</top>
           <width>6</width>
-          <height>918</height>
+          <height>891</height>
           <aspectratio>stretch</aspectratio>
           <texture>pb-solid.png</texture>
           <colordiffuse>22FFFFFF</colordiffuse>
@@ -2882,20 +2742,19 @@
         </control>
         <control type="image">
           <left>1876</left>
-          <top>124</top>
+          <top>156</top>
           <width>8</width>
-          <height>918</height>
+          <height>891</height>
           <aspectratio>stretch</aspectratio>
           <texture>pb-solid.png</texture>
           <colordiffuse>3CFFFFFF</colordiffuse>
           <visible>Control.HasFocus(205)</visible>
         </control>
-        <!-- Interactive Global Scrubber List (27 steps matching track height) -->
         <control type="list" id="205">
           <left>1866</left>
-          <top>124</top>
+          <top>156</top>
           <width>28</width>
-          <height>918</height>
+          <height>891</height>
           <onleft condition="!String.IsEmpty(Window.Property(pb.has204))">204</onleft>
           <onleft condition="String.IsEmpty(Window.Property(pb.has204))">200</onleft>
           <onright>noop</onright>
@@ -2903,7 +2762,7 @@
           <ondown>noop</ondown>
           <orientation>vertical</orientation>
           <scrolltime tween="cubic" easing="out">90</scrolltime>
-          <itemlayout width="28" height="34">
+          <itemlayout width="28" height="33">
             <control type="image">
               <left>0</left>
               <top>0</top>
@@ -2913,12 +2772,12 @@
               <colordiffuse>00FFFFFF</colordiffuse>
             </control>
           </itemlayout>
-          <focusedlayout width="28" height="34">
+          <focusedlayout width="28" height="33">
             <control type="image">
               <left>11</left>
               <top>2</top>
               <width>6</width>
-              <height>30</height>
+              <height>29</height>
               <aspectratio>stretch</aspectratio>
               <texture>pb-scroll-thumb.png</texture>
               <colordiffuse>CCFFFFFF</colordiffuse>
@@ -2928,7 +2787,7 @@
               <left>9</left>
               <top>0</top>
               <width>10</width>
-              <height>34</height>
+              <height>33</height>
               <aspectratio>stretch</aspectratio>
               <texture>pb-scroll-thumb.png</texture>
               <colordiffuse>FFFFFFFF</colordiffuse>
@@ -2936,7 +2795,6 @@
             </control>
           </focusedlayout>
         </control>
-        <!-- Floating Global Position Pill when scrubbing Scrollbar (exact 48px 1:1 pill!) -->
         <control type="group">
           <visible>Control.HasFocus(205) + !String.IsEmpty(Window.Property(pb.scrub_label))</visible>
           <animation effect="fade" start="0" end="100" time="120">VisibleChange</animation>
@@ -2962,7 +2820,18 @@
         </control>
       </control>
 
-      <!-- Subtle Bottom Dissolve Gradient -->
+      <!-- Subtle Top & Bottom tvOS Feather Dissolve Gradients (eliminates hard-edge scroll clipping strobe) -->
+      <control type="image">
+        <left>56</left>
+        <top>144</top>
+        <width>1752</width>
+        <height>24</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-top-fade.png</texture>
+        <colordiffuse>E6090A0F</colordiffuse>
+        <animation effect="slide" end="0,-34" time="0" condition="String.IsEmpty(Window.Property(pb.wall_tabbed))">Conditional</animation>
+        <visible>!String.IsEmpty(Window.Property(pb.has200)) + [String.IsEmpty(Window.Property(pb.has208)) | Control.HasFocus(200) | Control.HasFocus(204) | Control.HasFocus(205)]</visible>
+      </control>
       <control type="image">
         <left>0</left>
         <top>1000</top>
@@ -2970,13 +2839,13 @@
         <height>80</height>
         <aspectratio>stretch</aspectratio>
         <texture>pb-bottom-fade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
+        <colordiffuse>F2090A0F</colordiffuse>
       </control>
 
       <!-- Empty Wall State -->
       <control type="label">
         <left>84</left>
-        <top>440</top>
+        <top>460</top>
         <width>1752</width>
         <height>90</height>
         <font>font30_title</font>
@@ -2988,13 +2857,235 @@
     </control>
 
     <!-- =================================================================== -->
+    <!-- PERSISTENT BORDERLESS CINEMA TOP NAVIGATION BAR                     -->
+    <!-- Shared across Home Tab & Tabbed Library Walls                       -->
+    <!-- =================================================================== -->
+    <control type="group">
+      <visible>String.IsEqual(Window.Property(pb.screen),home) | [String.IsEqual(Window.Property(pb.screen),wall) + !String.IsEmpty(Window.Property(pb.wall_tabbed))]</visible>
+
+      <!-- Subtle Gold Brand Accent + Quiet Server Wordmark -->
+      <control type="image">
+        <left>60</left>
+        <top>51</top>
+        <width>7</width>
+        <height>7</height>
+        <texture>pb-circle.png</texture>
+        <colordiffuse>FFF2C879</colordiffuse>
+      </control>
+      <control type="label">
+        <left>76</left>
+        <top>32</top>
+        <width>132</width>
+        <height>44</height>
+        <font>font13</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>B8DCE6F5</textcolor>
+        <shadowcolor>88000000</shadowcolor>
+        <label>$INFO[Window.Property(pb.server)]</label>
+        <scroll>true</scroll>
+      </control>
+
+      <!-- Borderless Editorial Cinema Tab Strip (id=100: Home + Libraries, 12x122=1464px) -->
+      <control type="list" id="100">
+        <left>218</left>
+        <top>26</top>
+        <width>1464</width>
+        <height>58</height>
+        <onleft>noop</onleft>
+        <onright>101</onright>
+        <onup>noop</onup>
+        <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + !String.IsEmpty(Window.Property(pb.has110))">110</ondown>
+        <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + String.IsEmpty(Window.Property(pb.has110)) + !String.IsEmpty(Window.Property(pb.has120))">120</ondown>
+        <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + String.IsEmpty(Window.Property(pb.has110)) + String.IsEmpty(Window.Property(pb.has120)) + !String.IsEmpty(Window.Property(pb.has130))">130</ondown>
+        <ondown condition="String.IsEqual(Window.Property(pb.screen),wall) + !String.IsEmpty(Window.Property(pb.has200))">200</ondown>
+        <ondown condition="String.IsEqual(Window.Property(pb.screen),wall) + String.IsEmpty(Window.Property(pb.has200)) + !String.IsEmpty(Window.Property(pb.has206))">206</ondown>
+        <ondown condition="String.IsEqual(Window.Property(pb.screen),wall) + String.IsEmpty(Window.Property(pb.has200)) + String.IsEmpty(Window.Property(pb.has206))">203</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.has100))</visible>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="cubic" easing="out">140</scrolltime>
+        <preloaditems>4</preloaditems>
+        <itemlayout width="122" height="58">
+          <control type="label">
+            <left>6</left>
+            <top>6</top>
+            <width>110</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>7EC8D6EA</textcolor>
+            <shadowcolor>66000000</shadowcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="122" height="58">
+          <control type="image">
+            <left>5</left>
+            <top>6</top>
+            <width>112</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="20">pb-nav-focus.png</texture>
+            <visible>Control.HasFocus(100)</visible>
+          </control>
+          <control type="image">
+            <left>44</left>
+            <top>46</top>
+            <width>34</width>
+            <height>12</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="6">pb-tab-indicator.png</texture>
+          </control>
+          <control type="label">
+            <left>8</left>
+            <top>6</top>
+            <width>106</width>
+            <height>40</height>
+            <font>font20_title</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FFFFFFFF</textcolor>
+            <shadowcolor>66000000</shadowcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+            <visible>Control.HasFocus(100)</visible>
+          </control>
+          <control type="label">
+            <left>8</left>
+            <top>6</top>
+            <width>106</width>
+            <height>40</height>
+            <font>font20_title</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FFF5F7FA</textcolor>
+            <shadowcolor>88000000</shadowcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+            <visible>!Control.HasFocus(100)</visible>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="image">
+        <left>1642</left>
+        <top>32</top>
+        <width>40</width>
+        <height>40</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-edge-fade-right.png</texture>
+        <colordiffuse>CC090A0F</colordiffuse>
+        <visible>String.IsEqual(Window.Property(pb.lib_track),full)</visible>
+      </control>
+
+      <!-- Global Search Circular Frosted Button (id=101) -->
+      <control type="group">
+        <animation effect="zoom" start="100" end="108" center="1736,54" time="130" tween="cubic" easing="out" condition="Control.HasFocus(101) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+        <control type="button" id="101">
+          <left>1712</left>
+          <top>30</top>
+          <width>48</width>
+          <height>48</height>
+          <onleft condition="!String.IsEmpty(Window.Property(pb.has100))">100</onleft>
+          <onleft condition="String.IsEmpty(Window.Property(pb.has100))">noop</onleft>
+          <onright>103</onright>
+          <onup>noop</onup>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + !String.IsEmpty(Window.Property(pb.has110))">110</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + String.IsEmpty(Window.Property(pb.has110)) + !String.IsEmpty(Window.Property(pb.has120))">120</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + String.IsEmpty(Window.Property(pb.has110)) + String.IsEmpty(Window.Property(pb.has120)) + !String.IsEmpty(Window.Property(pb.has130))">130</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),wall) + !String.IsEmpty(Window.Property(pb.local))">202</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),wall) + String.IsEmpty(Window.Property(pb.local))">200</ondown>
+          <font>font13</font>
+          <label>$INFO[Window.Property(pb.search)]</label>
+          <textcolor>00FFFFFF</textcolor>
+          <focusedcolor>00FFFFFF</focusedcolor>
+          <texturefocus>pb-circle-focus.png</texturefocus>
+          <texturenofocus>pb-circle-glass.png</texturenofocus>
+        </control>
+        <control type="image">
+          <left>1725</left>
+          <top>43</top>
+          <width>22</width>
+          <height>22</height>
+          <aspectratio>keep</aspectratio>
+          <texture>pb-search.png</texture>
+          <colordiffuse>FFFFFFFF</colordiffuse>
+          <visible>Control.HasFocus(101)</visible>
+        </control>
+        <control type="image">
+          <left>1725</left>
+          <top>43</top>
+          <width>22</width>
+          <height>22</height>
+          <aspectratio>keep</aspectratio>
+          <texture>pb-search.png</texture>
+          <colordiffuse>CCD8E4F4</colordiffuse>
+          <visible>!Control.HasFocus(101)</visible>
+        </control>
+      </control>
+
+      <!-- Circular User Avatar -> Settings (id=103) -->
+      <control type="group">
+        <animation effect="zoom" start="100" end="108" center="1812,54" time="130" tween="cubic" easing="out" condition="Control.HasFocus(103) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+        <control type="button" id="103">
+          <left>1784</left>
+          <top>26</top>
+          <width>56</width>
+          <height>56</height>
+          <onleft>101</onleft>
+          <onright>noop</onright>
+          <onup>noop</onup>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + !String.IsEmpty(Window.Property(pb.has110))">110</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + String.IsEmpty(Window.Property(pb.has110)) + !String.IsEmpty(Window.Property(pb.has120))">120</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),home) + String.IsEmpty(Window.Property(pb.has110)) + String.IsEmpty(Window.Property(pb.has120)) + !String.IsEmpty(Window.Property(pb.has130))">130</ondown>
+          <ondown condition="String.IsEqual(Window.Property(pb.screen),wall)">203</ondown>
+          <label>$LOCALIZE[5]</label>
+          <font>font13</font>
+          <textcolor>00FFFFFF</textcolor>
+          <focusedcolor>00FFFFFF</focusedcolor>
+          <texturefocus>pb-ring-circle.png</texturefocus>
+          <texturenofocus>-</texturenofocus>
+        </control>
+        <control type="image">
+          <left>1789</left>
+          <top>31</top>
+          <width>46</width>
+          <height>46</height>
+          <aspectratio>scale</aspectratio>
+          <texture diffuse="pb-mask-circle.png" fallback="pb-person.png">$INFO[Window.Property(pb.avatar)]</texture>
+        </control>
+        <control type="image">
+          <left>1789</left>
+          <top>31</top>
+          <width>46</width>
+          <height>46</height>
+          <aspectratio>stretch</aspectratio>
+          <texture>pb-circle-border.png</texture>
+          <visible>!Control.HasFocus(103)</visible>
+        </control>
+      </control>
+    </control>
+
+    <!-- =================================================================== -->
     <!-- MOVIE & SERIES DETAIL SCREEN                                        -->
     <!-- =================================================================== -->
     <control type="group">
       <visible>String.IsEqual(Window.Property(pb.screen),detail)</visible>
-      <animation effect="fade" start="0" end="100" time="180">Visible</animation>
 
-      <!-- Full-bleed 1920x1080 Cinema Backdrop with subtle Ken Burns ambient pulse -->
+      <!-- Zero-Flash Dual-Layer Full-Bleed Cinema Backdrop:
+           1. Base layer (pb.art_base, zero fadetime): Frame-0 instant GPU-cached render (no black dip!).
+           2. Active layer (pb.art, 240ms fadetime): smooth episode cross-fade over the steady base. -->
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>1080</height>
+        <aspectratio>scale</aspectratio>
+        <texture background="true">$INFO[Window.Property(pb.art_base)]</texture>
+        <colordiffuse>FFFFFFFF</colordiffuse>
+        <visible>!String.IsEmpty(Window.Property(pb.art_base))</visible>
+      </control>
       <control type="image">
         <left>0</left>
         <top>0</top>
@@ -3003,8 +3094,7 @@
         <aspectratio>scale</aspectratio>
         <texture background="true">$INFO[Window.Property(pb.art)]</texture>
         <colordiffuse>FFFFFFFF</colordiffuse>
-        <fadetime>550</fadetime>
-        <animation effect="zoom" start="100" end="104" center="960,540" time="18000" pulse="true" condition="!String.IsEmpty(Window.Property(pb.art))">Conditional</animation>
+        <fadetime>240</fadetime>
         <visible>!String.IsEmpty(Window.Property(pb.art))</visible>
       </control>
       <!-- Graceful Fallback when Fanart is Missing: Dimmed Ambient Poster Wash + Framed Right Poster -->
@@ -3112,8 +3202,8 @@
 
       <!-- Sliding Foreground Detail Canvas (cumulative incremental delta slides: ZERO overshoot/bounce!) -->
       <control type="group">
-        <animation effect="fade" start="0" end="100" time="170" tween="cubic" easing="out">Visible</animation>
-        <animation effect="slide" start="0,18" end="0,0" time="185" tween="cubic" easing="out">Visible</animation>
+        <animation effect="fade" start="0" end="100" time="140" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
+        <animation effect="slide" start="0,10" end="0,0" time="150" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
         <!-- Movie Layers: Cast (-180) -> Collection (-480) -> Related (-480 without col, -926 with col) -->
         <animation effect="slide" end="0,-180" time="230" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.series)) + [Control.HasFocus(330) | Control.HasFocus(360) | Control.HasFocus(350)]">Conditional</animation>
         <animation effect="slide" end="0,-300" time="230" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.series)) + [Control.HasFocus(360) | Control.HasFocus(350)]">Conditional</animation>
@@ -3471,7 +3561,7 @@
               <!-- 301: Play / Continue Primary CTA with embedded resume progress bar -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="zoom" start="100" end="105" center="182,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(301)">Conditional</animation>
+                <animation effect="zoom" start="100" end="105" center="182,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(301) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="image">
                   <left>76</left>
                   <top>504</top>
@@ -3612,7 +3702,7 @@
               <!-- 305: Restart Circular Icon Button (shown ONLY when resuming from progress!) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.resuming))</visible>
-                <animation effect="zoom" start="100" end="108" center="319,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(305)">Conditional</animation>
+                <animation effect="zoom" start="100" end="108" center="319,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(305) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="305">
                   <left>290</left>
                   <top>502</top>
@@ -3665,7 +3755,7 @@
               <!-- 306: LIVE Audio Track Selector Pill (exact 58px 1:1 pill, displays RAW original audio track name!) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="zoom" start="100" end="104" center="499,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(306)">Conditional</animation>
+                <animation effect="zoom" start="100" end="104" center="499,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(306) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="306">
                   <left>362</left>
                   <top>502</top>
@@ -3750,7 +3840,7 @@
               <!-- 307: LIVE Subtitle Track Selector Pill (dims subtly when video has no subtitles) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="zoom" start="100" end="104" center="762,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(307)">Conditional</animation>
+                <animation effect="zoom" start="100" end="104" center="762,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="307">
                   <left>650</left>
                   <top>502</top>
@@ -3850,7 +3940,7 @@
               <!-- 303: Queue / Binge Play Circular Icon Button (Series only) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.series))</visible>
-                <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(303)">Conditional</animation>
+                <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(303) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="303">
                   <left>888</left>
                   <top>502</top>
@@ -3899,7 +3989,7 @@
               <!-- 304: Trailer Circular Icon Button (Movies with trailer extra) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.has_trailer))</visible>
-                <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(304)">Conditional</animation>
+                <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(304) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="304">
                   <left>888</left>
                   <top>502</top>
@@ -3951,7 +4041,7 @@
                 <animation effect="slide" end="72,0" time="0" condition="!String.IsEmpty(Window.Property(pb.series)) | !String.IsEmpty(Window.Property(pb.has_trailer))">Conditional</animation>
                 <!-- 308: Watched Toggle -->
                 <control type="group">
-                  <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(308)">Conditional</animation>
+                  <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(308) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                   <control type="button" id="308">
                     <left>888</left>
                     <top>502</top>
@@ -4011,7 +4101,7 @@
 
                 <!-- 309: Rate Star -->
                 <control type="group">
-                  <animation effect="zoom" start="100" end="108" center="989,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(309)">Conditional</animation>
+                  <animation effect="zoom" start="100" end="108" center="989,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(309) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                   <control type="button" id="309">
                     <left>960</left>
                     <top>502</top>
@@ -4335,8 +4425,17 @@
             </itemlayout>
             <focusedlayout width="438" height="326">
               <control type="group">
-                <animation effect="zoom" start="100" end="103" center="219,133" time="140" tween="cubic" easing="out" condition="Control.HasFocus(320)">Focus</animation>
-                <animation effect="zoom" start="103" end="100" center="219,133" time="110" tween="cubic" easing="out">UnFocus</animation>
+                <animation effect="zoom" start="100" end="103" center="219,133" time="140" tween="cubic" easing="out" condition="Control.HasFocus(320) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                <animation effect="zoom" start="103" end="100" center="219,133" time="110" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
+                <control type="image">
+                  <left>8</left>
+                  <top>8</top>
+                  <width>422</width>
+                  <height>250</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="32">pb-focus-glow.png</texture>
+                  <visible>Control.HasFocus(320)</visible>
+                </control>
                 <control type="image">
                   <left>8</left>
                   <top>14</top>
@@ -4344,6 +4443,7 @@
                   <height>246</height>
                   <aspectratio>stretch</aspectratio>
                   <texture border="32">pb-shadow.png</texture>
+                  <visible>!Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
                   <left>22</left>
@@ -4391,6 +4491,15 @@
                   <visible>!Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
+                  <left>22</left>
+                  <top>22</top>
+                  <width>394</width>
+                  <height>222</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="24">pb-focus-rim.png</texture>
+                  <visible>Control.HasFocus(320)</visible>
+                </control>
+                <control type="image">
                   <left>374</left>
                   <top>30</top>
                   <width>34</width>
@@ -4411,15 +4520,6 @@
                   <righttexture>-</righttexture>
                   <overlaytexture>-</overlaytexture>
                   <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
-                </control>
-                <control type="image">
-                  <left>8</left>
-                  <top>8</top>
-                  <width>422</width>
-                  <height>250</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-frame.png</texture>
-                  <visible>Control.HasFocus(320)</visible>
                 </control>
               </control>
               <control type="label">
@@ -4583,8 +4683,8 @@
             </itemlayout>
             <focusedlayout width="176" height="252">
               <control type="group">
-                <animation effect="zoom" start="100" end="106" center="88,83" time="145" tween="cubic" easing="out" condition="Control.HasFocus(330)">Focus</animation>
-                <animation effect="zoom" start="106" end="100" center="88,83" time="115" tween="cubic" easing="out">UnFocus</animation>
+                <animation effect="zoom" start="100" end="106" center="88,83" time="145" tween="cubic" easing="out" condition="Control.HasFocus(330) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                <animation effect="zoom" start="106" end="100" center="88,83" time="115" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
                 <control type="image">
                   <left>26</left>
                   <top>21</top>
@@ -4797,8 +4897,17 @@
             </itemlayout>
             <focusedlayout width="252" height="412">
               <control type="group">
-                <animation effect="zoom" start="100" end="104" center="126,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(360)">Focus</animation>
-                <animation effect="zoom" start="104" end="100" center="126,184" time="110" tween="cubic" easing="out">UnFocus</animation>
+                <animation effect="zoom" start="100" end="104" center="126,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(360) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                <animation effect="zoom" start="104" end="100" center="126,184" time="110" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
+                <control type="image">
+                  <left>5</left>
+                  <top>10</top>
+                  <width>242</width>
+                  <height>349</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="32">pb-focus-glow.png</texture>
+                  <visible>Control.HasFocus(360)</visible>
+                </control>
                 <control type="image">
                   <left>9</left>
                   <top>16</top>
@@ -4806,6 +4915,7 @@
                   <height>354</height>
                   <aspectratio>stretch</aspectratio>
                   <texture border="32">pb-shadow.png</texture>
+                  <visible>!Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
                   <left>19</left>
@@ -4834,6 +4944,15 @@
                   <visible>!Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
+                  <left>19</left>
+                  <top>24</top>
+                  <width>214</width>
+                  <height>321</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="24">pb-focus-rim.png</texture>
+                  <visible>Control.HasFocus(360)</visible>
+                </control>
+                <control type="image">
                   <left>191</left>
                   <top>30</top>
                   <width>34</width>
@@ -4841,15 +4960,6 @@
                   <aspectratio>keep</aspectratio>
                   <texture>pb-watched.png</texture>
                   <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
-                </control>
-                <control type="image">
-                  <left>5</left>
-                  <top>10</top>
-                  <width>242</width>
-                  <height>349</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-frame.png</texture>
-                  <visible>Control.HasFocus(360)</visible>
                 </control>
               </control>
               <control type="label">
@@ -5016,8 +5126,17 @@
             </itemlayout>
             <focusedlayout width="252" height="412">
               <control type="group">
-                <animation effect="zoom" start="100" end="104" center="126,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(350)">Focus</animation>
-                <animation effect="zoom" start="104" end="100" center="126,184" time="110" tween="cubic" easing="out">UnFocus</animation>
+                <animation effect="zoom" start="100" end="104" center="126,184" time="140" tween="cubic" easing="out" condition="Control.HasFocus(350) + String.IsEmpty(Window.Property(pb.reduce_motion))">Focus</animation>
+                <animation effect="zoom" start="104" end="100" center="126,184" time="110" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">UnFocus</animation>
+                <control type="image">
+                  <left>5</left>
+                  <top>10</top>
+                  <width>242</width>
+                  <height>349</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="32">pb-focus-glow.png</texture>
+                  <visible>Control.HasFocus(350)</visible>
+                </control>
                 <control type="image">
                   <left>9</left>
                   <top>16</top>
@@ -5025,6 +5144,7 @@
                   <height>354</height>
                   <aspectratio>stretch</aspectratio>
                   <texture border="32">pb-shadow.png</texture>
+                  <visible>!Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
                   <left>19</left>
@@ -5053,6 +5173,15 @@
                   <visible>!Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
+                  <left>19</left>
+                  <top>24</top>
+                  <width>214</width>
+                  <height>321</height>
+                  <aspectratio>stretch</aspectratio>
+                  <texture border="24">pb-focus-rim.png</texture>
+                  <visible>Control.HasFocus(350)</visible>
+                </control>
+                <control type="image">
                   <left>191</left>
                   <top>30</top>
                   <width>34</width>
@@ -5060,15 +5189,6 @@
                   <aspectratio>keep</aspectratio>
                   <texture>pb-watched.png</texture>
                   <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
-                </control>
-                <control type="image">
-                  <left>5</left>
-                  <top>10</top>
-                  <width>242</width>
-                  <height>349</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-frame.png</texture>
-                  <visible>Control.HasFocus(350)</visible>
                 </control>
               </control>
               <control type="label">
@@ -5143,12 +5263,12 @@
     </control>
 
     <!-- =================================================================== -->
-    <!-- INSTANT CINEMA TRANSITION CURTAIN (Frame 0 response on Detail click)-->
+    <!-- SLOW-LOAD CINEMA TRANSITION CURTAIN (only raised if load > 180ms)   -->
     <!-- =================================================================== -->
     <control type="group">
       <visible>!String.IsEmpty(Window.Property(pb.entering))</visible>
-      <animation effect="fade" start="0" end="100" time="145" tween="cubic" easing="out">Visible</animation>
-      <animation effect="fade" start="100" end="0" time="155" tween="cubic" easing="out">Hidden</animation>
+      <animation effect="fade" start="0" end="100" time="140" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
+      <animation effect="fade" start="100" end="0" time="150" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Hidden</animation>
       <control type="image">
         <left>0</left>
         <top>0</top>
@@ -5165,9 +5285,7 @@
         <height>1080</height>
         <aspectratio>scale</aspectratio>
         <texture background="true">$INFO[Window.Property(pb.enter_art)]</texture>
-        <fadetime>140</fadetime>
         <visible>!String.IsEmpty(Window.Property(pb.enter_art))</visible>
-        <animation effect="zoom" start="104" end="100" center="960,540" time="460" tween="cubic" easing="out">Visible</animation>
       </control>
       <control type="image">
         <left>0</left>
@@ -5187,10 +5305,9 @@
         <texture>pb-fade.png</texture>
         <colordiffuse>FF090A0F</colordiffuse>
       </control>
-      <!-- Subtle breathing cinema title & shimmer bar (delayed 180ms so fast opens stay whisper-clean!) -->
+      <!-- Subtle breathing cinema title & shimmer bar (only visible during slow loads) -->
       <control type="group">
-        <animation effect="fade" start="0" end="100" delay="180" time="200" tween="cubic" easing="out">Visible</animation>
-        <animation effect="slide" start="0,12" end="0,0" delay="180" time="220" tween="cubic" easing="out">Visible</animation>
+        <animation effect="fade" start="0" end="100" delay="40" time="160" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
         <control type="image">
           <left>88</left>
           <top>140</top>
@@ -5424,7 +5541,7 @@
       <!-- B. CENTERED FROSTED LIQUID-GLASS SHEET (540px wide) -->
       <control type="group">
         <visible>String.IsEqual(Window.Property(pb.modal_anchor),center)</visible>
-        <animation effect="zoom" start="96" end="100" center="960,540" time="140" tween="cubic" easing="out">Visible</animation>
+        <animation effect="zoom" start="96" end="100" center="960,540" time="140" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
         <control type="image">
           <left>664</left>
           <top>248</top>
@@ -5490,7 +5607,7 @@
       <!-- C. FROSTED LIQUID-GLASS READING SHEET (Full Plot Summary, Sync Status, Media Info) -->
       <control type="group">
         <visible>String.IsEqual(Window.Property(pb.modal_anchor),text)</visible>
-        <animation effect="zoom" start="96" end="100" center="960,540" time="140" tween="cubic" easing="out">Visible</animation>
+        <animation effect="zoom" start="96" end="100" center="960,540" time="140" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
         <control type="image">
           <left>454</left>
           <top>180</top>
