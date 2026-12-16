@@ -1,0 +1,432 @@
+// Package store holds PlexBridge's own media catalogue. It never touches Kodi's database.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
+	_ "modernc.org/sqlite"
+)
+
+var ErrMissing = errors.New("catalogue list not synchronized")
+
+type Store struct{ db *sql.DB }
+type List struct{ Scope, Server, Kind, Key, Section string }
+type Scan struct {
+	list       List
+	generation string
+	count      int
+}
+
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "library.sqlite3")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = f.Close(); err != nil {
+		return nil, err
+	}
+	if err = os.Chmod(path, 0600); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	schema := `PRAGMA busy_timeout=5000;
+ PRAGMA secure_delete=ON;
+ CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
+ CREATE TABLE IF NOT EXISTS items (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(scope,server,kind,key,generation,position));
+ CREATE INDEX IF NOT EXISTS items_rating ON items(scope,server,rating_key);
+ CREATE TABLE IF NOT EXISTS sync_sections (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, completed INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
+ CREATE TABLE IF NOT EXISTS sync_delta (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, checkpoint INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
+ INSERT OR IGNORE INTO sync_delta(scope,server,section,marker,checkpoint) SELECT scope,server,section,marker,completed FROM sync_sections;
+ CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0);`
+	if _, err = db.ExecContext(ctx, schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// A previous process may have stopped while writing a replacement list.
+	_, err = db.ExecContext(ctx, `DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db}, nil
+}
+func (s *Store) Close() error { return s.db.Close() }
+func valid(l List) bool {
+	return l.Scope != "" && l.Server != "" && (plex.Query{Kind: l.Kind, Key: l.Key, Size: 1}).Valid()
+}
+func (s *Store) Begin(ctx context.Context, l List) (*Scan, error) {
+	if !valid(l) {
+		return nil, errors.New("invalid list")
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, err
+	}
+	return &Scan{list: l, generation: hex.EncodeToString(b[:])}, nil
+}
+
+type Batch struct {
+	Scan  *Scan
+	Items []plex.Item
+}
+
+func (s *Store) Append(ctx context.Context, scan *Scan, items []plex.Item) error {
+	return s.AppendBatch(ctx, []Batch{{Scan: scan, Items: items}})
+}
+
+// AppendBatch stages groups in a single transaction, retaining their separate order.
+func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO items(scope,server,kind,key,generation,position,rating_key,data) VALUES(?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, batch := range batches {
+		scan := batch.Scan
+		if scan == nil || !valid(scan.list) {
+			return errors.New("invalid scan")
+		}
+		for i, item := range batch.Items {
+			data, e := json.Marshal(item)
+			if e != nil {
+				return e
+			}
+			l := scan.list
+			if _, e = stmt.ExecContext(ctx, l.Scope, l.Server, l.Kind, l.Key, scan.generation, scan.count+i, item.RatingKey, data); e != nil {
+				return e
+			}
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	for _, batch := range batches {
+		batch.Scan.count += len(batch.Items)
+	}
+	return nil
+}
+
+func (s *Store) Finish(ctx context.Context, scan *Scan) error {
+	if scan == nil || !valid(scan.list) {
+		return errors.New("invalid scan")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	l := scan.list
+	_, err = tx.ExecContext(ctx, `INSERT INTO lists VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,server,kind,key) DO UPDATE SET generation=excluded.generation,count=excluded.count,updated=excluded.updated,section=excluded.section`, l.Scope, l.Server, l.Kind, l.Key, scan.generation, scan.count, time.Now().Unix(), l.Section)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation<>?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Store) Abort(ctx context.Context, scan *Scan) error {
+	if scan == nil {
+		return nil
+	}
+	l := scan.list
+	_, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation)
+	return err
+}
+func (s *Store) Page(ctx context.Context, l List, start, size int) (plex.Page, error) {
+	if !valid(l) || start < 0 || size < 1 || size > plex.PageSize {
+		return plex.Page{}, errors.New("invalid page")
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return plex.Page{}, err
+	}
+	defer tx.Rollback()
+	var gen string
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT generation,count FROM lists WHERE scope=? AND server=? AND kind=? AND key=?`, l.Scope, l.Server, l.Kind, l.Key).Scan(&gen, &count); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return plex.Page{}, ErrMissing
+		}
+		return plex.Page{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT data FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=? AND position>=? ORDER BY position LIMIT ?`, l.Scope, l.Server, l.Kind, l.Key, gen, start, size)
+	if err != nil {
+		return plex.Page{}, err
+	}
+	defer rows.Close()
+	p := plex.Page{Items: []plex.Item{}, Start: start, Size: size, Total: &count}
+	for rows.Next() {
+		var raw []byte
+		var item plex.Item
+		if err = rows.Scan(&raw); err != nil {
+			return p, err
+		}
+		if err = json.Unmarshal(raw, &item); err != nil {
+			return p, fmt.Errorf("catalogue item: %w", err)
+		}
+		p.Items = append(p.Items, item)
+	}
+	if err = rows.Err(); err != nil {
+		return p, err
+	}
+	if start+len(p.Items) < count && len(p.Items) > 0 {
+		p.Next = start + len(p.Items)
+	}
+	return p, nil
+}
+func (s *Store) ClearScope(ctx context.Context, scope string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"items", "lists", "outbox", "sync_sections", "sync_delta"} {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope=?", scope); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Section returns the owning library for an existing complete list.
+func (s *Store) Section(ctx context.Context, l List) (string, error) {
+	var section string
+	err := s.db.QueryRowContext(ctx, `SELECT section FROM lists WHERE scope=? AND server=? AND kind=? AND key=?`, l.Scope, l.Server, l.Kind, l.Key).Scan(&section)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrMissing
+	}
+	return section, err
+}
+
+// Queue preserves the original remote baseline across retries.
+func (s *Store) Queue(ctx context.Context, r progress.Record) error {
+	if r.ID == "" || r.Scope == "" || r.Server == "" || r.Key == "" || r.Duration <= 0 || r.Offset < 0 || r.Offset > r.Duration || r.Seq < 1 {
+		return errors.New("invalid progress")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)
+ ON CONFLICT(id) DO UPDATE SET state=excluded.state,seq=excluded.seq,offset=excluded.offset,duration=excluded.duration
+ WHERE excluded.seq>outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key`,
+		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed)
+	return err
+}
+func (s *Store) Pending(ctx context.Context, id string) (progress.Record, error) {
+	var r progress.Record
+	var conflict int
+	err := s.db.QueryRowContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict FROM outbox WHERE id=?`, id).Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrMissing
+	}
+	r.Conflict = conflict != 0
+	return r, err
+}
+func (s *Store) Ack(ctx context.Context, id string, seq int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM outbox WHERE id=? AND seq=?`, id, seq)
+	return err
+}
+func (s *Store) Conflict(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE outbox SET conflict=1 WHERE id=?`, id)
+	return err
+}
+
+// SectionCurrent checks a server-provided change marker with a bounded reconciliation interval.
+func (s *Store) SectionCurrent(ctx context.Context, scope, server, section, marker string, maxAge time.Duration) (bool, error) {
+	var saved string
+	var completed int64
+	err := s.db.QueryRowContext(ctx, `SELECT marker,completed FROM sync_sections WHERE scope=? AND server=? AND section=?`, scope, server, section).Scan(&saved, &completed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return marker != "" && marker == saved && time.Since(time.Unix(completed, 0)) < maxAge, nil
+}
+
+type ListKey struct{ Kind, Key string }
+
+// FinishSection records a complete pass and removes only lists absent from that pass.
+func (s *Store) FinishSection(ctx context.Context, scope, server, section, marker string, keys []ListKey, checkpoint int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS current_scan(kind TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(kind,key))`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM current_scan`); err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO current_scan(kind,key) VALUES(?,?)`)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if _, err = stmt.ExecContext(ctx, key.Kind, key.Key); err != nil {
+			stmt.Close()
+			return err
+		}
+	}
+	stmt.Close()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.section=? AND NOT EXISTS (SELECT 1 FROM current_scan WHERE current_scan.kind=lists.kind AND current_scan.key=lists.key))`, scope, server, section); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM lists WHERE scope=? AND server=? AND section=? AND NOT EXISTS (SELECT 1 FROM current_scan WHERE current_scan.kind=lists.kind AND current_scan.key=lists.key)`, scope, server, section); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_sections VALUES(?,?,?,?,?) ON CONFLICT(scope,server,section) DO UPDATE SET marker=excluded.marker,completed=excluded.completed`, scope, server, section, marker, time.Now().Unix()); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_delta VALUES(?,?,?,?,?) ON CONFLICT(scope,server,section) DO UPDATE SET marker=excluded.marker,checkpoint=excluded.checkpoint`, scope, server, section, marker, checkpoint); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]progress.Record, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict  , COALESCE((SELECT json_extract(items.data,'$.title') FROM items JOIN lists ON lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation WHERE items.scope=outbox.scope AND items.server=outbox.server AND items.rating_key=outbox.key LIMIT 1),'') FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	records := []progress.Record{}
+	for rows.Next() {
+		var r progress.Record
+		var conflict int
+		if err = rows.Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &r.Title); err != nil {
+			return nil, err
+		}
+		r.Conflict = conflict != 0
+		records = append(records, r)
+	}
+	return records, rows.Err()
+}
+
+// UpdateWatchState updates all cached appearances of an item without replacing its metadata.
+func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string, state progress.Snapshot) error {
+	return s.updateItems(ctx, scope, server, key, func(item *plex.Item) {
+		item.ViewOffset = state.Offset
+		item.ViewCount = state.Count
+		item.LastViewedAt = state.LastViewed
+	})
+}
+
+// UpdateUserRating updates cached copies only within the selected account/server.
+func (s *Store) UpdateUserRating(ctx context.Context, scope, server, key string, rating int) error {
+	if rating < -1 || rating > 10 {
+		return errors.New("invalid rating")
+	}
+	return s.updateItems(ctx, scope, server, key, func(item *plex.Item) {
+		item.UserRating = float64(max(0, rating))
+	})
+}
+
+func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*plex.Item)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT kind,key,generation,position,data FROM items WHERE scope=? AND server=? AND rating_key=?`, scope, server, key)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		kind, key, generation string
+		position              int
+		data                  []byte
+	}
+	var records []row
+	for rows.Next() {
+		var r row
+		if err = rows.Scan(&r.kind, &r.key, &r.generation, &r.position, &r.data); err != nil {
+			rows.Close()
+			return err
+		}
+		records = append(records, r)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, r := range records {
+		var item plex.Item
+		if err = json.Unmarshal(r.data, &item); err != nil {
+			return err
+		}
+		change(&item)
+		b, e := json.Marshal(item)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `UPDATE items SET data=? WHERE scope=? AND server=? AND kind=? AND key=? AND generation=? AND position=?`, b, scope, server, r.kind, r.key, r.generation, r.position); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ClearUncommitted(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`)
+	return err
+}
+
+// ForceSync clears only change markers, keeping the last complete catalogue readable.
+func (s *Store) ForceSync(ctx context.Context, scope, server string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM sync_sections WHERE scope=? AND server=?`, scope, server); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM sync_delta WHERE scope=? AND server=?`, scope, server); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeltaState(ctx context.Context, scope, server, section string) (checkpoint, fullAt int64, marker string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT d.checkpoint,s.completed,d.marker FROM sync_delta d JOIN sync_sections s ON s.scope=d.scope AND s.server=d.server AND s.section=d.section WHERE d.scope=? AND d.server=? AND d.section=?`, scope, server, section).Scan(&checkpoint, &fullAt, &marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, "", nil
+	}
+	return
+}
+func (s *Store) FinishDelta(ctx context.Context, scope, server, section, marker string, checkpoint int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sync_delta SET marker=?,checkpoint=? WHERE scope=? AND server=? AND section=?`, marker, checkpoint, scope, server, section)
+	return err
+}

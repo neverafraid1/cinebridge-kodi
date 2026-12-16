@@ -1,0 +1,313 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/store"
+)
+
+type fake struct{ fail bool }
+
+func (f fake) Sections(context.Context, plex.Server) ([]plex.Section, error) {
+	return []plex.Section{{Key: "1", Type: "show"}}, nil
+}
+func (f fake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	if f.fail && q.Kind == "season" {
+		return plex.Page{}, errors.New("offline")
+	}
+	var item plex.Item
+	switch q.Kind {
+	case "show":
+		item = plex.Item{RatingKey: "2", Type: "show", Title: "show"}
+	case "season":
+		item = plex.Item{RatingKey: "3", Type: "season", Title: "season"}
+	case "episode":
+		item = plex.Item{RatingKey: "4", Type: "episode", Title: "episode"}
+	}
+	return plex.Page{Items: []plex.Item{item}, Size: q.Size}, nil
+}
+func TestTreeAndFailedRefresh(t *testing.T) {
+	ctx := context.Background()
+	db, e := store.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	s := plex.Server{ClientIdentifier: "server"}
+	stats, e := Run(ctx, fake{}, db, "account", s)
+	if e != nil || stats.Lists != 3 || stats.Items != 3 {
+		t.Fatal(stats, e)
+	}
+	l := store.List{Scope: "account", Server: "server", Kind: "season", Key: "2"}
+	p, e := db.Page(ctx, l, 0, 50)
+	if e != nil || len(p.Items) != 1 {
+		t.Fatal(p, e)
+	}
+	if _, e = Run(ctx, fake{true}, db, "account", s); e == nil {
+		t.Fatal("expected failure")
+	}
+	p, e = db.Page(ctx, l, 0, 50)
+	if e != nil || len(p.Items) != 1 {
+		t.Fatal("old list lost", p, e)
+	}
+}
+
+type countedSource struct {
+	marker int64
+	pages  int
+}
+
+type refreshingSource struct{ pages []string }
+
+func (f *refreshingSource) Sections(context.Context, plex.Server) ([]plex.Section, error) {
+	return []plex.Section{{Key: "1", Type: "movie", Refreshing: true}, {Key: "2", Type: "movie"}}, nil
+}
+
+func (f *refreshingSource) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	f.pages = append(f.pages, q.Key)
+	return plex.Page{Items: []plex.Item{{RatingKey: "7", Type: "movie"}}, Size: q.Size}, nil
+}
+
+func TestRefreshingSectionDoesNotBlockOthers(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	src := &refreshingSource{}
+	stats, err := Run(ctx, src, db, "account", plex.Server{ClientIdentifier: "server"})
+	if err == nil || stats.Lists != 1 || len(src.pages) != 1 || src.pages[0] != "2" {
+		t.Fatalf("refresh should be reported after syncing other libraries: stats=%+v pages=%v err=%v", stats, src.pages, err)
+	}
+	page, err := db.Page(ctx, store.List{Scope: "account", Server: "server", Kind: "movie", Key: "2"}, 0, 50)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("available library not saved: page=%+v err=%v", page, err)
+	}
+}
+
+func (f *countedSource) Sections(context.Context, plex.Server) ([]plex.Section, error) {
+	return []plex.Section{{Key: "1", Type: "movie", ContentChangedAt: f.marker}}, nil
+}
+func (f *countedSource) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	f.pages++
+	return plex.Page{Items: []plex.Item{{RatingKey: "7", Type: "movie", Title: "film"}}, Size: q.Size}, nil
+}
+func TestSectionChangeMarker(t *testing.T) {
+	ctx := context.Background()
+	db, e := store.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	f := &countedSource{marker: 1}
+	srv := plex.Server{ClientIdentifier: "s"}
+	if _, e = Run(ctx, f, db, "a", srv); e != nil || f.pages != 1 {
+		t.Fatal(e, f.pages)
+	}
+	if _, e = Run(ctx, f, db, "a", srv); e != nil || f.pages != 1 {
+		t.Fatal("unchanged section rescanned", e, f.pages)
+	}
+	f.marker = 2
+	if _, e = Run(ctx, f, db, "a", srv); e != nil || f.pages != 2 {
+		t.Fatal("changed section skipped", e, f.pages)
+	}
+	if _, e = Run(ctx, f, db, "b", srv); e != nil || f.pages != 3 {
+		t.Fatal("account scope leaked", e, f.pages)
+	}
+}
+
+type bulkFake struct {
+	fallback int
+	bulk     int
+	missing  bool
+}
+
+func (f *bulkFake) Sections(context.Context, plex.Server) ([]plex.Section, error) {
+	return []plex.Section{{Key: "1", Type: "show", ContentChangedAt: 1}}, nil
+}
+func (f *bulkFake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	f.fallback++
+	switch q.Kind {
+	case "show":
+		return plex.Page{Items: []plex.Item{{RatingKey: "10", Type: "show", Title: "show"}, {RatingKey: "11", Type: "show", Title: "empty"}}, Size: 50}, nil
+	case "season":
+		return plex.Page{Items: []plex.Item{{RatingKey: "20", Type: "season", Title: "season"}}, Size: 50}, nil
+	case "episode":
+		return plex.Page{Items: []plex.Item{{RatingKey: "30", Type: "episode", Title: "episode"}}, Size: 50}, nil
+	}
+	return plex.Page{}, nil
+}
+func (f *bulkFake) BulkChildren(_ context.Context, _ plex.Server, section, kind string, start, size int) (plex.Page, error) {
+	f.bulk++
+	if f.missing {
+		return plex.Page{}, errors.New("unsupported")
+	}
+	switch kind {
+	case "season":
+		return plex.Page{Items: []plex.Item{{RatingKey: "20", ParentRatingKey: "10", Type: "season", Title: "season"}}, Size: size}, nil
+	case "episode":
+		return plex.Page{Items: []plex.Item{{RatingKey: "30", ParentRatingKey: "20", Type: "episode", Title: "episode"}}, Size: size}, nil
+	}
+	return plex.Page{}, nil
+}
+func TestBulkSyncAndFallback(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			ctx := context.Background()
+			db, e := store.Open(t.TempDir())
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer db.Close()
+			f := &bulkFake{missing: missing}
+			srv := plex.Server{ClientIdentifier: "server"}
+			_, e = Run(ctx, f, db, "a", srv)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if !missing && (f.bulk != 2 || f.fallback != 1) {
+				t.Fatalf("bulk=%d individual=%d", f.bulk, f.fallback)
+			}
+			if missing && f.fallback < 2 {
+				t.Fatal("did not fall back")
+			}
+			p, e := db.Page(ctx, store.List{Scope: "a", Server: "server", Kind: "episode", Key: "20"}, 0, 50)
+			if e != nil || len(p.Items) != 1 || p.Items[0].RatingKey != "30" {
+				t.Fatal(p, e)
+			}
+			if !missing {
+				p, e = db.Page(ctx, store.List{Scope: "a", Server: "server", Kind: "season", Key: "11"}, 0, 50)
+				if e != nil || len(p.Items) != 0 {
+					t.Fatal("empty show not recorded", p, e)
+				}
+			}
+		})
+	}
+}
+
+type disappearingShow struct {
+	empty, fail bool
+	marker      int64
+}
+
+func (f *disappearingShow) Sections(context.Context, plex.Server) ([]plex.Section, error) {
+	return []plex.Section{{Key: "1", Type: "show", ContentChangedAt: f.marker}}, nil
+}
+func (f *disappearingShow) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	if f.fail {
+		return plex.Page{}, errors.New("interrupted")
+	}
+	if f.empty {
+		return plex.Page{Items: []plex.Item{}, Size: 50}, nil
+	}
+	switch q.Kind {
+	case "show":
+		return plex.Page{Items: []plex.Item{{RatingKey: "10", Type: "show", Title: "show"}}, Size: 50}, nil
+	case "season":
+		return plex.Page{Items: []plex.Item{{RatingKey: "20", Type: "season", Title: "season"}}, Size: 50}, nil
+	case "episode":
+		return plex.Page{Items: []plex.Item{{RatingKey: "30", Type: "episode", Title: "episode"}}, Size: 50}, nil
+	}
+	return plex.Page{}, nil
+}
+func TestRemovedShowsPrunedOnlyAfterSuccessfulScan(t *testing.T) {
+	ctx := context.Background()
+	db, e := store.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	f := &disappearingShow{marker: 1}
+	srv := plex.Server{ClientIdentifier: "s"}
+	if _, e = Run(ctx, f, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	old := store.List{Scope: "a", Server: "s", Kind: "season", Key: "10"}
+	f.marker = 2
+	f.fail = true
+	if _, e = Run(ctx, f, db, "a", srv); e == nil {
+		t.Fatal("expected interrupted scan")
+	}
+	if _, e = db.Page(ctx, old, 0, 50); e != nil {
+		t.Fatal("interrupted scan removed data", e)
+	}
+	f.fail = false
+	f.empty = true
+	if _, e = Run(ctx, f, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Page(ctx, old, 0, 50); e != store.ErrMissing {
+		t.Fatal("deleted show retained", e)
+	}
+}
+
+type deltaFake struct {
+	marker           int64
+	changed, deleted bool
+	calls            map[string]int
+}
+
+func (f *deltaFake) Sections(context.Context, plex.Server) ([]plex.Section, error) {
+	return []plex.Section{{Key: "1", Type: "show", ContentChangedAt: f.marker}}, nil
+}
+func (f *deltaFake) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	f.calls[q.Kind+q.Key]++
+	switch q.Kind {
+	case "show":
+		return plex.Page{Items: []plex.Item{{RatingKey: "10", Type: "show", Title: "one"}, {RatingKey: "11", Type: "show", Title: "two"}}, Size: 50}, nil
+	case "season":
+		if q.Key == "10" {
+			return plex.Page{Items: []plex.Item{{RatingKey: "20", Type: "season", Title: "s1"}}, Size: 50}, nil
+		}
+		if f.deleted {
+			return plex.Page{Items: []plex.Item{}, Size: 50}, nil
+		}
+		return plex.Page{Items: []plex.Item{{RatingKey: "21", Type: "season", Title: "s2"}}, Size: 50}, nil
+	case "episode":
+		return plex.Page{Items: []plex.Item{{RatingKey: map[string]string{"20": "30", "21": "31"}[q.Key], Type: "episode", Title: "episode"}}, Size: 50}, nil
+	}
+	return plex.Page{}, nil
+}
+func (f *deltaFake) Changes(_ context.Context, _ plex.Server, _, kind string, _ int64) ([]plex.Change, error) {
+	if f.changed && kind == "episode" {
+		return []plex.Change{{Kind: "episode", Key: "30", Parent: "20", Grandparent: "10"}}, nil
+	}
+	return nil, nil
+}
+func TestIncrementalRefreshAndDeletionFallback(t *testing.T) {
+	ctx := context.Background()
+	db, e := store.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	f := &deltaFake{marker: 1, calls: map[string]int{}}
+	srv := plex.Server{ClientIdentifier: "s"}
+	if _, e = Run(ctx, f, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	f.calls = map[string]int{}
+	f.changed = true
+	f.marker = 2
+	if _, e = Run(ctx, f, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	if f.calls["episode20"] != 1 || f.calls["episode21"] != 0 || f.calls["season10"] != 1 {
+		t.Fatal("incremental touched wrong lists", f.calls)
+	}
+	f.calls = map[string]int{}
+	f.marker = 3
+	f.changed = false
+	f.deleted = true
+	if _, e = Run(ctx, f, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Page(ctx, store.List{Scope: "a", Server: "s", Kind: "episode", Key: "21"}, 0, 50); e != store.ErrMissing {
+		t.Fatal("deleted season retained", e)
+	}
+}

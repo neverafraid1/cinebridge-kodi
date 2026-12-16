@@ -1,0 +1,54 @@
+"""Build a Linux ARM64 Kodi add-on and include linked dependency notices."""
+import ast
+import os
+from pathlib import Path
+import subprocess
+import xml.etree.ElementTree as ET
+import zipfile
+
+root = Path(__file__).resolve().parent
+addon = root / "plugin.video.plexbridge"
+assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
+sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "bridge.py", "i18n.py")]
+for path in sources[1:]:
+    ast.parse(path.read_text(encoding="utf-8"))
+out = root / "dist"
+out.mkdir(exist_ok=True)
+env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64")
+env.pop("GODEBUG", None)
+binary = out / "plexbridge"
+binary_tmp = out / ".plexbridge-build"
+archive = out / "plexbridge-linux-arm64.zip"
+archive_tmp = out / ".plexbridge-build.zip"
+try:
+    subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(binary_tmp),
+                    "./cmd/plexbridge"], cwd=root, check=True, env=env)
+    listing = subprocess.check_output([
+        "go", "list", "-deps", "-f",
+        "{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}{{end}}",
+        "./cmd/plexbridge"], cwd=root, env=env, text=True)
+    modules = {tuple(line.split("|")) for line in listing.splitlines() if line}
+    notices = []
+    for name, version, directory in sorted(modules):
+        files = [f for f in Path(directory).iterdir() if f.is_file() and
+                 f.name.upper().startswith(("LICENSE", "NOTICE", "COPYING"))]
+        if not files:
+            raise RuntimeError(f"No license notice found for {name}@{version}")
+        for file in sorted(files):
+            notices.append((file, f"licenses/{name.replace('/', '_')}@{version}/{file.name}"))
+    goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], cwd=root, env=env, text=True).strip())
+    notices.append((goroot / "LICENSE", "licenses/go/LICENSE"))
+    with zipfile.ZipFile(archive_tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sources:
+            z.write(path, addon.name + "/" + path.name)
+        z.write(binary_tmp, addon.name + "/plexbridge")
+        for path, dest in notices:
+            z.write(path, addon.name + "/" + dest)
+    with zipfile.ZipFile(archive_tmp) as z:
+        if z.testzip() is not None:
+            raise RuntimeError("ZIP integrity check failed")
+    os.replace(binary_tmp, binary)
+    os.replace(archive_tmp, archive)
+finally:
+    binary_tmp.unlink(missing_ok=True)
+    archive_tmp.unlink(missing_ok=True)

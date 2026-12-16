@@ -1,0 +1,540 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
+	"github.com/neverafraid1/plexbridge-kodi/internal/store"
+)
+
+type mediaSource interface {
+	OpenPart(context.Context, plex.Server, string, string, string) (*http.Response, error)
+	OpenImage(context.Context, plex.Server, string, string) (*http.Response, error)
+	OpenSubtitle(context.Context, plex.Server, string, string) (*http.Response, error)
+	PlaybackDetails(context.Context, plex.Server, string) (plex.PlaybackDetails, error)
+	Timeline(context.Context, plex.Server, string, string, int64, int64) error
+}
+type playbackSession struct {
+	server    plex.Server
+	api       mediaSource
+	part, key string
+	duration  int64
+	scope     string
+	base      progress.Snapshot
+	lastSeq   int64
+	subtitles []plex.Subtitle
+	cancel    context.CancelFunc
+	ctx       context.Context
+	expires   time.Time
+}
+type imageSession struct {
+	server  plex.Server
+	api     mediaSource
+	path    string
+	expires time.Time
+	ctx     context.Context
+}
+type player struct {
+	db          *store.Store
+	images      map[string]imageSession
+	imageIDs    map[string]string
+	imageCtx    context.Context
+	imageCancel context.CancelFunc
+	mu          sync.Mutex
+	sessions    map[string]*playbackSession
+	listener    net.Listener
+	server      *http.Server
+}
+
+func newPlayer(db *store.Store) (*player, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	imageCtx, imageCancel := context.WithCancel(context.Background())
+	p := &player{db: db, listener: l, sessions: map[string]*playbackSession{}, images: map[string]imageSession{}, imageIDs: map[string]string{}, imageCtx: imageCtx, imageCancel: imageCancel}
+	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP), ReadHeaderTimeout: 5 * time.Second}
+	go p.server.Serve(l)
+	return p, nil
+}
+func (p *player) clear() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, s := range p.sessions {
+		s.cancel()
+		delete(p.sessions, id)
+	}
+}
+func (p *player) clearImages() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.imageCancel()
+	p.imageCtx, p.imageCancel = context.WithCancel(context.Background())
+	p.images = map[string]imageSession{}
+	p.imageIDs = map[string]string{}
+}
+func (p *player) image(api mediaSource, s plex.Server, path string) string {
+	if !plex.ValidImagePath(path) {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := s.ClientIdentifier + "\x00" + path
+	id := p.imageIDs[key]
+	if id == "" {
+		if len(p.images) >= 20000 {
+			return ""
+		}
+		var err error
+		id, err = randomID()
+		if err != nil {
+			return ""
+		}
+		p.imageIDs[key] = id
+	}
+	p.images[id] = imageSession{server: s, api: api, path: path, expires: time.Now().Add(24 * time.Hour), ctx: p.imageCtx}
+	return "http://" + p.listener.Addr().String() + "/image/" + id
+}
+func (p *player) decorate(api mediaSource, s plex.Server, item *plex.Item) {
+	item.Thumb = p.image(api, s, item.Thumb)
+	item.Composite = p.image(api, s, item.Composite)
+	item.Art = p.image(api, s, item.Art)
+	item.ParentThumb = p.image(api, s, item.ParentThumb)
+	item.GrandparentThumb = p.image(api, s, item.GrandparentThumb)
+	item.ParentArt = p.image(api, s, item.ParentArt)
+	item.GrandparentArt = p.image(api, s, item.GrandparentArt)
+	for i := range item.Role {
+		item.Role[i].Thumb = p.image(api, s, item.Role[i].Thumb)
+	}
+}
+func (p *player) close() { p.clear(); p.clearImages(); p.server.Close() }
+func (p *player) add(parent context.Context, api mediaSource, s plex.Server, part, key, scope string, details plex.PlaybackDetails, subtitles []plex.Subtitle) (string, string, error) {
+	id, err := randomID()
+	if err != nil {
+		return "", "", err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	p.clear()
+	p.mu.Lock()
+	p.sessions[id] = &playbackSession{server: s, api: api, part: part, key: key, duration: details.Duration, subtitles: subtitles, scope: scope, base: progress.Snapshot{Offset: details.ViewOffset, Count: details.ViewCount, LastViewed: details.LastViewedAt}, cancel: cancel, ctx: ctx, expires: time.Now().Add(12 * time.Hour)}
+	p.mu.Unlock()
+	return id, "http://" + p.listener.Addr().String() + "/play/" + id + plex.Extension(part), nil
+}
+func (p *player) get(id string) *playbackSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[id]
+	if s != nil && time.Now().After(s.expires) {
+		s.cancel()
+		delete(p.sessions, id)
+		return nil
+	}
+	return s
+}
+func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/image/") {
+		id := strings.TrimPrefix(r.URL.Path, "/image/")
+		p.mu.Lock()
+		image, ok := p.images[id]
+		if ok && time.Now().After(image.expires) {
+			delete(p.images, id)
+			ok = false
+		}
+		p.mu.Unlock()
+		if !ok || r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		go func() {
+			select {
+			case <-image.ctx.Done():
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		res, err := image.api.OpenImage(ctx, image.server, image.path, r.Method)
+		if err != nil {
+			http.Error(w, "image unavailable", 502)
+			return
+		}
+		defer res.Body.Close()
+		for _, key := range []string{"Content-Type", "Content-Length", "ETag", "Last-Modified"} {
+			if value := res.Header.Get(key); value != "" {
+				w.Header().Set(key, value)
+			}
+		}
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.WriteHeader(res.StatusCode)
+		if r.Method == "GET" {
+			io.Copy(w, res.Body)
+		}
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/subtitle/") {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/subtitle/"), "/")
+		if len(parts) != 2 || r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		ps := p.get(parts[0])
+		if ps == nil {
+			http.NotFound(w, r)
+			return
+		}
+		dot := strings.IndexByte(parts[1], '.')
+		if dot <= 0 {
+			http.NotFound(w, r)
+			return
+		}
+		index, err := strconv.Atoi(parts[1][:dot])
+		if err != nil || index < 0 || index >= len(ps.subtitles) || parts[1] != subtitleName(index, ps.subtitles[index]) {
+			http.NotFound(w, r)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		go func() {
+			select {
+			case <-ps.ctx.Done():
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		res, err := ps.api.OpenSubtitle(ctx, ps.server, ps.subtitles[index].Path, r.Method)
+		if err != nil {
+			http.Error(w, "subtitle unavailable", 502)
+			return
+		}
+		defer res.Body.Close()
+		for _, key := range []string{"Content-Type", "Content-Length"} {
+			if value := res.Header.Get(key); value != "" {
+				w.Header().Set(key, value)
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(res.StatusCode)
+		if r.Method == "GET" {
+			io.Copy(w, res.Body)
+		}
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/play/")
+	if len(id) < 32 || r.URL.RawQuery != "" {
+		http.NotFound(w, r)
+		return
+	}
+	id = id[:32]
+	s := p.get(id)
+	if s == nil || r.URL.Path != "/play/"+id+plex.Extension(s.part) {
+		http.NotFound(w, r)
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-s.ctx.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	res, err := s.api.OpenPart(ctx, s.server, s.part, r.Method, r.Header.Get("Range"))
+	if err != nil {
+		http.Error(w, "media unavailable", 502)
+		return
+	}
+	defer res.Body.Close()
+	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"} {
+		if v := res.Header.Get(key); v != "" {
+			w.Header().Set(key, v)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(res.StatusCode)
+	if r.Method == "GET" {
+		io.Copy(w, res.Body)
+	}
+}
+func selectedServer(ctx context.Context, s session, id string) (plex.API, plex.Server, error) {
+	api := plex.NewAPI(s.ClientID)
+	if s.Token == "" || s.LastServer == "" || s.LastServer != id {
+		return api, plex.Server{}, plex.ErrUnavailable
+	}
+	servers, err := api.Servers(ctx, s.Token)
+	if err != nil {
+		return api, plex.Server{}, err
+	}
+	for _, srv := range servers {
+		if srv.ClientIdentifier == id {
+			return api, srv, nil
+		}
+	}
+	return api, plex.Server{}, plex.ErrUnavailable
+}
+func (p *player) command(ctx context.Context, dir string, request serviceRequest) any {
+	s, err := readSession(dir)
+	if err != nil {
+		return map[string]any{"status": "storage_error"}
+	}
+	if request.Action == "rating_set" {
+		if len(request.Args) != 3 {
+			return map[string]any{"status": "invalid"}
+		}
+		rating, e := strconv.Atoi(request.Args[2])
+		if e != nil || rating < -1 || rating > 10 {
+			return map[string]any{"status": "invalid"}
+		}
+		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		if e != nil || api.SetRating(ctx, srv, request.Args[1], rating) != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		if p.db.UpdateUserRating(ctx, s.Scope, s.LastServer, request.Args[1], rating) != nil {
+			return map[string]any{"status": "saved_cache_error"}
+		}
+		return map[string]any{"status": "ok"}
+	}
+	if request.Action == "watch_mark" {
+		if len(request.Args) != 3 || (request.Args[2] != "watched" && request.Args[2] != "unwatched") {
+			return map[string]any{"status": "invalid"}
+		}
+		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		p.mu.Lock()
+		busy := false
+		for _, active := range p.sessions {
+			if active.scope == s.Scope && active.key == request.Args[1] {
+				busy = true
+			}
+		}
+		p.mu.Unlock()
+		if busy {
+			return map[string]any{"status": "busy"}
+		}
+		pending, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
+		if e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		for _, r := range pending {
+			if r.Key == request.Args[1] {
+				if p.db.Conflict(ctx, r.ID) != nil {
+					return map[string]any{"status": "storage_error"}
+				}
+			}
+		}
+		if e = api.MarkWatched(ctx, srv, request.Args[1], request.Args[2] == "watched"); e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		item, e := api.ItemDetails(ctx, srv, request.Args[1])
+		if e == nil {
+			p.db.UpdateWatchState(ctx, s.Scope, s.LastServer, item.RatingKey, progress.Snapshot{Offset: item.ViewOffset, Count: item.ViewCount, LastViewed: item.LastViewedAt})
+		}
+		return map[string]any{"status": "ok"}
+	}
+	if request.Action == "item_details" {
+		if len(request.Args) != 2 {
+			return map[string]any{"status": "invalid"}
+		}
+		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		item, e := api.ItemDetails(ctx, srv, request.Args[1])
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		p.decorate(api, srv, &item)
+		return map[string]any{"status": "item_details", "item": item}
+	}
+	if request.Action == "play_details" || request.Action == "play_prepare" {
+		if len(request.Args) < 2 {
+			return map[string]any{"status": "invalid"}
+		}
+		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		if request.Action == "play_details" {
+			details, e := api.PlaybackDetails(ctx, srv, request.Args[1])
+			if e != nil {
+				return map[string]any{"status": "unavailable"}
+			}
+			return map[string]any{"status": "play_details", "details": details}
+		}
+		if len(request.Args) != 3 {
+			return map[string]any{"status": "invalid"}
+		}
+		version, e := strconv.ParseInt(request.Args[2], 10, 64)
+		if e != nil {
+			return map[string]any{"status": "invalid"}
+		}
+		details, part, subtitles, e := api.SelectPlayback(ctx, srv, request.Args[1], version)
+		if e != nil {
+			return map[string]any{"status": "unsupported"}
+		}
+		id, endpoint, e := p.add(context.Background(), api, srv, part, details.RatingKey, s.Scope, details, subtitles)
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		var subtitleURLs []string
+		for i, sub := range subtitles {
+			subtitleURLs = append(subtitleURLs, "http://"+p.listener.Addr().String()+"/subtitle/"+id+"/"+subtitleName(i, sub))
+		}
+		return map[string]any{"status": "prepared", "id": id, "url": endpoint, "duration": details.Duration, "offset": details.ViewOffset, "subtitles": subtitleURLs}
+	}
+	if request.Action == "play_event" {
+		if len(request.Args) != 4 {
+			return map[string]any{"status": "invalid"}
+		}
+		ps := p.get(request.Args[0])
+		if ps == nil || ps.scope != s.Scope || ps.server.ClientIdentifier != s.LastServer {
+			return map[string]any{"status": "invalid"}
+		}
+		state := request.Args[1]
+		offset, e1 := strconv.ParseInt(request.Args[2], 10, 64)
+		seq, e2 := strconv.ParseInt(request.Args[3], 10, 64)
+		if e1 != nil || e2 != nil || (state != "playing" && state != "paused" && state != "stopped") || offset < 0 || ps.duration <= 0 {
+			return map[string]any{"status": "invalid"}
+		}
+		if seq <= ps.lastSeq {
+			return map[string]any{"status": "invalid"}
+		}
+		offset = min(offset, ps.duration)
+		record := progress.Record{ID: request.Args[0], Scope: ps.scope, Server: ps.server.ClientIdentifier, Key: ps.key, State: state, Offset: offset, Duration: ps.duration, Seq: seq, Base: ps.base}
+		if e := p.db.Queue(ctx, record); e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		ps.lastSeq = seq
+		pending, e := p.db.Pending(ctx, record.ID)
+		if e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		if pending.Conflict {
+			return map[string]any{"status": "conflict"}
+		}
+		remote, e := ps.api.PlaybackDetails(ctx, ps.server, ps.key)
+		if e != nil {
+			return map[string]any{"status": "pending"}
+		}
+		observed := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
+		if !observed.Equal(pending.Base) {
+			p.db.Conflict(ctx, record.ID)
+			return map[string]any{"status": "conflict"}
+		}
+		if e = ps.api.Timeline(ctx, ps.server, ps.key, pending.State, pending.Offset, pending.Duration); e != nil {
+			p.db.Conflict(context.Background(), record.ID)
+			return map[string]any{"status": "conflict"}
+		}
+		remote, e = ps.api.PlaybackDetails(ctx, ps.server, ps.key)
+		if e != nil {
+			p.db.Conflict(context.Background(), record.ID)
+			return map[string]any{"status": "conflict"}
+		}
+		ps.base = progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
+		if e = p.db.UpdateWatchState(ctx, ps.scope, ps.server.ClientIdentifier, ps.key, ps.base); e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		if e = p.db.Ack(ctx, record.ID, pending.Seq); e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		return map[string]any{"status": "ok"}
+	}
+	if request.Action == "progress_pending" {
+		records, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
+		if e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		return map[string]any{"status": "progress_pending", "records": records}
+	}
+	if request.Action == "progress_compare" {
+		if len(request.Args) != 1 {
+			return map[string]any{"status": "invalid"}
+		}
+		r, e := p.db.Pending(ctx, request.Args[0])
+		if e != nil || r.Scope != s.Scope || r.Server != s.LastServer {
+			return map[string]any{"status": "invalid"}
+		}
+		api, srv, e := selectedServer(ctx, s, r.Server)
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		info, e := api.PlaybackDetails(ctx, srv, r.Key)
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		return map[string]any{"status": "progress_compare", "title": info.Title, "local": r.Offset, "remote": info.ViewOffset, "remoteWatched": info.ViewCount > 0}
+	}
+	if request.Action == "progress_resolve" {
+		if len(request.Args) != 2 {
+			return map[string]any{"status": "invalid"}
+		}
+		r, e := p.db.Pending(ctx, request.Args[0])
+		if e != nil || r.Scope != s.Scope || r.Server != s.LastServer {
+			return map[string]any{"status": "invalid"}
+		}
+		switch request.Args[1] {
+		case "remote":
+			if p.db.Ack(ctx, r.ID, r.Seq) != nil {
+				return map[string]any{"status": "storage_error"}
+			}
+		case "local":
+			api, srv, e := selectedServer(ctx, s, r.Server)
+			if e != nil {
+				return map[string]any{"status": "unavailable"}
+			}
+			if e = api.Timeline(ctx, srv, r.Key, "stopped", r.Offset, r.Duration); e != nil {
+				return map[string]any{"status": "unavailable"}
+			}
+			if p.db.Ack(ctx, r.ID, r.Seq) != nil {
+				return map[string]any{"status": "storage_error"}
+			}
+		default:
+			return map[string]any{"status": "invalid"}
+		}
+		return map[string]any{"status": "ok"}
+	}
+	if request.Action == "play_end" {
+		if len(request.Args) != 1 {
+			return map[string]any{"status": "invalid"}
+		}
+		ps := p.get(request.Args[0])
+		if ps != nil {
+			p.clear()
+		}
+		return map[string]any{"status": "ok"}
+	}
+	return map[string]any{"status": "invalid"}
+}
+
+func subtitleName(index int, sub plex.Subtitle) string {
+	lang := strings.ToLower(sub.Language)
+	if len(lang) < 2 || len(lang) > 3 {
+		lang = "und"
+	}
+	for _, c := range lang {
+		if c < 'a' || c > 'z' {
+			lang = "und"
+			break
+		}
+	}
+	suffix := ""
+	if sub.Forced {
+		suffix = ".forced"
+	}
+	return strconv.Itoa(index) + "." + lang + suffix + "." + sub.Extension
+}

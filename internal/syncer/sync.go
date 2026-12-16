@@ -1,0 +1,336 @@
+// Package syncer incrementally builds independent catalogue lists.
+package syncer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/store"
+)
+
+type Source interface {
+	Sections(context.Context, plex.Server) ([]plex.Section, error)
+	Page(context.Context, plex.Server, plex.Query) (plex.Page, error)
+}
+type Stats struct{ Lists, Items int }
+type task struct{ kind, key, section string }
+
+// Run commits each completed list independently. A partial list never replaces
+// the last complete version, even if the server fails halfway through a scan.
+func Run(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server) (Stats, error) {
+	return RunProgress(ctx, src, db, scope, srv, nil)
+}
+func RunProgress(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server, observe func(Stats)) (Stats, error) {
+	var stats Stats
+	sections, err := src.Sections(ctx, srv)
+	if err != nil {
+		return stats, err
+	}
+	refreshing := false
+	for _, section := range sections {
+		if section.Type != "movie" && section.Type != "show" {
+			continue
+		}
+		if section.Refreshing {
+			refreshing = true
+			continue
+		}
+		scanStarted := time.Now().Unix()
+		marker := ""
+		if section.ContentChangedAt > 0 || section.ScannedAt > 0 {
+			marker = fmt.Sprintf("%d/%d/%d", section.UpdatedAt, section.ScannedAt, section.ContentChangedAt)
+		}
+		forceFull := false
+		if delta, ok := src.(changeSource); ok {
+			checkpoint, fullAt, oldMarker, e := db.DeltaState(ctx, scope, srv.ClientIdentifier, section.Key)
+			if e != nil {
+				return stats, e
+			}
+			if checkpoint > 0 && fullAt > 0 && time.Since(time.Unix(fullAt, 0)) < 24*time.Hour && checkpoint <= scanStarted {
+				used, e := incremental(ctx, delta, src, db, scope, srv, section, oldMarker, marker, checkpoint, &stats, observe)
+				if e == nil && used {
+					if e = db.FinishDelta(ctx, scope, srv.ClientIdentifier, section.Key, marker, scanStarted); e != nil {
+						return stats, e
+					}
+					continue
+				}
+				if ctx.Err() != nil {
+					return stats, ctx.Err()
+				}
+				forceFull = true
+			}
+		}
+		current, e := db.SectionCurrent(ctx, scope, srv.ClientIdentifier, section.Key, marker, 24*time.Hour)
+		if e != nil {
+			return stats, e
+		}
+		if current && !forceFull {
+			continue
+		}
+		queue := []task{{section.Type, section.Key, section.Key}}
+		seen := map[task]bool{}
+		for len(queue) > 0 {
+			if err = ctx.Err(); err != nil {
+				return stats, err
+			}
+			current := queue[0]
+			queue = queue[1:]
+			if seen[current] {
+				continue
+			}
+			seen[current] = true
+			l := store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: current.kind, Key: current.key, Section: current.section}
+			scan, e := db.Begin(ctx, l)
+			if e != nil {
+				return stats, e
+			}
+			children, e := scanList(ctx, src, db, scan, srv, current, &stats, observe)
+			if e != nil {
+				db.Abort(context.Background(), scan)
+				return stats, e
+			}
+			if e = db.Finish(ctx, scan); e != nil {
+				db.Abort(context.Background(), scan)
+				return stats, e
+			}
+			stats.Lists++
+			if observe != nil {
+				observe(stats)
+			}
+			if bulk, ok := src.(bulkSource); ok && current.kind == "show" && len(children) > 0 {
+				seasons, e := bulkLists(ctx, bulk, db, scope, srv, section.Key, "season", children, &stats, observe)
+				if e == nil {
+					_, e = bulkLists(ctx, bulk, db, scope, srv, section.Key, "episode", seasons, &stats, observe)
+				}
+				if e == nil {
+					for _, t := range children {
+						seen[t] = true
+					}
+					for _, t := range seasons {
+						seen[t] = true
+					}
+					continue
+				}
+				if ctx.Err() != nil {
+					return stats, ctx.Err()
+				}
+			}
+			queue = append(queue, children...)
+		}
+		keys := make([]store.ListKey, 0, len(seen))
+		for t := range seen {
+			keys = append(keys, store.ListKey{Kind: t.kind, Key: t.key})
+		}
+		if err = db.FinishSection(ctx, scope, srv.ClientIdentifier, section.Key, marker, keys, scanStarted); err != nil {
+			return stats, err
+		}
+	}
+	if refreshing {
+		return stats, errors.New("library is refreshing")
+	}
+	return stats, nil
+}
+func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan, srv plex.Server, t task, stats *Stats, observe func(Stats)) ([]task, error) {
+	q := plex.Query{Kind: t.kind, Key: t.key, Size: plex.PageSize}
+	var children []task
+	itemSeen := map[string]bool{}
+	for {
+		page, err := src.Page(ctx, srv, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Items {
+			if itemSeen[item.RatingKey] {
+				return nil, fmt.Errorf("repeated item in paged %s list", t.kind)
+			}
+			itemSeen[item.RatingKey] = true
+			switch t.kind {
+			case "show":
+				children = append(children, task{"season", item.RatingKey, t.section})
+			case "season":
+				children = append(children, task{"episode", item.RatingKey, t.section})
+			}
+		}
+		if err = db.Append(ctx, scan, page.Items); err != nil {
+			return nil, err
+		}
+		stats.Items += len(page.Items)
+		if observe != nil {
+			observe(*stats)
+		}
+		if page.Next == 0 {
+			return children, nil
+		}
+		if page.Next <= q.Start || page.Size < 1 || page.Size > plex.PageSize {
+			return nil, errors.New("server returned invalid pagination")
+		}
+		q.Start = page.Next
+		q.Size = page.Size
+	}
+}
+
+type bulkSource interface {
+	BulkChildren(context.Context, plex.Server, string, string, int, int) (plex.Page, error)
+}
+
+// bulkLists stages a whole section's children in paged batches. The server's
+// type-specific listing avoids one HTTP request for every show and season.
+func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope string, srv plex.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
+	scans := make(map[string]*store.Scan, len(parents))
+	for _, parent := range parents {
+		scan, err := db.Begin(ctx, store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: kind, Key: parent.key, Section: section})
+		if err != nil {
+			return nil, err
+		}
+		scans[parent.key] = scan
+	}
+	success := false
+	defer func() {
+		if !success {
+			db.ClearUncommitted(context.Background())
+		}
+	}()
+	start, size := 0, plex.PageSize
+	seen := map[string]bool{}
+	var children []task
+	count := 0
+	for {
+		page, err := src.BulkChildren(ctx, srv, section, kind, start, size)
+		if err != nil {
+			return nil, err
+		}
+		groups := map[string][]plex.Item{}
+		for _, item := range page.Items {
+			if seen[item.RatingKey] || scans[item.ParentRatingKey] == nil {
+				return nil, errors.New("inconsistent bulk list")
+			}
+			seen[item.RatingKey] = true
+			groups[item.ParentRatingKey] = append(groups[item.ParentRatingKey], item)
+			if kind == "season" {
+				children = append(children, task{"episode", item.RatingKey, section})
+			}
+		}
+		batches := make([]store.Batch, 0, len(groups))
+		for parent, items := range groups {
+			batches = append(batches, store.Batch{Scan: scans[parent], Items: items})
+		}
+		if err = db.AppendBatch(ctx, batches); err != nil {
+			return nil, err
+		}
+		count += len(page.Items)
+		if observe != nil {
+			snapshot := *stats
+			snapshot.Items += count
+			observe(snapshot)
+		}
+		if page.Next == 0 {
+			break
+		}
+		if page.Next <= start || page.Size < 1 || page.Size > plex.PageSize {
+			return nil, errors.New("invalid bulk paging")
+		}
+		start, size = page.Next, page.Size
+	}
+	for _, scan := range scans {
+		if err := db.Finish(ctx, scan); err != nil {
+			return nil, err
+		}
+	}
+	stats.Lists += len(scans)
+	stats.Items += count
+	if observe != nil {
+		observe(*stats)
+	}
+	success = true
+	return children, nil
+}
+
+type changeSource interface {
+	Changes(context.Context, plex.Server, string, string, int64) ([]plex.Change, error)
+}
+
+// Incremental changes refresh only affected lists. A periodic full scan remains
+// necessary because deleted Plex items do not appear in an updated-at query.
+func incremental(ctx context.Context, delta changeSource, src Source, db *store.Store, scope string, srv plex.Server, section plex.Section, oldMarker, marker string, checkpoint int64, stats *Stats, observe func(Stats)) (bool, error) {
+	kinds := []string{"movie"}
+	if section.Type == "show" {
+		kinds = []string{"show", "season", "episode"}
+	}
+	var changes []plex.Change
+	for _, kind := range kinds {
+		rows, err := delta.Changes(ctx, srv, section.Key, kind, max(0, checkpoint-3600))
+		if err != nil {
+			return false, err
+		}
+		changes = append(changes, rows...)
+		if len(changes) > 2000 {
+			return false, nil
+		}
+	}
+	if len(changes) == 0 {
+		return marker == oldMarker, nil
+	}
+	queue := []task{{section.Type, section.Key, section.Key}}
+	for _, change := range changes {
+		switch change.Kind {
+		case "show":
+			queue = append(queue, task{"season", change.Key, section.Key})
+		case "season":
+			if change.Parent == "" {
+				return false, nil
+			}
+			queue = append(queue, task{"season", change.Parent, section.Key}, task{"episode", change.Key, section.Key})
+		case "episode":
+			if change.Parent == "" || change.Grandparent == "" {
+				return false, nil
+			}
+			queue = append(queue, task{"season", change.Grandparent, section.Key}, task{"episode", change.Parent, section.Key})
+		}
+	}
+	seen := map[task]bool{}
+	for len(queue) > 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		current := queue[0]
+		queue = queue[1:]
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		l := store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: current.kind, Key: current.key, Section: section.Key}
+		scan, err := db.Begin(ctx, l)
+		if err != nil {
+			return false, err
+		}
+		children, err := scanList(ctx, src, db, scan, srv, current, stats, observe)
+		if err != nil {
+			db.Abort(context.Background(), scan)
+			return false, err
+		}
+		if err = db.Finish(ctx, scan); err != nil {
+			db.Abort(context.Background(), scan)
+			return false, err
+		}
+		stats.Lists++
+		if observe != nil {
+			observe(*stats)
+		}
+		// New seasons have no complete cached episode list yet.
+		if current.kind == "season" {
+			for _, child := range children {
+				l := store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: child.kind, Key: child.key}
+				_, e := db.Section(ctx, l)
+				if errors.Is(e, store.ErrMissing) {
+					queue = append(queue, child)
+				} else if e != nil {
+					return false, e
+				}
+			}
+		}
+	}
+	return true, nil
+}

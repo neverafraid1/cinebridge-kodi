@@ -1,12 +1,16 @@
 # PlexBridge for Kodi
 
-PlexBridge is an independent Plex client add-on for Kodi, currently in the design stage. It is not affiliated with Plex or Team Kodi.
+PlexBridge is an independent Plex client add-on for Kodi, currently an early preview. It is not affiliated with Plex or Team Kodi.
 
-PlexBridge 是一款面向 Kodi 用户的第三方 Plex 客户端插件。目前处于设计阶段，尚无可安装版本。
+PlexBridge 是一款面向 Kodi 用户的第三方 Plex 客户端插件。目前提供 Linux ARM64 预览，支持电影和剧集浏览、单文件直放和媒体库同步。已在开发机 Kodi 20 和一台 CoreELEC 22 RC2 设备上进行基本验证。
 
 ## 首版目标
 
-支持 Plex OAuth 登录。用户可以通过自己的 Plex 账号授权插件访问媒体库。
+在 Kodi 选择「登录 Plex」，用手机打开 https://plex.tv/link 输入电视上的四位短码。授权信息保存在当前 Kodi 配置文件的插件数据目录 session.json 中。请勿分享此文件。
+
+预览目标为 Kodi 20 或更新版本，Linux ARM64。实际兼容性尚待设备测试。本地构建需要 Go 1.27.5 和 Python 3。在仓库根目录运行 `python3 package.py` 生成 `dist/plexbridge-linux-arm64.zip`。
+
+Kodi 后台服务会启动并维持 Go 进程，前台插件通过本机 Unix 套接字发送请求。Kodi 退出时会停止后端。首次启动服务可能需要几秒钟。
 
 ## 技术架构
 
@@ -19,9 +23,23 @@ PlexBridge uses a Go backend, a thin Python add-on for Kodi, and a separate SQLi
 | 独立 SQLite 数据库 | 保存媒体资料、Plex 条目标识和同步状态，由 Go 后端管理 |
 | Kodi | 使用当前皮肤展示列表，负责视频解码、音频输出和字幕渲染 |
 
-浏览已同步的媒体时，插件通过 Go 后端查询本地数据。开始播放时，后端再向 Plex 获取播放信息。PlexBridge 不直接写入 Kodi 的媒体数据库。
+首次进入服务器后，后台以电影、剧集、季和集为单位同步到插件自己的 SQLite。同步期间仍可在线浏览，已完成的列表通过本地数据库读取，并在使用前核对当前媒体库访问权限。后台按更新时间增量更新，并定期完整核对删除。电影和单集的变更遍历使用开源 `plexapi` Go 库。插件不写入 Kodi 的媒体数据库。
 
-首个验证环境为运行 Kodi 22 的 CoreELEC 设备。其他平台的支持情况将在实测后列出。
+服务器首页提供跨媒体库的「继续观看」「最近新增」、搜索和视频播放列表浏览。电影、剧集、季和集支持分页，翻页时可返回上一页；电影和剧集库还支持浏览 Plex 合集、按标题搜索、排序及按类型和观看状态筛选。
+
+用户可选择「播放本季」「从本集连续播放」或「播放整个列表」，将条目交给 Kodi 原生视频播放队列，跨页收集条目并保留播放列表顺序；跨季连续播放暂不支持。插件不修改 Kodi 的自动连播设置或 Plex 播放列表。队列功能目前只经模拟测试，尚未实播验证。
+
+媒体列表和详情可向 Kodi 皮肤提供海报、背景、剧情、评分、演职员、剧集观看数量，以及单版本媒体的分辨率、视频和音频编码信息。已有缓存中的格式信息会随后台同步更新。
+
+电影、剧集及单集的右键菜单提供个人评分设置和清除入口；这会按选择修改 Plex 上的个人评分。评分写入目前经过接口和缓存测试，尚未修改真实账号评分做验证。
+
+目前支持单文件直放、多版本选择、Kodi 音轨和内封字幕选择，以及 SRT、ASS、SSA、WebVTT 外挂字幕。播放流、字幕和图片经本机回环地址转发，服务器令牌不放入 Kodi 播放地址。本项目不支持转码；多段文件拼接暂不支持，直放可用性取决于 Plex、网络、设备和媒体格式。
+
+播放器事件会回传观看位置。断网时待发送进度保存在独立数据库，检测到服务器状态已变化时保留本机记录，并提供冲突处理入口。授权、缓存和待处理记录位于当前 Kodi 用户配置目录，退出登录会清除当前账号的记录。
+
+本地 Plex 的授权、库浏览、图片、字幕和单文件分段读取已在开发机测试。开发机 Kodi 20 和 CoreELEC 22 RC2 ARM64 均已验证电影、剧集、季、集、分页、媒体详情接口、单文件直放、暂停、继续、续播和取消续播；真实多轨样本已验证音轨切换及字幕启用，跳转后的进度也确认写回 Plex。盒子测试时屏幕未开启，画面呈现和声音输出尚未经人目视、试听；遥控器操作、多设备冲突及更多媒体格式仍需验证。后端进程异常退出后，Kodi 后台服务在开发机上成功重启并重新进入媒体库。
+
+首个目标验证环境为运行 Kodi 22 的 CoreELEC 设备。其他平台的支持情况将在实测后列出。
 
 ## 设计参考
 

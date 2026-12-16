@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+)
+
+type session struct{ ClientID, Token, LastServer, Scope string }
+
+func randomID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func save(path string, s session) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".session-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = json.NewEncoder(f).Encode(s); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func run(ctx context.Context, dir string, output io.Writer) string {
+	if os.MkdirAll(dir, 0700) != nil {
+		return "storage_error"
+	}
+	path := filepath.Join(dir, "session.json")
+	var s session
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		s.ClientID, err = randomID()
+		if err != nil {
+			return "storage_error"
+		}
+		if save(path, s) != nil {
+			return "storage_error"
+		}
+	} else if err != nil || json.Unmarshal(data, &s) != nil || s.ClientID == "" {
+		return "storage_error"
+	}
+	if s.Token != "" {
+		return "saved"
+	}
+	token, err := plex.Link(ctx, s.ClientID, func(code string, ttl int) error {
+		return json.NewEncoder(output).Encode(map[string]any{"code": code, "seconds": ttl})
+	})
+	if errors.Is(err, plex.ErrExpired) {
+		return "expired"
+	}
+	if err != nil {
+		return "link_error"
+	}
+	s.Scope, err = randomID()
+	if err != nil {
+		return "storage_error"
+	}
+	s.Token = token
+	if save(path, s) != nil {
+		return "storage_error"
+	}
+	return "linked"
+}
+
+func main() {
+	if len(os.Args) < 3 {
+		os.Exit(2)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if os.Args[1] == "serve" {
+		if serve(ctx, os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if os.Args[1] != "link" {
+		json.NewEncoder(os.Stdout).Encode(browse(ctx, os.Args[2], os.Args[1], os.Args[3:]))
+		return
+	}
+	json.NewEncoder(os.Stdout).Encode(map[string]string{"status": run(ctx, os.Args[2], os.Stdout)})
+}
