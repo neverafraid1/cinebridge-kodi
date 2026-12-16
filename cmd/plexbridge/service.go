@@ -65,12 +65,24 @@ func serve(ctx context.Context, dir string) error {
 		return err
 	}
 	defer player.close()
-	var progressMu sync.Mutex
-	manager := &syncManager{db: db, progressMu: &progressMu, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
+	manager := &syncManager{db: db, progressMu: &player.locks, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
 	defer manager.stop()
 	go func() { <-ctx.Done(); listener.Close() }()
-	var mutex sync.RWMutex
+	registry := sessions{parent: ctx}
+	var linking sync.Mutex
+	// Migrate pre-scope sessions before accepting concurrent readers.
+	if old, e := readSession(dir); e == nil && old.Token != "" && old.ClientID != "" && old.Scope == "" {
+		old.Scope, err = randomID()
+		if err != nil {
+			return err
+		}
+		if err = save(filepath.Join(dir, "session.json"), old); err != nil {
+			return err
+		}
+	}
 	var cache discovery
+	limits := newLimits()
+	sockets := make(chan struct{}, 8)
 	var clients sync.WaitGroup
 	defer clients.Wait()
 	for {
@@ -81,9 +93,16 @@ func serve(ctx context.Context, dir string) error {
 			}
 			return e
 		}
+		select {
+		case sockets <- struct{}{}:
+		case <-ctx.Done():
+			conn.Close()
+			return nil
+		}
 		clients.Add(1)
 		go func() {
 			defer clients.Done()
+			defer func() { <-sockets }()
 			defer conn.Close()
 			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			var request serviceRequest
@@ -91,17 +110,16 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			conn.SetReadDeadline(time.Time{})
+			release := limits.admit(request.Action)
+			if release == nil {
+				conn.SetWriteDeadline(time.Now().Add(time.Second))
+				json.NewEncoder(conn).Encode(view{Status: "overloaded"})
+				return
+			}
+			defer release()
 			requestCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
-			switch request.Action {
-			case "select", "logout", "link", "reset_session", "sync_now", "sync_save", "home":
-				mutex.Lock()
-				defer mutex.Unlock()
-			default:
-				mutex.RLock()
-				defer mutex.RUnlock()
-			}
 			conn.SetWriteDeadline(time.Now().Add(90 * time.Second))
 			if request.Action == "link" {
 				conn.SetWriteDeadline(time.Time{})
@@ -110,51 +128,87 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			enc := json.NewEncoder(conn)
-			var previous session
-			if request.Action == "logout" || request.Action == "select" || request.Action == "reset_session" {
-				previous, _ = readSession(dir)
+			g := registry.begin()
+			stop := context.AfterFunc(g.ctx, func() { cancel(); conn.Close() })
+			registered := true
+			defer func() {
+				if registered {
+					stop()
+					g.active.Done()
+				}
+			}()
+			if requestCtx.Err() != nil {
+				return
 			}
-			if request.Action == "play_details" || request.Action == "play_prepare" || request.Action == "play_end" || request.Action == "item_details" || request.Action == "play_event" || request.Action == "progress_pending" || request.Action == "progress_resolve" || request.Action == "progress_compare" || request.Action == "watch_mark" || request.Action == "rating_set" {
-				progressMu.Lock()
-				result := player.command(requestCtx, dir, request)
-				progressMu.Unlock()
+			// Probe a candidate with the old account still usable. Only the local
+			// commit below retires that account's in-flight work.
+			if request.Action == "select" || request.Action == "logout" || request.Action == "reset_session" {
+				previous, _ := readSession(dir)
+				var v view
+				if request.Action == "select" {
+					v = browseWithStore(requestCtx, dir, request.Action, request.Args, db, &cache)
+					if v.Status != "sections" || v.Server == previous.LastServer {
+						if v.Status == "sections" {
+							manager.ensure(ctx, requestCtx, previous, &v)
+						}
+						enc.Encode(v)
+						return
+					}
+				}
+				registered = false
+				stopped := stop()
+				g.active.Done()
+				if !stopped || requestCtx.Err() != nil {
+					return
+				}
+				result := registry.change(g, func() view {
+					if request.Action == "select" {
+						current := previous
+						current.LastServer = v.Server
+						if !manager.initialize(ctx, current, &v, true) || save(filepath.Join(dir, "session.json"), current) != nil {
+							return view{Status: "storage_error"}
+						}
+					} else {
+						previous, _ = readSession(dir)
+						v = browseWithStore(ctx, dir, request.Action, request.Args, db, &cache)
+						if v.Status != "login" {
+							return v
+						}
+					}
+					manager.stop()
+					player.clear()
+					player.clearImages()
+					cache.clear()
+					if request.Action == "logout" && previous.Scope != "" && db.ClearScope(ctx, previous.Scope) != nil {
+						return view{Status: "storage_error"}
+					}
+					if v.Status == "sections" {
+						previous.LastServer = v.Server
+						manager.start(ctx, previous)
+					}
+					return v
+				})
 				enc.Encode(result)
 				return
 			}
-			if request.Action == "sync_options" || request.Action == "sync_save" {
+			switch request.Action {
+			case "play_details", "play_prepare", "play_end", "item_details", "play_event",
+				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
+				enc.Encode(player.command(requestCtx, dir, request))
+				return
+			case "sync_options", "sync_save":
 				enc.Encode(manager.preferences(ctx, requestCtx, dir, request))
 				return
-			}
-			if request.Action == "sync_now" || request.Action == "sync_status" {
-				current, e := readSession(dir)
-				if e != nil || current.Token == "" || current.Scope == "" || current.LastServer == "" {
-					enc.Encode(map[string]string{"status": "invalid"})
-					return
-				}
-				selected, _, e := db.Selection(requestCtx, current.Scope, current.LastServer)
-				if e != nil {
-					enc.Encode(view{Status: "storage_error"})
-					return
-				}
-				if selected != nil && len(selected) == 0 {
-					enc.Encode(map[string]string{"status": "sync_status", "state": "online"})
-					return
-				}
-				if request.Action == "sync_status" {
-					enc.Encode(manager.status())
-					return
-				}
-				manager.stop()
-				if db.ForceSync(requestCtx, current.Scope, current.LastServer) != nil {
-					enc.Encode(map[string]string{"status": "storage_error"})
-					return
-				}
-				manager.start(ctx, current)
-				enc.Encode(manager.status())
+			case "sync_status", "sync_now":
+				enc.Encode(manager.syncRequest(ctx, requestCtx, dir, request.Action == "sync_now"))
 				return
-			}
-			if request.Action == "link" {
-				enc.Encode(map[string]string{"status": run(requestCtx, dir, conn)})
+			case "link":
+				if !linking.TryLock() {
+					enc.Encode(view{Status: "busy"})
+					return
+				}
+				defer linking.Unlock()
+				enc.Encode(view{Status: run(requestCtx, dir, conn)})
 				return
 			}
 			if request.Action == "serve" {
@@ -164,38 +218,9 @@ func serve(ctx context.Context, dir string) error {
 			if v.Status == "unavailable" || v.Status == "reauth" {
 				cache.clear()
 			}
-			signedOut := (request.Action == "logout" || request.Action == "reset_session") && v.Status == "login"
-			switched := request.Action == "select" && v.Status == "sections" && previous.LastServer != v.Server
-			if signedOut || switched {
-				manager.stop()
-				player.clear()
-				player.clearImages()
-				if v.Status == "login" {
-					cache.clear()
-				}
-			}
-			if request.Action == "logout" && v.Status == "login" && previous.Scope != "" {
-				if err := db.ClearScope(ctx, previous.Scope); err != nil {
-					v.Status = "storage_error"
-				}
-			}
 			if v.Status == "sections" {
 				if current, e := readSession(dir); e == nil {
-					_, configured, err := db.Selection(requestCtx, current.Scope, current.LastServer)
-					if err == nil && !configured {
-						// Never start an unrequested full scan while the first selection dialog is open.
-						var initial store.Selection
-						if switched {
-							initial = store.Selection{}
-							v.ChooseSync = true
-						}
-						err = db.SetSelection(ctx, current.Scope, current.LastServer, initial)
-					}
-					if err != nil {
-						enc.Encode(view{Status: "storage_error"})
-						return
-					}
-					manager.start(ctx, current)
+					manager.ensure(ctx, requestCtx, current, &v)
 				}
 			}
 			if v.Page != nil && v.serverRef != nil {

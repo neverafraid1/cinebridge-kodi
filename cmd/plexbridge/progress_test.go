@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"sync"
+
 	"testing"
 
 	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
@@ -29,7 +29,7 @@ func TestRecoverySkipsActivePlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := &progressFake{}
-	guard := &sync.Mutex{}
+	guard := &itemLocks{}
 	recoverPendingWithGuard(ctx, db, api, "a", plex.Server{ClientIdentifier: "s"}, guard, func(record progress.Record) bool { return record.Key == "1" })
 	if _, err := db.Pending(ctx, "active"); err != nil || api.sends != 0 {
 		t.Fatalf("active playback was replayed: sends=%d err=%v", api.sends, err)

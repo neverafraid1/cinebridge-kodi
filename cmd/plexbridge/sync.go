@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -22,7 +23,8 @@ type syncManager struct {
 	done          chan struct{}
 	scope, server string
 	db            *store.Store
-	progressMu    *sync.Mutex
+	control       sync.Mutex
+	progressMu    *itemLocks
 	active        func(progress.Record) bool
 	state         string
 	lists, items  int
@@ -130,7 +132,7 @@ func recoverPending(ctx context.Context, db *store.Store, api progressSource, sc
 	recoverPendingWithGuard(ctx, db, api, scope, srv, nil, nil)
 }
 
-func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressSource, scope string, srv plex.Server, guard *sync.Mutex, active func(progress.Record) bool) {
+func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressSource, scope string, srv plex.Server, guard *itemLocks, active func(progress.Record) bool) {
 	records, err := db.PendingForScope(ctx, scope, srv.ClientIdentifier)
 	if err != nil {
 		return
@@ -141,8 +143,11 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 		}
 		func() {
 			if guard != nil {
-				guard.Lock()
-				defer guard.Unlock()
+				release, err := guard.acquire(ctx, mediaKey{scope, srv.ClientIdentifier, candidate.Key})
+				if err != nil {
+					return
+				}
+				defer release()
 			}
 			if ctx.Err() != nil || (active != nil && active(candidate)) {
 				return
@@ -226,10 +231,68 @@ func (m *syncManager) preferences(parent, ctx context.Context, dir string, req s
 	default:
 		return fail("invalid")
 	}
+	m.control.Lock()
+	defer m.control.Unlock()
+	latest, _, err := m.db.Selection(ctx, s.Scope, s.LastServer)
+	if err != nil {
+		return fail("storage_error")
+	}
+	if !reflect.DeepEqual(latest, selected) {
+		return fail("changed")
+	}
 	m.stop()
 	defer m.start(parent, s)
 	if m.db.SetSelection(ctx, s.Scope, s.LastServer, next) != nil {
 		return fail("storage_error")
 	}
 	return fail("ok")
+}
+
+func (m *syncManager) initialize(ctx context.Context, s session, v *view, switched bool) bool {
+	_, configured, err := m.db.Selection(ctx, s.Scope, s.LastServer)
+	if err != nil || configured {
+		return err == nil
+	}
+	var initial store.Selection
+	if switched {
+		initial = store.Selection{}
+		v.ChooseSync = true
+	}
+	return m.db.SetSelection(ctx, s.Scope, s.LastServer, initial) == nil
+}
+func (m *syncManager) ensure(parent, ctx context.Context, s session, v *view) {
+	m.control.Lock()
+	defer m.control.Unlock()
+	if !m.initialize(ctx, s, v, false) {
+		v.Status = "storage_error"
+		return
+	}
+	m.start(parent, s)
+}
+
+func (m *syncManager) syncRequest(parent, ctx context.Context, dir string, force bool) any {
+	if force {
+		m.control.Lock()
+		defer m.control.Unlock()
+	}
+	current, e := readSession(dir)
+	if e != nil || current.Token == "" || current.Scope == "" || current.LastServer == "" {
+		return view{Status: "invalid"}
+	}
+	selected, _, e := m.db.Selection(ctx, current.Scope, current.LastServer)
+	if e != nil {
+		return view{Status: "storage_error"}
+	}
+	if selected != nil && len(selected) == 0 {
+		return map[string]string{"status": "sync_status", "state": "online"}
+	}
+	if force {
+		m.stop()
+		err := m.db.ForceSync(ctx, current.Scope, current.LastServer)
+		m.start(parent, current)
+		if err != nil {
+			return view{Status: "storage_error"}
+		}
+	}
+	return m.status()
 }

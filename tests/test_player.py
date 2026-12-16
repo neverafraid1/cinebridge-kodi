@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import types
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ class TestPlayer(unittest.TestCase):
         calls = []
         class Player:
             def getPlayingFile(self): return self.file
+            def isPlaying(self): return True
             def getTime(self): return 12.0
             def getTotalTime(self): return 90.0
         modules = {"xbmc": types.SimpleNamespace(Player=Player, executebuiltin=lambda *args: None),
@@ -32,11 +34,56 @@ class TestPlayer(unittest.TestCase):
             player.onPlayBackPaused()
             player.onPlayBackResumed()
             player.onPlayBackStopped()
+            player.close()
             self.assertEqual([c[2] for c in calls if c[0] == "play_event"], ["paused", "playing", "stopped"])
             self.assertEqual([c[4] for c in calls if c[0] == "play_event"], ["1", "2", "3"])
             self.assertEqual(calls[-1][0], "play_end")
             player.onPlayBackEnded()
             self.assertEqual(len(calls), 4)
+
+    def test_seek_burst_with_blocked_sender(self):
+        entered = threading.Event()
+        resume = threading.Event()
+        calls = []
+
+        def send(*args, **kwargs):
+            calls.append(args)
+            entered.set()
+            resume.wait(2)
+            return {"status": "ok"}
+
+        class Player:
+            def getPlayingFile(self): return "http://127.0.0.1/play/" + "a" * 32
+            def isPlaying(self): return True
+            def getTime(self): return 15.0
+            def getTotalTime(self): return 90.0
+
+        modules = {"xbmc": types.SimpleNamespace(Player=Player), "xbmcaddon": types.SimpleNamespace(),
+                   "xbmcvfs": types.SimpleNamespace(), "i18n": types.SimpleNamespace(tr=str),
+                   "bridge": types.SimpleNamespace(call=send)}
+        with patch.dict(sys.modules, modules):
+            path = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "service.py"
+            spec = importlib.util.spec_from_file_location("blocked_sender", path)
+            service = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(service)
+            player = service.PlaybackMonitor()
+            try:
+                player.onAVStarted()
+                player.onPlayBackPaused()
+                self.assertTrue(entered.wait(1))
+                player.onPlayBackResumed()
+                for i in range(1000):
+                    player.onPlayBackSeek(i, 0)
+                player.onPlayBackStopped()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(player.pending), 2)
+            finally:
+                resume.set()
+                player.close()
+            self.assertFalse(player.sender.is_alive())
+            self.assertEqual([c[4] for c in calls[:-1]], ["1", "1002", "1003"])
+            self.assertEqual(calls[-1][0], "play_end")
+
 
 class TestServiceEnvironment(unittest.TestCase):
     def test_removed_godebug_is_not_in_child_environment(self):

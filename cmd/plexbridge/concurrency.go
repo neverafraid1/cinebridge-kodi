@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"net"
+	"sync"
+)
+
+// A generation owns requests for one account/server. Switching cancels the
+// old requests and drains them before any credentials or capabilities change.
+type generation struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	active sync.WaitGroup
+}
+type sessions struct {
+	mu      sync.Mutex
+	current *generation
+	parent  context.Context
+}
+
+func (s *sessions) begin() *generation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current == nil {
+		c, cancel := context.WithCancel(s.parent)
+		s.current = &generation{ctx: c, cancel: cancel}
+	}
+	s.current.active.Add(1)
+	return s.current
+}
+
+// Caller must release its own registration before changing generations.
+func (s *sessions) change(expected *generation, commit func() view) view {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current != expected {
+		return view{Status: "changed"}
+	}
+	expected.cancel()
+	expected.active.Wait()
+	s.current = nil
+	return commit()
+}
+
+type mediaKey struct{ scope, server, key string }
+type waiter struct {
+	token chan struct{}
+	refs  int
+}
+
+// The map only contains in-flight items. Waiters can leave on socket close.
+type itemLocks struct {
+	mu      sync.Mutex
+	entries map[mediaKey]*waiter
+}
+
+func (g *itemLocks) acquire(ctx context.Context, key mediaKey) (func(), error) {
+	g.mu.Lock()
+	if g.entries == nil {
+		g.entries = make(map[mediaKey]*waiter)
+	}
+	w := g.entries[key]
+	if w == nil {
+		w = &waiter{token: make(chan struct{}, 1)}
+		g.entries[key] = w
+	}
+	w.refs++
+	g.mu.Unlock()
+	drop := func() {
+		g.mu.Lock()
+		w.refs--
+		if w.refs == 0 {
+			delete(g.entries, key)
+		}
+		g.mu.Unlock()
+	}
+	select {
+	case w.token <- struct{}{}:
+		if ctx.Err() == nil {
+			return func() { <-w.token; drop() }, nil
+		}
+		<-w.token
+	case <-ctx.Done():
+	}
+	drop()
+	return nil, ctx.Err()
+}
+
+// Keep headroom for the playback monitor when skin widgets load together.
+type limits struct {
+	normal   chan struct{}
+	playback chan struct{}
+	events   chan struct{}
+}
+
+func newLimits() limits {
+	return limits{normal: make(chan struct{}, 4), playback: make(chan struct{}, 1), events: make(chan struct{}, 1)}
+}
+func (l limits) admit(action string) func() {
+	pool := l.normal
+	switch action {
+	case "play_event", "play_end":
+		pool = l.events
+	case "play_prepare", "play_details":
+		pool = l.playback
+	}
+	select {
+	case pool <- struct{}{}:
+		return func() { <-pool }
+	default:
+		return nil
+	}
+}
+
+// Apply backpressure before net/http spawns a connection handler.
+type cappedListener struct {
+	net.Listener
+	slots chan struct{}
+	done  chan struct{}
+	once  sync.Once
+}
+type cappedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *cappedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+func (l *cappedListener) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &cappedConn{Conn: c, release: func() { <-l.slots }}, nil
+}
+func (l *cappedListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
+}

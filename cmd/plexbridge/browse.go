@@ -157,6 +157,9 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 	default:
 		return view{Status: "invalid"}
 	}
+	if cache != nil && action == "select" {
+		path = ""
+	} // The service commits after draining the old generation.
 	return openServer(ctx, api, path, s, requested)
 }
 
@@ -266,7 +269,7 @@ func openServer(ctx context.Context, api library, path string, s session, reques
 		if err != nil {
 			continue
 		}
-		if s.LastServer != id {
+		if path != "" && s.LastServer != id {
 			s.LastServer = id
 			if save(path, s) != nil {
 				return view{Status: "storage_error"}
@@ -368,7 +371,14 @@ func refreshVisible(page *plex.Page, states map[string]plex.Item) bool {
 }
 
 // Cache discovery only. Sections and item visibility are checked against PMS on every page.
+type lookup struct {
+	scope   string
+	done    chan struct{}
+	servers []plex.Server
+	err     error
+}
 type discovery struct {
+	flight  *lookup
 	mu      sync.Mutex
 	scope   string
 	until   time.Time
@@ -390,25 +400,55 @@ func (a browseAPI) Servers(ctx context.Context, token string) ([]plex.Server, er
 func (c *discovery) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.flight = nil
 	c.servers = nil
 	c.scope = ""
 	c.until = time.Time{}
 }
 func (c *discovery) load(ctx context.Context, scope string, fresh bool, fetch func() ([]plex.Server, error)) ([]plex.Server, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.mu.Lock()
+		if !fresh && scope != "" && c.scope == scope && time.Now().Before(c.until) {
+			rows := c.servers
+			c.mu.Unlock()
+			return rows, nil
+		}
+		if f := c.flight; f != nil && f.scope == scope && scope != "" {
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-f.done:
+				if f.err == context.Canceled || f.err == context.DeadlineExceeded {
+					continue
+				}
+				return f.servers, f.err
+			}
+		}
+		f := &lookup{scope: scope, done: make(chan struct{})}
+		c.flight = f
+		c.mu.Unlock()
+		f.servers, f.err = fetch()
+		if ctx.Err() != nil {
+			f.servers = nil
+			f.err = ctx.Err()
+		}
+		c.mu.Lock()
+		if c.flight == f {
+			c.flight = nil
+			if f.err == nil {
+				c.scope, c.servers, c.until = scope, f.servers, time.Now().Add(2*time.Minute)
+			} else if ctx.Err() == nil && c.scope == scope {
+				c.scope = ""
+				c.servers = nil
+				c.until = time.Time{}
+			}
+		}
+		close(f.done)
+		c.mu.Unlock()
+		return f.servers, f.err
 	}
-	if !fresh && scope != "" && c.scope == scope && time.Now().Before(c.until) {
-		return c.servers, nil
-	}
-	servers, err := fetch()
-	if err != nil {
-		c.servers = nil
-		c.scope = ""
-		return nil, err
-	}
-	c.scope, c.servers, c.until = scope, servers, time.Now().Add(2*time.Minute)
-	return servers, nil
 }

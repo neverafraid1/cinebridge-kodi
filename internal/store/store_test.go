@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
 	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
@@ -176,5 +177,38 @@ func TestPrivatePermissions(t *testing.T) {
 		if err != nil || info.Mode().Perm() != want {
 			t.Fatalf("permissions %s: %v %v", name, info, err)
 		}
+	}
+}
+
+func TestPageWhileWriterIsBusy(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l := List{Scope: "a", Server: "s", Kind: "movie", Key: "1", Section: "1"}
+	scan, err := db.Begin(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Append(ctx, scan, []plex.Item{{RatingKey: "1", Title: "visible", Type: "movie"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM items"); err != nil {
+		t.Fatal(err)
+	}
+	page, err := db.Page(ctx, l, 0, 50)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Title != "visible" {
+		t.Fatal("reader blocked or observed uncommitted write", err)
 	}
 }

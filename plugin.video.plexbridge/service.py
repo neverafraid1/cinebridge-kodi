@@ -1,4 +1,5 @@
 """Keep the backend and playback event monitor alive while Kodi is running."""
+from collections import deque
 import os
 import re
 import subprocess
@@ -23,7 +24,44 @@ class PlaybackMonitor(xbmc.Player):
         self.duration = 0
         self.state = "stopped"
         self.last_sent = 0
-        self.conflict_notified = False
+
+        self.pending = deque()
+        self.ready = threading.Condition(self.lock)
+        self.closing = False
+        self.abandon = threading.Event()
+        self.sender = threading.Thread(target=self._send, name="PlexBridge progress", daemon=True)
+        self.sender.start()
+
+    def _send(self):
+        notified = None
+        while True:
+            with self.ready:
+                self.ready.wait_for(lambda: self.pending or self.closing)
+                if self.abandon.is_set() or not self.pending:
+                    return
+                session, state, position, sequence = self.pending.popleft()
+            try:
+                result = bridge.call("play_event", session, state, position, sequence, timeout=35, cancel=self.abandon)
+                if not self.abandon.is_set() and result.get("status") == "conflict" and notified != session:
+                    xbmc.executebuiltin("Notification(PlexBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
+                    notified = session
+            except (OSError, ValueError, RuntimeError):
+                pass
+            if state == "stopped" and not self.abandon.is_set():
+                try:
+                    bridge.call("play_end", session, timeout=5, cancel=self.abandon)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
+    def close(self):
+        with self.ready:
+            self.finish(False)
+            self.closing = True
+            self.ready.notify()
+        self.sender.join(timeout=3)
+        # The service now terminates the Go child, which closes outstanding
+        # sockets. Never reconnect to a replacement child with old events.
+        self.abandon.set()
 
     def onAVStarted(self):
         try:
@@ -32,12 +70,15 @@ class PlaybackMonitor(xbmc.Player):
             if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not match:
                 return
             with self.lock:
+                if self.closing or self.session == match.group(1):
+                    return
+                if self.session:
+                    self.finish(False)
                 self.session = match.group(1)
                 self.sequence = 0
                 self.position = 0
                 self.duration = 0
                 self.state = "playing"
-                self.conflict_notified = False
                 self.last_sent = time.monotonic()
         except (RuntimeError, OSError, ValueError):
             pass
@@ -47,12 +88,13 @@ class PlaybackMonitor(xbmc.Player):
             if not self.session:
                 return
             try:
-                position = max(0, int(self.getTime() * 1000))
-                duration = max(0, int(self.getTotalTime() * 1000))
-                if state != "stopped" or position > 0 or not self.position:
-                    self.position = position
-                if duration:
-                    self.duration = duration
+                if self.isPlaying() and self.session in self.getPlayingFile():
+                    position = max(0, int(self.getTime() * 1000))
+                    duration = max(0, int(self.getTotalTime() * 1000))
+                    if state != "stopped" or position > 0 or not self.position:
+                        self.position = position
+                    if duration:
+                        self.duration = duration
             except RuntimeError:
                 pass
             if ended and self.duration and self.position >= self.duration * 0.9:
@@ -60,13 +102,20 @@ class PlaybackMonitor(xbmc.Player):
             self.sequence += 1
             self.state = state
             self.last_sent = time.monotonic()
-            try:
-                result = bridge.call("play_event", self.session, state, str(self.position), str(self.sequence), timeout=35)
-                if result.get("status") == "conflict" and not self.conflict_notified:
-                    xbmc.executebuiltin("Notification(PlexBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
-                    self.conflict_notified = True
-            except (OSError, ValueError):
-                pass
+            event = (self.session, state, str(self.position), str(self.sequence))
+            # Merge seek bursts. Preserve session boundaries and terminal updates.
+            if self.pending and self.pending[-1][:2] == event[:2]:
+                self.pending[-1] = event
+            else:
+                if len(self.pending) >= 16:
+                    index = next((i for i, e in enumerate(self.pending) if e[1] != "stopped"), None)
+                    if index is None:
+                        if state != "stopped":
+                            return
+                        index = 0
+                    del self.pending[index]
+                self.pending.append(event)
+            self.ready.notify()
 
     def onPlayBackPaused(self): self.emit("paused")
     def onPlayBackResumed(self): self.emit("playing")
@@ -80,18 +129,14 @@ class PlaybackMonitor(xbmc.Player):
             if not self.session:
                 return
             self.emit("stopped", ended)
-            try:
-                bridge.call("play_end", self.session, timeout=5)
-            except (OSError, ValueError):
-                pass
             self.session = None
             self.state = "stopped"
 
     def tick(self):
         with self.lock:
             due = self.session and self.state == "playing" and time.monotonic() - self.last_sent >= 15
-        if due:
-            self.emit("playing")
+            if due:
+                self.emit("playing")
 
 
 
@@ -110,13 +155,14 @@ def main():
             if child is None or child.poll() is not None:
                 env = dict(os.environ)
                 env.pop("GODEBUG", None)
+                env.setdefault("GOMAXPROCS", str(min(os.cpu_count() or 1, 2)))
                 child = subprocess.Popen([binary, "serve", profile], stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, env=env)
             if monitor.waitForAbort(1):
                 break
             player.tick()
     finally:
-        player.finish(False)
+        player.close()
         if child and child.poll() is None:
             child.terminate()
             try:
@@ -124,6 +170,7 @@ def main():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        player.sender.join(timeout=1)
 
 
 if __name__ == "__main__":

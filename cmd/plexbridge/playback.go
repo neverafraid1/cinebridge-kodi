@@ -47,6 +47,9 @@ type imageSession struct {
 	ctx     context.Context
 }
 type player struct {
+	imageSlots  chan struct{}
+	locks       itemLocks
+	retired     map[string]*playbackSession
 	db          *store.Store
 	order       list.List
 	images      map[string]imageSession
@@ -65,14 +68,15 @@ func newPlayer(db *store.Store) (*player, error) {
 		return nil, err
 	}
 	imageCtx, imageCancel := context.WithCancel(context.Background())
-	p := &player{db: db, listener: l, sessions: map[string]*playbackSession{}, images: map[string]imageSession{}, imageIDs: map[string]string{}, imageCtx: imageCtx, imageCancel: imageCancel}
-	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP), ReadHeaderTimeout: 5 * time.Second}
-	go p.server.Serve(l)
+	p := &player{imageSlots: make(chan struct{}, 3), db: db, listener: l, sessions: map[string]*playbackSession{}, images: map[string]imageSession{}, imageIDs: map[string]string{}, imageCtx: imageCtx, imageCancel: imageCancel}
+	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP), IdleTimeout: 4 * time.Second, ReadHeaderTimeout: 5 * time.Second}
+	go p.server.Serve(&cappedListener{Listener: l, slots: make(chan struct{}, 12), done: make(chan struct{})})
 	return p, nil
 }
 func (p *player) clear() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.retired = nil
 	for id, s := range p.sessions {
 		s.cancel()
 		delete(p.sessions, id)
@@ -144,11 +148,48 @@ func (p *player) add(parent context.Context, api mediaSource, s plex.Server, par
 		return "", "", err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	p.clear()
 	p.mu.Lock()
+	// Revoke the previous stream immediately. Keep recent event targets until
+	// Kodi's asynchronous stop callback arrives, without retaining stream access.
+	now := time.Now()
+	for old, ps := range p.retired {
+		if now.After(ps.expires) {
+			delete(p.retired, old)
+		}
+	}
+	for old, ps := range p.sessions {
+		ps.cancel()
+		delete(p.sessions, old)
+		if p.retired == nil {
+			p.retired = make(map[string]*playbackSession)
+		}
+		ps.expires = now.Add(2 * time.Minute)
+		p.retired[old] = ps
+	}
 	p.sessions[id] = &playbackSession{server: s, api: api, part: part, key: key, duration: details.Duration, subtitles: subtitles, scope: scope, base: progress.Snapshot{Offset: details.ViewOffset, Count: details.ViewCount, LastViewed: details.LastViewedAt}, cancel: cancel, ctx: ctx, expires: time.Now().Add(12 * time.Hour)}
 	p.mu.Unlock()
 	return id, "http://" + p.listener.Addr().String() + "/play/" + id + plex.Extension(part), nil
+}
+func (p *player) eventTarget(id string) *playbackSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps := p.sessions[id]
+	if ps == nil {
+		ps = p.retired[id]
+	}
+	if ps != nil && time.Now().Before(ps.expires) {
+		return ps
+	}
+	return nil
+}
+func (p *player) end(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ps := p.sessions[id]; ps != nil {
+		ps.cancel()
+		delete(p.sessions, id)
+	}
+	delete(p.retired, id)
 }
 func (p *player) get(id string) *playbackSession {
 	p.mu.Lock()
@@ -181,13 +222,13 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		go func() {
-			select {
-			case <-image.ctx.Done():
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
+		defer context.AfterFunc(image.ctx, cancel)()
+		select {
+		case p.imageSlots <- struct{}{}:
+			defer func() { <-p.imageSlots }()
+		case <-ctx.Done():
+			return
+		}
 		res, err := image.api.OpenImage(ctx, image.server, image.path, r.Method)
 		if err != nil {
 			http.Error(w, "image unavailable", 502)
@@ -229,13 +270,7 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		go func() {
-			select {
-			case <-ps.ctx.Done():
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
+		defer context.AfterFunc(ps.ctx, cancel)()
 		res, err := ps.api.OpenSubtitle(ctx, ps.server, ps.subtitles[index].Path, r.Method)
 		if err != nil {
 			http.Error(w, "subtitle unavailable", 502)
@@ -267,13 +302,7 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go func() {
-		select {
-		case <-s.ctx.Done():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	defer context.AfterFunc(s.ctx, cancel)()
 	res, err := s.api.OpenPart(ctx, s.server, s.part, r.Method, r.Header.Get("Range"))
 	if err != nil {
 		http.Error(w, "media unavailable", 502)
@@ -326,6 +355,37 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 	s, err := readSession(dir)
 	if err != nil {
 		return map[string]any{"status": "storage_error"}
+	}
+
+	key := ""
+	switch request.Action {
+	case "play_prepare", "watch_mark", "rating_set":
+		if len(request.Args) >= 2 {
+			key = request.Args[1]
+		}
+	case "play_event", "play_end":
+		if len(request.Args) > 0 {
+			if ps := p.eventTarget(request.Args[0]); ps != nil {
+				key = ps.key
+			} else {
+				return map[string]any{"status": "invalid"}
+			}
+		}
+	case "progress_resolve":
+		if len(request.Args) > 0 {
+			r, e := p.db.Pending(ctx, request.Args[0])
+			if e != nil {
+				return map[string]any{"status": "invalid"}
+			}
+			key = r.Key
+		}
+	}
+	if key != "" {
+		release, e := p.locks.acquire(ctx, mediaKey{s.Scope, s.LastServer, key})
+		if e != nil {
+			return map[string]any{"status": "cancelled"}
+		}
+		defer release()
 	}
 	if request.Action == "rating_set" {
 		if len(request.Args) != 3 {
@@ -430,7 +490,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if len(request.Args) != 4 {
 			return map[string]any{"status": "invalid"}
 		}
-		ps := p.get(request.Args[0])
+		ps := p.eventTarget(request.Args[0])
 		if ps == nil || ps.scope != s.Scope || ps.server.ClientIdentifier != s.LastServer {
 			return map[string]any{"status": "invalid"}
 		}
@@ -548,10 +608,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if len(request.Args) != 1 {
 			return map[string]any{"status": "invalid"}
 		}
-		ps := p.get(request.Args[0])
-		if ps != nil {
-			p.clear()
-		}
+		p.end(request.Args[0])
 		return map[string]any{"status": "ok"}
 	}
 	return map[string]any{"status": "invalid"}

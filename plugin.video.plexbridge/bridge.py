@@ -18,11 +18,13 @@ def socket_path(profile):
     return os.path.join(tempfile.gettempdir(), f"plexbridge-{os.getuid()}", digest + ".sock")
 
 
-def connect(action, *args):
+def connect(action, *args, cancel=None):
     profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
     path = socket_path(profile)
     deadline = time.monotonic() + 10
     while True:
+        if cancel is not None and cancel.is_set():
+            raise OSError("service stopping")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             client.connect(path)
@@ -35,8 +37,16 @@ def connect(action, *args):
             time.sleep(0.1)
 
 
-def call(action, *args, timeout=30):
-    with connect(action, *args) as client:
-        client.settimeout(timeout)
-        with client.makefile("rb") as stream:
-            return json.loads(stream.readline(8 * 1024 * 1024))
+def call(action, *args, timeout=30, cancel=None):
+    # Retry only an explicit refusal before execution. A lost reply may
+    # already have committed a change, so never repeat it automatically.
+    for delay in (0, 0.08, 0.2, 0.4):
+        if delay:
+            time.sleep(delay)
+        with connect(action, *args, cancel=cancel) as client:
+            client.settimeout(timeout)
+            with client.makefile("rb") as stream:
+                result = json.loads(stream.readline(8 * 1024 * 1024))
+        if result.get("status") != "overloaded":
+            return result
+    return result

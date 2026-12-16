@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,7 +21,7 @@ import (
 
 var ErrMissing = errors.New("catalogue list not synchronized")
 
-type Store struct{ db *sql.DB }
+type Store struct{ db, read *sql.DB }
 type List struct{ Scope, Server, Kind, Key, Section string }
 type Scan struct {
 	list       List
@@ -46,14 +47,19 @@ func Open(dir string) (*Store, error) {
 	if err = os.Chmod(path, 0600); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uri := (&url.URL{Scheme: "file", Path: absolute}).String()
+	db, err := sql.Open("sqlite", uri+"?_pragma=busy_timeout(5000)&_pragma=secure_delete(ON)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	schema := `PRAGMA busy_timeout=5000;
+	schema := `PRAGMA journal_mode=WAL;
  PRAGMA secure_delete=ON;
  CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
  CREATE TABLE IF NOT EXISTS items (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(scope,server,kind,key,generation,position));
@@ -73,9 +79,22 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db}, nil
+	// One writer, bounded read-only snapshots. No reader queues behind a
+	// long catalogue import, even during list replacement.
+	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	read.SetMaxOpenConns(4)
+	if err = read.PingContext(ctx); err != nil {
+		read.Close()
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, read: read}, nil
 }
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
 func valid(l List) bool {
 	return l.Scope != "" && l.Server != "" && (plex.Query{Kind: l.Kind, Key: l.Key, Size: 1}).Valid()
 }
@@ -168,7 +187,7 @@ func (s *Store) Page(ctx context.Context, l List, start, size int) (plex.Page, e
 	if !valid(l) || start < 0 || size < 1 || size > plex.PageSize {
 		return plex.Page{}, errors.New("invalid page")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return plex.Page{}, err
 	}
@@ -223,7 +242,7 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 // Section returns the owning library for an existing complete list.
 func (s *Store) Section(ctx context.Context, l List) (string, error) {
 	var section string
-	err := s.db.QueryRowContext(ctx, `SELECT section FROM lists WHERE scope=? AND server=? AND kind=? AND key=?`, l.Scope, l.Server, l.Kind, l.Key).Scan(&section)
+	err := s.read.QueryRowContext(ctx, `SELECT section FROM lists WHERE scope=? AND server=? AND kind=? AND key=?`, l.Scope, l.Server, l.Kind, l.Key).Scan(&section)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrMissing
 	}
@@ -244,7 +263,7 @@ func (s *Store) Queue(ctx context.Context, r progress.Record) error {
 func (s *Store) Pending(ctx context.Context, id string) (progress.Record, error) {
 	var r progress.Record
 	var conflict int
-	err := s.db.QueryRowContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict FROM outbox WHERE id=?`, id).Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict)
+	err := s.read.QueryRowContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict FROM outbox WHERE id=?`, id).Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrMissing
 	}
@@ -264,7 +283,7 @@ func (s *Store) Conflict(ctx context.Context, id string) error {
 func (s *Store) SectionCurrent(ctx context.Context, scope, server, section, marker string, maxAge time.Duration) (bool, error) {
 	var saved string
 	var completed int64
-	err := s.db.QueryRowContext(ctx, `SELECT marker,completed FROM sync_sections WHERE scope=? AND server=? AND section=?`, scope, server, section).Scan(&saved, &completed)
+	err := s.read.QueryRowContext(ctx, `SELECT marker,completed FROM sync_sections WHERE scope=? AND server=? AND section=?`, scope, server, section).Scan(&saved, &completed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -316,7 +335,7 @@ func (s *Store) FinishSection(ctx context.Context, scope, server, section, marke
 }
 
 func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]progress.Record, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict  , COALESCE((SELECT json_extract(items.data,'$.title') FROM items JOIN lists ON lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation WHERE items.scope=outbox.scope AND items.server=outbox.server AND items.rating_key=outbox.key LIMIT 1),'') FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
+	rows, err := s.read.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict  , COALESCE((SELECT json_extract(items.data,'$.title') FROM items JOIN lists ON lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation WHERE items.scope=outbox.scope AND items.server=outbox.server AND items.rating_key=outbox.key LIMIT 1),'') FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +440,7 @@ func (s *Store) ForceSync(ctx context.Context, scope, server string) error {
 }
 
 func (s *Store) DeltaState(ctx context.Context, scope, server, section string) (checkpoint, fullAt int64, marker string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT d.checkpoint,s.completed,d.marker FROM sync_delta d JOIN sync_sections s ON s.scope=d.scope AND s.server=d.server AND s.section=d.section WHERE d.scope=? AND d.server=? AND d.section=?`, scope, server, section).Scan(&checkpoint, &fullAt, &marker)
+	err = s.read.QueryRowContext(ctx, `SELECT d.checkpoint,s.completed,d.marker FROM sync_delta d JOIN sync_sections s ON s.scope=d.scope AND s.server=d.server AND s.section=d.section WHERE d.scope=? AND d.server=? AND d.section=?`, scope, server, section).Scan(&checkpoint, &fullAt, &marker)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, "", nil
 	}
@@ -449,7 +468,7 @@ func (s Selection) Includes(key string) bool {
 
 func (s *Store) Selection(ctx context.Context, scope, server string) (Selection, bool, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, "SELECT selection FROM sync_preferences WHERE scope=? AND server=?", scope, server).Scan(&raw)
+	err := s.read.QueryRowContext(ctx, "SELECT selection FROM sync_preferences WHERE scope=? AND server=?", scope, server).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
