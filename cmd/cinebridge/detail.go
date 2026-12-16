@@ -12,6 +12,17 @@ import (
 	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 )
 
+func (p *player) localLogoFile(scope string, api imageSource, s media.Server, path string) string {
+	if api == nil || path == "" {
+		return ""
+	}
+	id := imageIDFor(api, scope, s.ClientIdentifier, path)
+	if id == "" {
+		return ""
+	}
+	return p.posters.LogoFile(scope, s.ClientIdentifier, id)
+}
+
 // logoURL returns a verified local disk path when the logo is already cached
 // (enabling synchronous Frame 0 rendering in Kodi) or a proxied loopback URL
 // that populates the disk cache on first fetch.
@@ -646,7 +657,7 @@ func (p *player) detailBundle(ctx context.Context, dir string, s session, args [
 		out["extras"] = extras
 	}
 	if finalLogoRaw != "" {
-		if resolved := p.logoURL(s.Scope, artAPI, localSrv, finalLogoRaw); resolved != "" {
+		if resolved := p.localLogoFile(s.Scope, artAPI, localSrv, finalLogoRaw); resolved != "" {
 			out["clearLogo"] = resolved
 		}
 	}
@@ -656,6 +667,465 @@ func (p *player) detailBundle(ctx context.Context, dir string, s session, args [
 	if collectionPage != nil && len(collectionPage.Items) > 0 {
 		out["collectionTag"] = collectionTag
 		out["collection"] = collectionPage
+	}
+	return out
+}
+
+// detailLocal builds a complete Detail screen payload purely from local SQLite
+// and local disk ClearLogo cache with zero network I/O (< 15ms), returning
+// {"status":"miss"} immediately if the item or its seasons/episodes are not
+// yet synced locally.
+func (p *player) detailLocal(ctx context.Context, dir string, s session, args []string) any {
+	if len(args) < 3 || len(args) > 5 {
+		return map[string]any{"status": "invalid"}
+	}
+	serverID, kind, key := args[0], args[1], args[2]
+	if serverID == "" || serverID != s.LastServer || !media.ValidKey(key) {
+		return map[string]any{"status": "invalid"}
+	}
+	if kind != "movie" && kind != "show" && kind != "season" && kind != "episode" {
+		return map[string]any{"status": "invalid"}
+	}
+	targetSeason, targetEpisode := "", ""
+	if len(args) >= 4 && args[3] != "" {
+		if !media.ValidKey(args[3]) {
+			return map[string]any{"status": "invalid"}
+		}
+		targetSeason = args[3]
+	}
+	if len(args) == 5 && args[4] != "" {
+		if !media.ValidKey(args[4]) {
+			return map[string]any{"status": "invalid"}
+		}
+		targetEpisode = args[4]
+	}
+	if s.Token == "" {
+		return map[string]any{"status": "login"}
+	}
+	if p.db == nil {
+		return map[string]any{"status": "miss"}
+	}
+	prov, err := openProvider(s)
+	if err != nil {
+		return map[string]any{"status": "corrupt_session"}
+	}
+	artAPI := p.artwork(dir, s, prov)
+	localSrv := media.Server{Provider: s.providerKind(), ClientIdentifier: serverID}
+
+	var (
+		item           media.Item
+		hasItem        bool
+		seasonsPage    *media.Page
+		seasonIdx      int
+		episodesPage   *media.Page
+		episodeIdx     int
+		playKey        string
+		rawLogo        string
+		relatedPage    *media.Page
+		collectionTag  string
+		collectionPage *media.Page
+	)
+
+	if kind != "season" {
+		it, e := p.db.Item(ctx, s.Scope, serverID, key)
+		if e == store.ErrMissing {
+			return map[string]any{"status": "miss"}
+		}
+		if e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		item = it
+		hasItem = true
+		rawLogo = item.ClearLogo
+	}
+
+	readLocalPage := func(listKind, listKey, focusKey string) (*media.Page, bool) {
+		l := store.List{Scope: s.Scope, Server: serverID, Kind: listKind, Key: listKey}
+		q := media.Query{Kind: listKind, Key: listKey, Start: 0, Size: 30, FocusKey: focusKey}
+		page, e := p.db.QueryPage(ctx, l, q)
+		if e != nil {
+			return nil, false
+		}
+		return &page, true
+	}
+
+	focusOrAuto := func(v string) string {
+		if v != "" {
+			return v
+		}
+		return "auto"
+	}
+
+	if kind == "show" {
+		sp, ok := readLocalPage("season", key, focusOrAuto(targetSeason))
+		if !ok {
+			return map[string]any{"status": "miss"}
+		}
+		seasonsPage = sp
+		seasonIdx = selectSeasonIndex(seasonsPage.Items, seasonsPage.FocusKey, targetSeason)
+		if len(seasonsPage.Items) > 0 {
+			seasonKey := seasonsPage.Items[seasonIdx].RatingKey
+			ep, ok := readLocalPage("episode", seasonKey, focusOrAuto(targetEpisode))
+			if !ok {
+				return map[string]any{"status": "miss"}
+			}
+			episodesPage = ep
+			if e := p.db.AttachCredits(ctx, s.Scope, serverID, episodesPage.Items); e != nil {
+				return map[string]any{"status": "storage_error"}
+			}
+			episodeIdx = selectEpisodeIndex(episodesPage.Items, episodesPage.FocusKey, targetEpisode)
+			if len(episodesPage.Items) > 0 {
+				playKey = episodesPage.Items[episodeIdx].RatingKey
+			}
+		}
+	} else if kind == "season" {
+		ep, ok := readLocalPage("episode", key, focusOrAuto(targetEpisode))
+		if !ok {
+			return map[string]any{"status": "miss"}
+		}
+		episodesPage = ep
+		if e := p.db.AttachCredits(ctx, s.Scope, serverID, episodesPage.Items); e != nil {
+			return map[string]any{"status": "storage_error"}
+		}
+		episodeIdx = selectEpisodeIndex(episodesPage.Items, episodesPage.FocusKey, targetEpisode)
+		if len(episodesPage.Items) > 0 {
+			playKey = episodesPage.Items[episodeIdx].RatingKey
+		}
+	} else {
+		playKey = item.RatingKey
+	}
+
+	if kind == "movie" || kind == "show" {
+		if page, e := p.db.Related(ctx, s.Scope, serverID, key, 16); e == nil && len(page.Items) > 0 {
+			relatedPage = &page
+		}
+		if len(item.Collection) > 0 {
+			for _, tag := range item.Collection {
+				if tag.Tag == "" {
+					continue
+				}
+				if page, e := p.db.CollectionItems(ctx, s.Scope, serverID, kind, tag.Tag, key, 20); e == nil && len(page.Items) > 0 {
+					collectionTag = tag.Tag
+					collectionPage = &page
+					break
+				}
+			}
+		}
+	}
+
+	// Only expose a ClearLogo if it is ALREADY cached on local disk so Kodi
+	// renders it synchronously on Frame 0 and never shows stale HTTP logos.
+	localLogo := p.localLogoFile(s.Scope, artAPI, localSrv, rawLogo)
+	if hasItem {
+		item.ClearLogo = ""
+	}
+	decorate := func(page *media.Page) {
+		if page != nil {
+			p.decoratePage(ctx, s.Scope, artAPI, localSrv, page)
+		}
+	}
+	if hasItem {
+		single := media.Page{Items: []media.Item{item}}
+		decorate(&single)
+		item = single.Items[0]
+		item.ClearLogo = localLogo
+	}
+	decorate(seasonsPage)
+	decorate(episodesPage)
+	decorate(relatedPage)
+	decorate(collectionPage)
+
+	out := map[string]any{
+		"status":       "detail_local",
+		"versions":     []media.Version{},
+		"playKey":      playKey,
+		"needsCredits": hasItem && !item.FullCredits && (kind == "movie" || kind == "show"),
+	}
+	if hasItem {
+		out["item"] = item
+	}
+	if seasonsPage != nil {
+		out["seasons"] = seasonsPage
+		out["seasonIndex"] = seasonIdx
+	}
+	if episodesPage != nil {
+		out["episodes"] = episodesPage
+		out["episodeIndex"] = episodeIdx
+	}
+	if localLogo != "" {
+		out["clearLogo"] = localLogo
+	}
+	if relatedPage != nil {
+		out["related"] = relatedPage
+	}
+	if collectionPage != nil && len(collectionPage.Items) > 0 {
+		out["collectionTag"] = collectionTag
+		out["collection"] = collectionPage
+	}
+	return out
+}
+
+// detailEnrich runs online-only enrichment (live audio/subtitle tracks, extras,
+// missing full credits, disk ClearLogo pre-warm, and online Related fallback)
+// silently in the background AFTER detailLocal has already opened the page.
+func (p *player) detailEnrich(ctx context.Context, dir string, s session, args []string) any {
+	if len(args) < 4 || len(args) > 5 {
+		return map[string]any{"status": "invalid"}
+	}
+	serverID, kind, key, playKey := args[0], args[1], args[2], args[3]
+	wantRelated := len(args) == 5 && args[4] == "1"
+	if serverID == "" || serverID != s.LastServer || !media.ValidKey(key) {
+		return map[string]any{"status": "invalid"}
+	}
+	if playKey != "" && !media.ValidKey(playKey) {
+		return map[string]any{"status": "invalid"}
+	}
+	if s.Token == "" {
+		return map[string]any{"status": "login"}
+	}
+	api, srv, err := p.selectedServer(ctx, s, serverID)
+	if err != nil {
+		if errors.Is(err, media.ErrUnauthorized) {
+			return map[string]any{"status": "reauth"}
+		}
+		return map[string]any{"status": "unavailable"}
+	}
+	prov, perr := openProvider(s)
+	if perr != nil {
+		return map[string]any{"status": "corrupt_session"}
+	}
+	artAPI := p.artwork(dir, s, prov)
+	localSrv := media.Server{Provider: s.providerKind(), ClientIdentifier: serverID}
+
+	var localItem media.Item
+	hasLocal := false
+	rawLogo := ""
+	if p.db != nil && kind != "season" {
+		if it, e := p.db.Item(ctx, s.Scope, serverID, key); e == nil {
+			localItem = it
+			hasLocal = true
+			rawLogo = it.ClearLogo
+		}
+	}
+
+	enrichCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	var (
+		wg            sync.WaitGroup
+		versions      []media.Version
+		markers       []media.Marker
+		extras        []media.Extra
+		fullItem      *media.Item
+		relatedPage   *media.Page
+		warmedLogo    string
+		logoMu        sync.Mutex
+		authErr       error
+	)
+	setWarmed := func(path string) {
+		if path == "" {
+			return
+		}
+		logoMu.Lock()
+		if warmedLogo == "" {
+			warmedLogo = path
+		}
+		logoMu.Unlock()
+	}
+	saveCreditsAsync := func(it media.Item) {
+		if p.db == nil || it.RatingKey == "" {
+			return
+		}
+		go func(row media.Item) {
+			c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			_ = p.db.SaveCredits(c, s.Scope, serverID, []media.Item{row})
+		}(it)
+	}
+
+	needFullCredits := hasLocal && !localItem.FullCredits && (kind == "movie" || kind == "show")
+	type fullPlaybackSource interface {
+		FullPlaybackDetails(context.Context, media.Server, string) (media.Item, media.PlaybackDetails, error)
+	}
+	combinedMovie := needFullCredits && playKey == key
+
+	if combinedMovie {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if fp, ok := api.(fullPlaybackSource); ok {
+				full, d, e := fp.FullPlaybackDetails(enrichCtx, srv, key)
+				if e != nil {
+					if errors.Is(e, media.ErrUnauthorized) {
+						authErr = e
+					}
+					return
+				}
+				fullItem = &full
+				versions = d.Versions
+				markers = d.Markers
+				extras = d.Extras
+				saveCreditsAsync(full)
+				logo := rawLogo
+				if logo == "" {
+					logo = full.ClearLogo
+				}
+				if logo == "" {
+					logo = d.ClearLogo
+				}
+				if logo != "" {
+					setWarmed(p.warmLogo(enrichCtx, s.Scope, api, srv, logo))
+				}
+				return
+			}
+			var sub sync.WaitGroup
+			sub.Add(2)
+			go func() {
+				defer sub.Done()
+				if full, e := api.ItemDetails(enrichCtx, srv, key); e == nil {
+					fullItem = &full
+					saveCreditsAsync(full)
+					if rawLogo == "" && full.ClearLogo != "" {
+						setWarmed(p.warmLogo(enrichCtx, s.Scope, api, srv, full.ClearLogo))
+					}
+				} else if errors.Is(e, media.ErrUnauthorized) {
+					authErr = e
+				}
+			}()
+			go func() {
+				defer sub.Done()
+				if d, e := api.PlaybackDetails(enrichCtx, srv, playKey); e == nil {
+					versions = d.Versions
+					markers = d.Markers
+					extras = d.Extras
+					if rawLogo == "" && d.ClearLogo != "" {
+						setWarmed(p.warmLogo(enrichCtx, s.Scope, api, srv, d.ClearLogo))
+					}
+				} else if errors.Is(e, media.ErrUnauthorized) {
+					authErr = e
+				}
+			}()
+			sub.Wait()
+		}()
+	} else {
+		if needFullCredits {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				full, e := api.ItemDetails(enrichCtx, srv, key)
+				if e != nil {
+					if errors.Is(e, media.ErrUnauthorized) {
+						authErr = e
+					}
+					return
+				}
+				fullItem = &full
+				saveCreditsAsync(full)
+				if rawLogo == "" && full.ClearLogo != "" {
+					setWarmed(p.warmLogo(enrichCtx, s.Scope, api, srv, full.ClearLogo))
+				}
+			}()
+		}
+		if playKey != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				d, e := api.PlaybackDetails(enrichCtx, srv, playKey)
+				if e != nil {
+					if errors.Is(e, media.ErrUnauthorized) {
+						authErr = e
+					}
+					return
+				}
+				versions = d.Versions
+				markers = d.Markers
+				extras = d.Extras
+				if rawLogo == "" && kind != "season" {
+					logo := d.ClearLogo
+					if logo == "" && !needFullCredits && d.Type == "episode" && d.GrandparentRatingKey != "" {
+						if parent, err := api.ItemDetails(enrichCtx, srv, d.GrandparentRatingKey); err == nil {
+							logo = parent.ClearLogo
+							saveCreditsAsync(parent)
+						}
+					}
+					if logo != "" {
+						setWarmed(p.warmLogo(enrichCtx, s.Scope, api, srv, logo))
+					}
+				}
+			}()
+		}
+	}
+
+	if rawLogo != "" && p.localLogoFile(s.Scope, artAPI, localSrv, rawLogo) == "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			setWarmed(p.warmLogo(enrichCtx, s.Scope, api, srv, rawLogo))
+		}()
+	}
+
+	if wantRelated && (kind == "movie" || kind == "show") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if page, e := api.Related(enrichCtx, srv, key, 16); e == nil && len(page.Items) > 0 {
+				p.decoratePage(ctx, s.Scope, artAPI, localSrv, &page)
+				relatedPage = &page
+			}
+		}()
+	}
+
+	wg.Wait()
+	if authErr != nil {
+		return map[string]any{"status": "reauth"}
+	}
+
+	out := map[string]any{"status": "detail_enrich"}
+	if versions != nil {
+		out["versions"] = versions
+	} else {
+		out["versions"] = []media.Version{}
+	}
+	if len(markers) > 0 {
+		out["markers"] = markers
+	}
+	if len(extras) > 0 {
+		out["extras"] = extras
+	}
+	if warmedLogo != "" {
+		out["clearLogo"] = warmedLogo
+	}
+	if fullItem != nil {
+		if hasLocal {
+			localItem.FullCredits = true
+			localItem.Role = fullItem.Role
+			localItem.GuestStar = fullItem.GuestStar
+			localItem.Director = fullItem.Director
+			localItem.Writer = fullItem.Writer
+			localItem.Producer = fullItem.Producer
+			if len(fullItem.Ratings) > 0 {
+				localItem.Ratings = fullItem.Ratings
+			}
+			if fullItem.RatingImage != "" {
+				localItem.RatingImage = fullItem.RatingImage
+			}
+			if fullItem.AudienceRatingImage != "" {
+				localItem.AudienceRatingImage = fullItem.AudienceRatingImage
+			}
+			if len(fullItem.Media) > 0 {
+				localItem.Media = fullItem.Media
+			}
+			single := media.Page{Items: []media.Item{localItem}}
+			p.decoratePage(ctx, s.Scope, artAPI, localSrv, &single)
+			out["item"] = single.Items[0]
+		} else {
+			single := media.Page{Items: []media.Item{*fullItem}}
+			p.decoratePage(ctx, s.Scope, artAPI, localSrv, &single)
+			out["item"] = single.Items[0]
+		}
+	}
+	if relatedPage != nil {
+		out["related"] = relatedPage
 	}
 	return out
 }

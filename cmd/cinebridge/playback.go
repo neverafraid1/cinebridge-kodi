@@ -731,6 +731,12 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 	if request.Action == "detail_bundle" {
 		return p.detailBundle(ctx, dir, s, request.Args)
 	}
+	if request.Action == "detail_local" {
+		return p.detailLocal(ctx, dir, s, request.Args)
+	}
+	if request.Action == "detail_enrich" {
+		return p.detailEnrich(ctx, dir, s, request.Args)
+	}
 	if request.Action == "item_details" {
 		if len(request.Args) != 2 || !media.ValidKey(request.Args[1]) {
 			return map[string]any{"status": "invalid"}

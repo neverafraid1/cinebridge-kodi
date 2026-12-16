@@ -224,7 +224,7 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			switch request.Action {
-			case "play_prepare", "play_options", "item_details", "detail_bundle", "play_event",
+			case "play_prepare", "play_options", "item_details", "detail_bundle", "detail_local", "detail_enrich", "play_event",
 				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
 				reply := player.command(requestCtx, dir, request)
 				if m, ok := reply.(map[string]any); ok && (m["status"] == "reauth" || m["status"] == "unavailable") {

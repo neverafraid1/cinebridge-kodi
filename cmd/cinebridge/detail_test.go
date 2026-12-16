@@ -120,3 +120,30 @@ func TestSelectSeasonAndEpisodeIndex(t *testing.T) {
 		t.Fatalf("expected target episode (1), got %d", idx)
 	}
 }
+
+func TestLocalLogoFileOnlyReturnsDiskPath(t *testing.T) {
+	dir := t.TempDir()
+	p, err := newPlayer(nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	src := &pngLogoSource{data: tinyPNG(t)}
+	srv := media.Server{ClientIdentifier: "srv1"}
+	path := "/library/metadata/100/clearLogo/1"
+
+	// Before warming to disk, localLogoFile must return "" (never an HTTP URL).
+	if got := p.localLogoFile("scopeA", src, srv, path); got != "" {
+		t.Fatalf("expected empty localLogoFile before warm, got %q", got)
+	}
+	if src.calls != 0 {
+		t.Fatalf("localLogoFile must never hit network, calls=%d", src.calls)
+	}
+	warmed := p.warmLogo(context.Background(), "scopeA", src, srv, path)
+	if warmed == "" {
+		t.Fatal("warmLogo failed")
+	}
+	if got := p.localLogoFile("scopeA", src, srv, path); got != warmed {
+		t.Fatalf("expected disk path %q, got %q", warmed, got)
+	}
+}

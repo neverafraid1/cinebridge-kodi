@@ -262,7 +262,7 @@ class Cinema(xbmcgui.WindowXML):
         self.initialized = False
         self.pending_art = self.pending_hero = self.pending_wallart = None
         self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
-        self.pending_enter = self.pending_rail = None
+        self.pending_rail = None
         saved_cols = xbmcaddon.Addon().getSettingInt("wall_columns")
         self.wall_cols = saved_cols if saved_cols in WALL_DENSITIES else 7
         self.reduce_motion = bool(xbmcaddon.Addon().getSettingBool("reduce_motion"))
@@ -287,7 +287,6 @@ class Cinema(xbmcgui.WindowXML):
         self.play_sync_seen = ""
         self.play_sync_until = 0
         self.home_initialized = False
-        self.entering_detail = False
         monitor = xbmc.Monitor()
         # Only socket reads run in workers. Window mutations stay on this thread.
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="CineBridge browse")
@@ -300,7 +299,7 @@ class Cinema(xbmcgui.WindowXML):
                         p[0] for p in (
                             self.pending_hero, self.pending_art, self.pending_wallart,
                             self.pending_cast, self.pending_opts, self.pending_scrub,
-                            self.pending_tab, self.pending_enter,
+                            self.pending_tab,
                         ) if p
                     ]
                     if self.pending_rail:
@@ -377,13 +376,9 @@ class Cinema(xbmcgui.WindowXML):
             pt = self.pending_tab if self.pending_tab and now >= self.pending_tab[0] else None
             if pt:
                 self.pending_tab = None
-            pe = self.pending_enter if self.pending_enter and now >= self.pending_enter[0] else None
-            if pe:
-                self.pending_enter = None
             pr = self.pending_rail if self.pending_rail and now >= self.pending_rail else None
             if pr:
                 self.pending_rail = None
-            open_still_pending = "open_screen" in self.jobs
         if ph:
             self.hero_art = ph[1] or ""
             self.text("hero", self.hero_art)
@@ -405,8 +400,6 @@ class Cinema(xbmcgui.WindowXML):
             self.commit_rail_jump(ps[1], refocus_wall=False)
         if pt and not self.stack and not self.modal:
             self.activate_tab(pt[1], focus_content=False)
-        if pe and open_still_pending and not self.modal:
-            self._start_entering(pe[1])
         if pr and self.screen == "wall":
             self.sync_wall_rail()
         if self.toast_until and now >= self.toast_until:
@@ -446,27 +439,6 @@ class Cinema(xbmcgui.WindowXML):
 
     def text(self, key, value):
         self.setProperty("pb." + key, str(value or ""))
-
-    def _start_entering(self, row):
-        art = row.get("art") or row.get("parentArt") or row.get("grandparentArt") or ""
-        title = (row.get("grandparentTitle") if row.get("type") == "episode" and row.get("grandparentTitle")
-                 else row.get("title")) or ""
-        logo = row.get("clearLogo") or ""
-        self.entering_detail = True
-        self.text("enter_art", art)
-        self.text("enter_title", title)
-        self.text("enter_logo", logo)
-        self.text("entering", "yes")
-
-    def _clear_entering(self):
-        with self._lock:
-            self.pending_enter = None
-        if not self.entering_detail:
-            return
-        self.entering_detail = False
-        # Only clear pb.entering so the curtain's Hidden fade keeps showing
-        # enter_art instead of snapping to the solid black sheet underneath.
-        self.text("entering", "")
 
     def toast(self, message, duration=2.4):
         self.text("toast", message)
@@ -692,7 +664,6 @@ class Cinema(xbmcgui.WindowXML):
                 elif control not in (307, JUMP, RELATED, COLLECTION, "avatar"):
                     self.toast(_format_error(err))
                 if control in ("open_screen", "shuffle"):
-                    self._clear_entering()
                     self._restore_lost_focus()
                 continue
             done(result)
@@ -913,8 +884,6 @@ class Cinema(xbmcgui.WindowXML):
     # ── Navigation Stack ───────────────────────────────────────────────────
 
     def navigate(self, screen, show=True, origin_focus=None):
-        if screen != "detail":
-            self._clear_entering()
         if self.modal:
             self.close_modal(refocus=False)
         focus = origin_focus if (origin_focus and origin_focus != MODAL) else self.getFocusId()
@@ -956,7 +925,6 @@ class Cinema(xbmcgui.WindowXML):
             pending_open = "open_screen" in self.jobs
         if pending_open:
             self._cancel_jobs(("open_screen",))
-            self._clear_entering()
             self.busy_since = 0
             self.text("busy", "")
             self._restore_lost_focus()
@@ -1009,7 +977,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.bind(control, [])
         with self._lock:
             self.pending_art = self.pending_wallart = self.pending_cast = None
-            self.pending_opts = self.pending_scrub = self.pending_enter = self.pending_rail = None
+            self.pending_opts = self.pending_scrub = self.pending_rail = None
         self.detail_art = ""
         self.text("empty", "")
         if parent:
@@ -1064,6 +1032,7 @@ class Cinema(xbmcgui.WindowXML):
         if self.screen != "detail":
             self.text("art", "")
             self.text("art_base", "")
+            self.text("logo", "")
         self.focus_on(self.focus)
 
     # ── Library / Search / Actor / Collection Wall ─────────────────────────
@@ -1407,7 +1376,7 @@ class Cinema(xbmcgui.WindowXML):
             self.bind(PEOPLE, people_hits)
         fresh = page.get("items") or []
         rows = self.rows.get(control, [])
-        limit = max(self.wall_batch() * 12, 600) if control == WALL else BATCH[control] * 6
+        limit = max(self.wall_batch() * 40, 2000) if control == WALL else BATCH[control] * 6
         pos = self.positions.get(control, 0)
         if direction:
             self.selected(control)
@@ -1469,10 +1438,14 @@ class Cinema(xbmcgui.WindowXML):
         if control != WALL or self.screen == "wall":
             self.text("empty", "")
         if append_in_place:
+            self.selected(control)
+            live_pos = min(max(0, self.positions.get(control, pos)), len(rows) - 1)
             self.rows[control] = rows
             view = self.getControl(control)
             view.addItems([card(r, control) for r in fresh])
-            self.positions[control] = pos
+            # Kodi 22 resets <panel> cursor to 0 on addItems(); restore live_pos immediately.
+            view.selectItem(live_pos)
+            self.positions[control] = live_pos
         else:
             self.bind(control, rows, pos)
         if control == WALL and self.screen == "wall":
@@ -1506,7 +1479,15 @@ class Cinema(xbmcgui.WindowXML):
         season_key = row["ratingKey"]
         series_key = (self.series or {}).get("ratingKey")
 
-        def commit(bundle):
+        def fetch():
+            local = read("detail_local", self.server, "season", season_key, "", target_ep,
+                         allowed=("detail_local", "miss"))
+            if local.get("status") == "detail_local":
+                return local, True
+            return read("detail_bundle", self.server, "season", season_key, "", target_ep), False
+
+        def commit(result):
+            bundle, is_local = result
             if self.screen != "detail" or not self.series or self.series.get("ratingKey") != series_key:
                 return
             self.active_season = row
@@ -1524,16 +1505,20 @@ class Cinema(xbmcgui.WindowXML):
                 complete=ep_page.get("start", 0) == 0 and not ep_page.get("next"),
             ))
             active_row = episodes[e_idx] if episodes else self.series
-            self._prepare_tracks_from_bundle(active_row, bundle)
-            self.describe(active_row, immediate_art=True, fetch_opts=False)
+            if is_local:
+                self._prepare_local_tracks(active_row)
+                self.describe(active_row, immediate_art=True, fetch_opts=False)
+                if active_row and active_row.get("type") == "episode" and active_row.get("ratingKey"):
+                    self.load_play_options(active_row["ratingKey"])
+            else:
+                self._prepare_tracks_from_bundle(active_row, bundle)
+                self.describe(active_row, immediate_art=True, fetch_opts=False)
             self.focus_on(EPISODES if episodes else SEASONS)
 
         self._cancel_jobs((EPISODES, 307))
         with self._lock:
             self.pending_opts = None
-        self.submit("open_season",
-                    lambda: read("detail_bundle", self.server, "season", season_key, "", target_ep),
-                    commit)
+        self.submit("open_season", fetch, commit)
 
     def detail(self, row, origin_focus=None):
         kind = row["type"]
@@ -1556,13 +1541,31 @@ class Cinema(xbmcgui.WindowXML):
 
         if origin_focus is None:
             origin_focus = self.getFocusId()
-        # Delay the transition curtain 180ms so fast LAN/cached opens dissolve
-        # straight into Detail without a curtain flash-in/flash-out blink.
-        with self._lock:
-            self.pending_enter = (time.monotonic() + 0.18, row)
-        args = ("detail_bundle", self.server, kind, key, target_season, target_ep)
-        self.submit("open_screen", lambda: read(*args),
-                    lambda bundle: self._commit_detail(bundle, kind, row, origin_focus))
+        srv = self.server
+
+        def fetch():
+            local = read("detail_local", srv, kind, key, target_season, target_ep,
+                         allowed=("detail_local", "miss"))
+            if local.get("status") == "detail_local":
+                return local, True
+            return read("detail_bundle", srv, kind, key, target_season, target_ep), False
+
+        self.submit("open_screen", fetch,
+                    lambda res: self._commit_detail(res[0], kind, row, origin_focus, is_local=res[1]))
+
+    def _prepare_local_tracks(self, row):
+        self.track_key = row.get("ratingKey") if row else None
+        self.tracks, self.version = {}, None
+        self.default_version, self.default_tracks = None, {}
+        self.cached_versions = []
+        self.active_audio_stream = None
+        self.trailer = None
+        self.text("has_trailer", "")
+        self.text("sub_empty", "")
+        first_media = ((row or {}).get("Media") or [None])[0]
+        placeholder_audio = media_format(first_media) if first_media else ""
+        self.text("audio_active", placeholder_audio or tr("音轨"))
+        self.text("sub_active", tr("字幕"))
 
     def _prepare_tracks_from_bundle(self, row, bundle):
         self.track_key = row.get("ratingKey")
@@ -1575,17 +1578,61 @@ class Cinema(xbmcgui.WindowXML):
         self.text("has_trailer", "yes" if self.trailer else "")
         self.update_active_tracks(refresh_media=False)
 
-    def _commit_detail(self, bundle, kind, fallback_row, origin_focus):
+    def _enrich_detail(self, kind, item_key, play_key, want_related):
+        srv = self.server
+
+        def apply(reply):
+            if self.screen != "detail":
+                return
+            anchor = (self.series or self.current or {}).get("ratingKey")
+            if anchor != item_key:
+                return
+            if reply.get("item"):
+                upd = reply["item"]
+                if self.series and self.series.get("ratingKey") == item_key:
+                    self.series.update(upd)
+                elif self.current and self.current.get("ratingKey") == item_key:
+                    self.current.update(upd)
+                if self.current:
+                    cast = people(self.current, self.series or {})
+                    if cast and cast != self.rows.get(CAST):
+                        self.bind(CAST, cast)
+            logo = reply.get("clearLogo") or ""
+            if logo and not logo.startswith("http"):
+                if self.series:
+                    self.series["clearLogo"] = logo
+                elif self.current:
+                    self.current["clearLogo"] = logo
+                if not self.getProperty("pb.logo"):
+                    self.text("logo", logo)
+                    if self.current:
+                        self.update_facts(self.current, self.series or {}, logo)
+            rel = (reply.get("related") or {}).get("items") or []
+            if rel and not self.rows.get(RELATED):
+                self.bind(RELATED, rel)
+            if play_key and self.track_key == play_key:
+                extras = reply.get("extras") or []
+                self.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
+                self.text("has_trailer", "yes" if self.trailer else "")
+                self.cached_versions = reply.get("versions") or []
+                self.update_active_tracks(refresh_media=True)
+
+        self.submit(307, lambda: read("detail_enrich", srv, kind, item_key, play_key or "", "1" if want_related else "0"), apply)
+
+    def _commit_detail(self, bundle, kind, fallback_row, origin_focus, is_local=False):
         self.navigate("detail", show=False, origin_focus=origin_focus)
         self.text("empty", "")
+        self.text("logo", "")
         with self._lock:
             self.pending_art = self.pending_cast = self.pending_opts = None
         self.detail_art = ""
 
         item = bundle.get("item") or fallback_row
         logo_override = bundle.get("clearLogo") or ""
-        if logo_override:
+        if logo_override and not logo_override.startswith("http"):
             item["clearLogo"] = logo_override
+        elif (item.get("clearLogo") or "").startswith("http"):
+            item["clearLogo"] = ""
 
         is_series = kind in ("show", "season")
         self.series = item if is_series else None
@@ -1643,11 +1690,16 @@ class Cinema(xbmcgui.WindowXML):
             active_row = item
             target_focus = 301
 
-        self._prepare_tracks_from_bundle(active_row, bundle)
+        if is_local:
+            self._prepare_local_tracks(active_row)
+        else:
+            self._prepare_tracks_from_bundle(active_row, bundle)
         self.describe(active_row, immediate_art=True, fetch_opts=False)
         self.text("screen", "detail")
-        self._clear_entering()
         self.focus_on(target_focus)
+        if is_local:
+            play_key = bundle.get("playKey") or (active_row.get("ratingKey") if active_row and active_row.get("type") in ("movie", "episode") else "")
+            self._enrich_detail(kind, item["ratingKey"], play_key, want_related=not bool(self.rows.get(RELATED)))
 
     def _maybe_load_collection(self, row):
         if not row or row.get("type") != "movie":
@@ -1695,7 +1747,8 @@ class Cinema(xbmcgui.WindowXML):
         self.text("longtitle", "yes" if visual_width(hero_name) > 22 else "")
         eyebrow = (show.get("originalTitle") if self.series else row.get("originalTitle")) or ""
         self.text("eyebrow", eyebrow if eyebrow != hero_name else "")
-        logo = row.get("clearLogo") or show.get("clearLogo") or ""
+        raw_logo = row.get("clearLogo") or show.get("clearLogo") or ""
+        logo = raw_logo if (raw_logo and not raw_logo.startswith("http")) else ""
         self.text("logo", logo)
         self.update_facts(row, show, logo)
         watched = bool(row.get("viewCount"))
@@ -1796,7 +1849,7 @@ class Cinema(xbmcgui.WindowXML):
             if self.screen != "detail" or self.track_key != key:
                 return
             logo = reply.get("clearLogo") or ""
-            if logo:
+            if logo and not logo.startswith("http"):
                 if self.series:
                     self.series["clearLogo"] = logo
                 elif self.current:
@@ -2508,12 +2561,6 @@ class Cinema(xbmcgui.WindowXML):
 
     def onAction(self, action):
         key = action.getId()
-        if self.entering_detail:
-            if key in BACK_ACTIONS:
-                self._cancel_jobs(("open_screen",))
-                self._clear_entering()
-                self._restore_lost_focus()
-            return
         if self.modal:
             if key in BACK_ACTIONS:
                 self.close_modal()
@@ -2718,8 +2765,6 @@ class Cinema(xbmcgui.WindowXML):
         self.submit("play", work, done)
 
     def onClick(self, control):
-        if self.entering_detail:
-            return
         if self.modal:
             if control == MODAL:
                 self.selected(MODAL)

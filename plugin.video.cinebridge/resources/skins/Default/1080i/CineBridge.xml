@@ -290,15 +290,6 @@
                   <texture border="24" infill="false">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(110)</visible>
                 </control>
-                <control type="image">
-                  <left>22</left>
-                  <top>22</top>
-                  <width>394</width>
-                  <height>222</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="24" infill="false">pb-focus-rim.png</texture>
-                  <visible>Control.HasFocus(110)</visible>
-                </control>
                 <control type="progress">
                   <left>36</left>
                   <top>228</top>
@@ -545,15 +536,6 @@
                   <visible>!Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
-                  <left>20</left>
-                  <top>24</top>
-                  <width>214</width>
-                  <height>321</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="24" infill="false">pb-focus-rim.png</texture>
-                  <visible>Control.HasFocus(120)</visible>
-                </control>
-                <control type="image">
                   <left>192</left>
                   <top>32</top>
                   <width>34</width>
@@ -780,15 +762,6 @@
                     <aspectratio>stretch</aspectratio>
                     <texture border="24" infill="false">pb-card-border.png</texture>
                     <visible>!Control.HasFocus(130)</visible>
-                  </control>
-                  <control type="image">
-                    <left>20</left>
-                    <top>24</top>
-                    <width>214</width>
-                    <height>321</height>
-                    <aspectratio>stretch</aspectratio>
-                    <texture border="24" infill="false">pb-focus-rim.png</texture>
-                    <visible>Control.HasFocus(130)</visible>
                   </control>
                 </control>
                 <control type="label">
@@ -1535,7 +1508,7 @@
             <height>384</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>FFD8D8D8</colordiffuse>
+            <colordiffuse>FFC8C8C8</colordiffuse>
           </control>
           <control type="image">
             <left>18</left>
@@ -1631,15 +1604,6 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
-              <left>18</left>
-              <top>14</top>
-              <width>256</width>
-              <height>384</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="24" infill="false">pb-focus-rim.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-            </control>
-            <control type="image">
               <left>234</left>
               <top>20</top>
               <width>34</width>
@@ -1724,7 +1688,7 @@
             <height>327</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>FFD8D8D8</colordiffuse>
+            <colordiffuse>FFC8C8C8</colordiffuse>
           </control>
           <control type="image">
             <left>16</left>
@@ -1820,15 +1784,6 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
-              <left>16</left>
-              <top>14</top>
-              <width>218</width>
-              <height>327</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="24" infill="false">pb-focus-rim.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-            </control>
-            <control type="image">
               <left>194</left>
               <top>20</top>
               <width>34</width>
@@ -1913,7 +1868,7 @@
             <height>286</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>FFD8D8D8</colordiffuse>
+            <colordiffuse>FFC8C8C8</colordiffuse>
           </control>
           <control type="image">
             <left>14</left>
@@ -2009,15 +1964,6 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
-              <left>14</left>
-              <top>12</top>
-              <width>191</width>
-              <height>286</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="24" infill="false">pb-focus-rim.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-            </control>
-            <control type="image">
               <left>169</left>
               <top>18</top>
               <width>30</width>
@@ -2102,7 +2048,7 @@
             <height>255</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>FFD8D8D8</colordiffuse>
+            <colordiffuse>FFC8C8C8</colordiffuse>
           </control>
           <control type="image">
             <left>12</left>
@@ -2198,15 +2144,6 @@
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
-              <left>12</left>
-              <top>10</top>
-              <width>170</width>
-              <height>255</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="24" infill="false">pb-focus-rim.png</texture>
-              <visible>Control.HasFocus(200)</visible>
-            </control>
-            <control type="image">
               <left>148</left>
               <top>16</top>
               <width>28</width>
@@ -2291,7 +2228,7 @@
             <height>232</height>
             <aspectratio>scale</aspectratio>
             <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>FFD8D8D8</colordiffuse>
+            <colordiffuse>FFC8C8C8</colordiffuse>
           </control>
           <control type="image">
             <left>10</left>
@@ -2385,15 +2322,6 @@
               <aspectratio>stretch</aspectratio>
               <texture border="24" infill="false">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
-            </control>
-            <control type="image">
-              <left>10</left>
-              <top>10</top>
-              <width>155</width>
-              <height>232</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="24" infill="false">pb-focus-rim.png</texture>
-              <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>133</left>
@@ -3072,7 +3000,7 @@
           <animation effect="fade" start="100" end="24" time="200" condition="String.IsEmpty(Window.Property(pb.series)) + Control.HasFocus(330)">Conditional</animation>
           <animation effect="fade" start="100" end="0" time="200" condition="[String.IsEmpty(Window.Property(pb.series)) + [Control.HasFocus(360) | Control.HasFocus(350)]] | [!String.IsEmpty(Window.Property(pb.series)) + [Control.HasFocus(330) | Control.HasFocus(360) | Control.HasFocus(350)]]">Conditional</animation>
 
-          <!-- MOVIE CLEARLOGO: local cached file renders synchronously on Frame 0 alongside capsules & text -->
+          <!-- MOVIE CLEARLOGO: verified local disk file renders synchronously on Frame 0 (zero HTTP A->B logo ghosting!) -->
           <control type="image">
             <left>88</left>
             <top>116</top>
@@ -3080,20 +3008,10 @@
             <height>122</height>
             <aspectratio align="left" aligny="bottom">keep</aspectratio>
             <texture>$INFO[Window.Property(pb.logo)]</texture>
-            <visible>String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.logo)) + !String.StartsWith(Window.Property(pb.logo),http)</visible>
-          </control>
-          <control type="image">
-            <left>88</left>
-            <top>116</top>
-            <width>560</width>
-            <height>122</height>
-            <aspectratio align="left" aligny="bottom">keep</aspectratio>
-            <texture background="true">$INFO[Window.Property(pb.logo)]</texture>
-            <fadetime>100</fadetime>
-            <visible>String.IsEmpty(Window.Property(pb.series)) + String.StartsWith(Window.Property(pb.logo),http)</visible>
+            <visible>String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.logo))</visible>
           </control>
 
-          <!-- SERIES CLEARLOGO: local cached file renders synchronously on Frame 0 at 44px TV-safe top margin -->
+          <!-- SERIES CLEARLOGO: verified local disk file renders synchronously on Frame 0 at 44px TV-safe top margin -->
           <control type="image">
             <left>88</left>
             <top>132</top>
@@ -3101,17 +3019,7 @@
             <height>106</height>
             <aspectratio align="left" aligny="bottom">keep</aspectratio>
             <texture>$INFO[Window.Property(pb.logo)]</texture>
-            <visible>!String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.logo)) + !String.StartsWith(Window.Property(pb.logo),http)</visible>
-          </control>
-          <control type="image">
-            <left>88</left>
-            <top>132</top>
-            <width>520</width>
-            <height>106</height>
-            <aspectratio align="left" aligny="bottom">keep</aspectratio>
-            <texture background="true">$INFO[Window.Property(pb.logo)]</texture>
-            <fadetime>100</fadetime>
-            <visible>!String.IsEmpty(Window.Property(pb.series)) + String.StartsWith(Window.Property(pb.logo),http)</visible>
+            <visible>!String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.logo))</visible>
           </control>
 
           <!-- Original Title Eyebrow (shown only when ClearLogo is absent) -->
@@ -4341,15 +4249,6 @@
                   <visible>!Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
-                  <left>22</left>
-                  <top>22</top>
-                  <width>394</width>
-                  <height>222</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="24" infill="false">pb-focus-rim.png</texture>
-                  <visible>Control.HasFocus(320)</visible>
-                </control>
-                <control type="image">
                   <left>374</left>
                   <top>30</top>
                   <width>34</width>
@@ -4794,15 +4693,6 @@
                   <visible>!Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
-                  <left>19</left>
-                  <top>24</top>
-                  <width>214</width>
-                  <height>321</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="24" infill="false">pb-focus-rim.png</texture>
-                  <visible>Control.HasFocus(360)</visible>
-                </control>
-                <control type="image">
                   <left>191</left>
                   <top>30</top>
                   <width>34</width>
@@ -5023,15 +4913,6 @@
                   <visible>!Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
-                  <left>19</left>
-                  <top>24</top>
-                  <width>214</width>
-                  <height>321</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="24" infill="false">pb-focus-rim.png</texture>
-                  <visible>Control.HasFocus(350)</visible>
-                </control>
-                <control type="image">
                   <left>191</left>
                   <top>30</top>
                   <width>34</width>
@@ -5112,84 +4993,6 @@
       </control>
     </control>
 
-    <!-- =================================================================== -->
-    <!-- SLOW-LOAD CINEMA TRANSITION CURTAIN (only raised if load > 180ms)   -->
-    <!-- =================================================================== -->
-    <control type="group">
-      <visible>!String.IsEmpty(Window.Property(pb.entering))</visible>
-      <animation effect="fade" start="0" end="100" time="140" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
-      <animation effect="fade" start="100" end="0" time="150" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Hidden</animation>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-solid.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
-      </control>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>scale</aspectratio>
-        <texture background="true">$INFO[Window.Property(pb.enter_art)]</texture>
-        <visible>!String.IsEmpty(Window.Property(pb.enter_art))</visible>
-      </control>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-scrim.png</texture>
-      </control>
-      <!-- Subtle breathing cinema title & shimmer bar (only visible during slow loads) -->
-      <control type="group">
-        <animation effect="fade" start="0" end="100" delay="40" time="160" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
-        <control type="image">
-          <left>88</left>
-          <top>140</top>
-          <width>560</width>
-          <height>122</height>
-          <aspectratio align="left" aligny="bottom">keep</aspectratio>
-          <texture background="true">$INFO[Window.Property(pb.enter_logo)]</texture>
-          <visible>!String.IsEmpty(Window.Property(pb.enter_logo))</visible>
-        </control>
-        <control type="label">
-          <left>88</left>
-          <top>198</top>
-          <width>1040</width>
-          <height>68</height>
-          <font>font52_title</font>
-          <align>left</align>
-          <aligny>center</aligny>
-          <textcolor>E8F5F7FA</textcolor>
-          <shadowcolor>BB000000</shadowcolor>
-          <label>$INFO[Window.Property(pb.enter_title)]</label>
-          <visible>String.IsEmpty(Window.Property(pb.enter_logo))</visible>
-        </control>
-        <control type="image">
-          <left>88</left>
-          <top>284</top>
-          <width>180</width>
-          <height>3</height>
-          <texture>pb-solid.png</texture>
-          <colordiffuse>28FFFFFF</colordiffuse>
-        </control>
-        <control type="image">
-          <left>88</left>
-          <top>284</top>
-          <width>68</width>
-          <height>3</height>
-          <texture>pb-solid.png</texture>
-          <colordiffuse>CCF5F7FA</colordiffuse>
-          <animation effect="slide" start="0,0" end="112,0" time="720" tween="sine" easing="inout" pulse="true" condition="true">Conditional</animation>
-        </control>
-      </control>
-    </control>
-
     <!-- Subtle Bottom-Right Busy Indicator -->
     <control type="label">
       <left>1420</left>
@@ -5201,7 +5004,6 @@
       <aligny>center</aligny>
       <textcolor>99E0E8F5</textcolor>
       <label>$INFO[Window.Property(pb.busy)]</label>
-      <visible>String.IsEmpty(Window.Property(pb.entering))</visible>
     </control>
 
     <!-- =================================================================== -->
