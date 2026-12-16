@@ -308,11 +308,7 @@ func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, 
 	return a.writeAction(ctx, s, http.MethodGet, "timeline", q)
 }
 
-func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
-	d, err := a.details(ctx, s, key, "")
-	if err != nil {
-		return Item{}, err
-	}
+func itemFromRawDetails(d rawDetails) Item {
 	d.Item.FullCredits = true
 	for _, group := range d.Item.CreditGroups() {
 		for j := range group {
@@ -335,7 +331,29 @@ func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error
 		}
 		d.Item.Media = append(d.Item.Media, info)
 	}
-	return d.Item, nil
+	return d.Item
+}
+
+func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
+	d, err := a.details(ctx, s, key, "")
+	if err != nil {
+		return Item{}, err
+	}
+	return itemFromRawDetails(d), nil
+}
+
+// FullPlaybackDetails fetches full item metadata (localized credits, ratings,
+// ClearLogo) AND playback streams/markers/extras in a single Plex round-trip.
+func (a API) FullPlaybackDetails(ctx context.Context, s Server, key string) (Item, PlaybackDetails, error) {
+	d, err := a.details(ctx, s, key, "?includeMarkers=1&includeExtras=1")
+	if err != nil {
+		return Item{}, PlaybackDetails{}, err
+	}
+	pb, err := playbackDetails(d)
+	if err != nil {
+		return Item{}, PlaybackDetails{}, err
+	}
+	return itemFromRawDetails(d), pb, nil
 }
 
 var imagePath = regexp.MustCompile(`^/(library/metadata/[0-9]+/(thumb|art|banner|clearLogo)/[0-9]+|library/people/[0-9]+/thumb/[0-9]+|playlists/[0-9]+/composite/[0-9]+|:/resources/[A-Za-z0-9._~-]+)$`)

@@ -357,8 +357,110 @@ func (p *player) detailBundle(ctx context.Context, dir string, s session, args [
 		collectionPage *media.Page
 	)
 	needFullCredits := hasItem && !item.FullCredits && (kind == "movie" || kind == "show")
+	// Persist on-demand credits asynchronously so detail_bundle never stalls behind
+	// a background syncer SQLite write transaction.
+	saveCreditsAsync := func(it media.Item) {
+		if p.db == nil || it.RatingKey == "" {
+			return
+		}
+		go func(row media.Item) {
+			c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			_ = p.db.SaveCredits(c, s.Scope, serverID, []media.Item{row})
+		}(it)
+	}
+	warmLogoBounded := func(parent context.Context, api imageSource, srv media.Server, path string) {
+		if path == "" {
+			return
+		}
+		lc, stop := context.WithTimeout(parent, 900*time.Millisecond)
+		defer stop()
+		_ = p.warmLogo(lc, s.Scope, api, srv, path)
+	}
 
-	if needFullCredits {
+	type fullPlaybackSource interface {
+		FullPlaybackDetails(context.Context, media.Server, string) (media.Item, media.PlaybackDetails, error)
+	}
+
+	// Fast combined single-HTTP path for movies needing both full credits and playback details.
+	combinedMovie := needFullCredits && playKey == key
+	if combinedMovie {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			api, srv, e := resolveOnline(enrichCtx)
+			if e != nil {
+				if errors.Is(e, media.ErrUnauthorized) {
+					playAuthErr = e
+				}
+				return
+			}
+			if fp, ok := api.(fullPlaybackSource); ok {
+				full, d, e := fp.FullPlaybackDetails(enrichCtx, srv, key)
+				if e != nil {
+					if errors.Is(e, media.ErrUnauthorized) {
+						playAuthErr = e
+					}
+					return
+				}
+				fullItem = &full
+				versions = d.Versions
+				markers = d.Markers
+				extras = d.Extras
+				saveCreditsAsync(full)
+				if rawLogo == "" {
+					logo := full.ClearLogo
+					if logo == "" {
+						logo = d.ClearLogo
+					}
+					if logo != "" {
+						playLogo = logo
+						warmLogoBounded(enrichCtx, api, srv, logo)
+					}
+				}
+				return
+			}
+			// Fallback for providers without combined endpoint: run concurrently.
+			var subWG sync.WaitGroup
+			subWG.Add(2)
+			go func() {
+				defer subWG.Done()
+				full, e := api.ItemDetails(enrichCtx, srv, key)
+				if e != nil {
+					if errors.Is(e, media.ErrUnauthorized) {
+						creditAuthErr = e
+					}
+					return
+				}
+				fullItem = &full
+				saveCreditsAsync(full)
+				if rawLogo == "" && full.ClearLogo != "" {
+					creditLogo = full.ClearLogo
+					warmLogoBounded(enrichCtx, api, srv, full.ClearLogo)
+				}
+			}()
+			go func() {
+				defer subWG.Done()
+				d, e := api.PlaybackDetails(enrichCtx, srv, playKey)
+				if e != nil {
+					if errors.Is(e, media.ErrUnauthorized) {
+						playAuthErr = e
+					}
+					return
+				}
+				versions = d.Versions
+				markers = d.Markers
+				extras = d.Extras
+				if rawLogo == "" && d.ClearLogo != "" {
+					playLogo = d.ClearLogo
+					warmLogoBounded(enrichCtx, api, srv, d.ClearLogo)
+				}
+			}()
+			subWG.Wait()
+		}()
+	}
+
+	if needFullCredits && !combinedMovie {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -377,17 +479,15 @@ func (p *player) detailBundle(ctx context.Context, dir string, s session, args [
 				return
 			}
 			fullItem = &full
-			if p.db != nil {
-				_ = p.db.SaveCredits(enrichCtx, s.Scope, serverID, []media.Item{full})
-			}
+			saveCreditsAsync(full)
 			if rawLogo == "" && full.ClearLogo != "" {
 				creditLogo = full.ClearLogo
-				_ = p.warmLogo(enrichCtx, s.Scope, api, srv, full.ClearLogo)
+				warmLogoBounded(enrichCtx, api, srv, full.ClearLogo)
 			}
 		}()
 	}
 
-	if playKey != "" {
+	if playKey != "" && !combinedMovie {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -413,14 +513,12 @@ func (p *player) detailBundle(ctx context.Context, dir string, s session, args [
 				if logo == "" && !needFullCredits && d.Type == "episode" && d.GrandparentRatingKey != "" {
 					if parent, err := api.ItemDetails(enrichCtx, srv, d.GrandparentRatingKey); err == nil {
 						logo = parent.ClearLogo
-						if p.db != nil && parent.RatingKey != "" {
-							_ = p.db.SaveCredits(enrichCtx, s.Scope, serverID, []media.Item{parent})
-						}
+						saveCreditsAsync(parent)
 					}
 				}
 				if logo != "" {
 					playLogo = logo
-					_ = p.warmLogo(enrichCtx, s.Scope, api, srv, logo)
+					warmLogoBounded(enrichCtx, api, srv, logo)
 				}
 			}
 		}()
@@ -430,7 +528,7 @@ func (p *player) detailBundle(ctx context.Context, dir string, s session, args [
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = p.warmLogo(enrichCtx, s.Scope, artAPI, localSrv, rawLogo)
+			warmLogoBounded(enrichCtx, artAPI, localSrv, rawLogo)
 		}()
 	}
 

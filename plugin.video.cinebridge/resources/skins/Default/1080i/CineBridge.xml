@@ -1053,8 +1053,8 @@
         <height>1080</height>
         <aspectratio>scale</aspectratio>
         <texture background="true">$INFO[Window.Property(pb.wallart)]</texture>
-        <colordiffuse>64FFFFFF</colordiffuse>
-        <fadetime>600</fadetime>
+        <colordiffuse>42FFFFFF</colordiffuse>
+        <fadetime>550</fadetime>
       </control>
       <!-- Invisible 1x1 ClearLogo pre-warmer for focused wall item (1/255 alpha avoids alpha-0 cull) -->
       <control type="image">
@@ -1715,8 +1715,8 @@
         <ondown>noop</ondown>
         <visible>!String.IsEmpty(Window.Property(pb.has200))</visible>
         <orientation>vertical</orientation>
-        <scrolltime tween="cubic" easing="out">115</scrolltime>
-        <preloaditems>14</preloaditems>
+        <scrolltime tween="sine" easing="out">240</scrolltime>
+        <preloaditems>21</preloaditems>
         <!-- 6 columns per row (256x384 exact 2:3 poster) -->
         <itemlayout width="292" height="472" condition="String.IsEqual(Window.Property(pb.cols),6)">
           <control type="image">
@@ -1833,6 +1833,7 @@
               <height>384</height>
               <aspectratio>stretch</aspectratio>
               <texture border="24">pb-card-border.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>234</left>
@@ -1855,6 +1856,16 @@
               <righttexture>-</righttexture>
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+            </control>
+            <control type="image">
+              <left>4</left>
+              <top>0</top>
+              <width>284</width>
+              <height>412</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-frame.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
             </control>
           </control>
           <control type="label">
@@ -2026,6 +2037,7 @@
               <height>327</height>
               <aspectratio>stretch</aspectratio>
               <texture border="24">pb-card-border.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>194</left>
@@ -2048,6 +2060,16 @@
               <righttexture>-</righttexture>
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+            </control>
+            <control type="image">
+              <left>2</left>
+              <top>0</top>
+              <width>246</width>
+              <height>355</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-frame.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
             </control>
           </control>
           <control type="label">
@@ -2219,6 +2241,7 @@
               <height>286</height>
               <aspectratio>stretch</aspectratio>
               <texture border="24">pb-card-border.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>169</left>
@@ -2241,6 +2264,16 @@
               <righttexture>-</righttexture>
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+            </control>
+            <control type="image">
+              <left>0</left>
+              <top>0</top>
+              <width>219</width>
+              <height>314</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-frame.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
             </control>
           </control>
           <control type="label">
@@ -2412,6 +2445,7 @@
               <height>255</height>
               <aspectratio>stretch</aspectratio>
               <texture border="24">pb-card-border.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>148</left>
@@ -2434,6 +2468,16 @@
               <righttexture>-</righttexture>
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+            </control>
+            <control type="image">
+              <left>2</left>
+              <top>2</top>
+              <width>190</width>
+              <height>275</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-frame-compact.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
             </control>
           </control>
           <control type="label">
@@ -2605,6 +2649,7 @@
               <height>232</height>
               <aspectratio>stretch</aspectratio>
               <texture border="24">pb-card-border.png</texture>
+              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>133</left>
@@ -2627,6 +2672,16 @@
               <righttexture>-</righttexture>
               <overlaytexture>-</overlaytexture>
               <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+            </control>
+            <control type="image">
+              <left>0</left>
+              <top>0</top>
+              <width>175</width>
+              <height>252</height>
+              <aspectratio>stretch</aspectratio>
+              <texture border="32">pb-focus-frame-compact.png</texture>
+              <visible>Control.HasFocus(200)</visible>
+              <animation effect="fade" start="0" end="100" time="100" tween="cubic" easing="out">Focus</animation>
             </control>
           </control>
           <control type="label">
@@ -2682,109 +2737,6 @@
             <visible>!Control.HasFocus(200)</visible>
           </control>
         </focusedlayout>
-      </control>
-
-      <!-- Stationary Wall Focus Cursor: cumulative Integer.IsGreater delta slides (zero overshoot/bounce!) -->
-      <control type="group">
-        <left>56</left>
-        <top>116</top>
-        <visible>Control.HasFocus(200) + !String.IsEmpty(Window.Property(pb.has200))</visible>
-        <!-- 6 cols (292x472) -->
-        <control type="image">
-          <left>4</left>
-          <top>0</top>
-          <width>284</width>
-          <height>412</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-focus-frame.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.cols),6)</visible>
-          <animation effect="slide" end="292,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,0)">Conditional</animation>
-          <animation effect="slide" end="292,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,1)">Conditional</animation>
-          <animation effect="slide" end="292,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,2)">Conditional</animation>
-          <animation effect="slide" end="292,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,3)">Conditional</animation>
-          <animation effect="slide" end="292,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,4)">Conditional</animation>
-          <animation effect="slide" end="0,472" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,0)">Conditional</animation>
-          <animation effect="slide" end="0,472" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,1)">Conditional</animation>
-        </control>
-        <!-- 7 cols (250x424, default) -->
-        <control type="image">
-          <left>2</left>
-          <top>0</top>
-          <width>246</width>
-          <height>355</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-focus-frame.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.cols),7) | String.IsEmpty(Window.Property(pb.cols))</visible>
-          <animation effect="slide" end="250,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,0)">Conditional</animation>
-          <animation effect="slide" end="250,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,1)">Conditional</animation>
-          <animation effect="slide" end="250,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,2)">Conditional</animation>
-          <animation effect="slide" end="250,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,3)">Conditional</animation>
-          <animation effect="slide" end="250,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,4)">Conditional</animation>
-          <animation effect="slide" end="250,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,5)">Conditional</animation>
-          <animation effect="slide" end="0,424" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,0)">Conditional</animation>
-          <animation effect="slide" end="0,424" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,1)">Conditional</animation>
-        </control>
-        <!-- 8 cols (219x376) -->
-        <control type="image">
-          <left>2</left>
-          <top>2</top>
-          <width>215</width>
-          <height>310</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-focus-frame.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.cols),8)</visible>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,0)">Conditional</animation>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,1)">Conditional</animation>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,2)">Conditional</animation>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,3)">Conditional</animation>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,4)">Conditional</animation>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,5)">Conditional</animation>
-          <animation effect="slide" end="219,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,6)">Conditional</animation>
-          <animation effect="slide" end="0,376" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,0)">Conditional</animation>
-          <animation effect="slide" end="0,376" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,1)">Conditional</animation>
-        </control>
-        <!-- 9 cols (194x338) -->
-        <control type="image">
-          <left>1</left>
-          <top>1</top>
-          <width>192</width>
-          <height>277</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-focus-frame.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.cols),9)</visible>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,0)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,1)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,2)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,3)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,4)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,5)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,6)">Conditional</animation>
-          <animation effect="slide" end="194,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,7)">Conditional</animation>
-          <animation effect="slide" end="0,338" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,0)">Conditional</animation>
-          <animation effect="slide" end="0,338" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,1)">Conditional</animation>
-        </control>
-        <!-- 10 cols (175x310) -->
-        <control type="image">
-          <left>0</left>
-          <top>0</top>
-          <width>175</width>
-          <height>252</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-focus-frame.png</texture>
-          <visible>String.IsEqual(Window.Property(pb.cols),10)</visible>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,0)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,1)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,2)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,3)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,4)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,5)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,6)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,7)">Conditional</animation>
-          <animation effect="slide" end="175,0" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Column,8)">Conditional</animation>
-          <animation effect="slide" end="0,310" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,0)">Conditional</animation>
-          <animation effect="slide" end="0,310" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,1)">Conditional</animation>
-          <animation effect="slide" end="0,310" time="85" tween="cubic" easing="out" condition="Integer.IsGreater(Container(200).Row,2)">Conditional</animation>
-        </control>
       </control>
 
       <!-- PM4K-Style Right-Edge Vertical A-Z Jump List (id=204) -->
@@ -3160,6 +3112,8 @@
 
       <!-- Sliding Foreground Detail Canvas (cumulative incremental delta slides: ZERO overshoot/bounce!) -->
       <control type="group">
+        <animation effect="fade" start="0" end="100" time="170" tween="cubic" easing="out">Visible</animation>
+        <animation effect="slide" start="0,18" end="0,0" time="185" tween="cubic" easing="out">Visible</animation>
         <!-- Movie Layers: Cast (-180) -> Collection (-480) -> Related (-480 without col, -926 with col) -->
         <animation effect="slide" end="0,-180" time="230" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.series)) + [Control.HasFocus(330) | Control.HasFocus(360) | Control.HasFocus(350)]">Conditional</animation>
         <animation effect="slide" end="0,-300" time="230" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.series)) + [Control.HasFocus(360) | Control.HasFocus(350)]">Conditional</animation>
@@ -5188,6 +5142,97 @@
       </control>
     </control>
 
+    <!-- =================================================================== -->
+    <!-- INSTANT CINEMA TRANSITION CURTAIN (Frame 0 response on Detail click)-->
+    <!-- =================================================================== -->
+    <control type="group">
+      <visible>!String.IsEmpty(Window.Property(pb.entering))</visible>
+      <animation effect="fade" start="0" end="100" time="145" tween="cubic" easing="out">Visible</animation>
+      <animation effect="fade" start="100" end="0" time="155" tween="cubic" easing="out">Hidden</animation>
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>1080</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-solid.png</texture>
+        <colordiffuse>FF090A0F</colordiffuse>
+      </control>
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>1080</height>
+        <aspectratio>scale</aspectratio>
+        <texture background="true">$INFO[Window.Property(pb.enter_art)]</texture>
+        <fadetime>140</fadetime>
+        <visible>!String.IsEmpty(Window.Property(pb.enter_art))</visible>
+        <animation effect="zoom" start="104" end="100" center="960,540" time="460" tween="cubic" easing="out">Visible</animation>
+      </control>
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>1080</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-shade.png</texture>
+        <colordiffuse>FF090A0F</colordiffuse>
+      </control>
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>1080</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-fade.png</texture>
+        <colordiffuse>FF090A0F</colordiffuse>
+      </control>
+      <!-- Subtle breathing cinema title & shimmer bar (delayed 180ms so fast opens stay whisper-clean!) -->
+      <control type="group">
+        <animation effect="fade" start="0" end="100" delay="180" time="200" tween="cubic" easing="out">Visible</animation>
+        <animation effect="slide" start="0,12" end="0,0" delay="180" time="220" tween="cubic" easing="out">Visible</animation>
+        <control type="image">
+          <left>88</left>
+          <top>140</top>
+          <width>560</width>
+          <height>122</height>
+          <aspectratio align="left" aligny="bottom">keep</aspectratio>
+          <texture background="true">$INFO[Window.Property(pb.enter_logo)]</texture>
+          <visible>!String.IsEmpty(Window.Property(pb.enter_logo))</visible>
+        </control>
+        <control type="label">
+          <left>88</left>
+          <top>198</top>
+          <width>1040</width>
+          <height>68</height>
+          <font>font52_title</font>
+          <align>left</align>
+          <aligny>center</aligny>
+          <textcolor>E8F5F7FA</textcolor>
+          <shadowcolor>BB000000</shadowcolor>
+          <label>$INFO[Window.Property(pb.enter_title)]</label>
+          <visible>String.IsEmpty(Window.Property(pb.enter_logo))</visible>
+        </control>
+        <control type="image">
+          <left>88</left>
+          <top>284</top>
+          <width>180</width>
+          <height>3</height>
+          <texture>pb-solid.png</texture>
+          <colordiffuse>28FFFFFF</colordiffuse>
+        </control>
+        <control type="image">
+          <left>88</left>
+          <top>284</top>
+          <width>68</width>
+          <height>3</height>
+          <texture>pb-solid.png</texture>
+          <colordiffuse>CCF5F7FA</colordiffuse>
+          <animation effect="slide" start="0,0" end="112,0" time="720" tween="sine" easing="inout" pulse="true" condition="true">Conditional</animation>
+        </control>
+      </control>
+    </control>
+
     <!-- Subtle Bottom-Right Busy Indicator -->
     <control type="label">
       <left>1420</left>
@@ -5199,6 +5244,7 @@
       <aligny>center</aligny>
       <textcolor>99E0E8F5</textcolor>
       <label>$INFO[Window.Property(pb.busy)]</label>
+      <visible>String.IsEmpty(Window.Property(pb.entering))</visible>
     </control>
 
     <!-- =================================================================== -->
@@ -5495,14 +5541,31 @@
         </control>
         <control type="textbox">
           <left>528</left>
-          <top>332</top>
-          <width>864</width>
-          <height>420</height>
+          <top>336</top>
+          <width>844</width>
+          <height>402</height>
           <font>font13</font>
           <align>left</align>
           <textcolor>F0F4FAFF</textcolor>
           <label>$INFO[Window.Property(pb.modal_body)]</label>
-          <autoscroll time="3500" delay="5000" repeat="6000">true</autoscroll>
+          <pagecontrol>104</pagecontrol>
+        </control>
+        <control type="scrollbar" id="104">
+          <left>1392</left>
+          <top>336</top>
+          <width>6</width>
+          <height>402</height>
+          <orientation>vertical</orientation>
+          <showonepage>true</showonepage>
+          <onleft>102</onleft>
+          <onright>102</onright>
+          <onup>104</onup>
+          <ondown>104</ondown>
+          <texturesliderbackground colordiffuse="22FFFFFF">pb-solid.png</texturesliderbackground>
+          <texturesliderbar colordiffuse="66FFFFFF">pb-solid.png</texturesliderbar>
+          <texturesliderbarfocus colordiffuse="E6FFFFFF">pb-solid.png</texturesliderbarfocus>
+          <textureslidernib>-</textureslidernib>
+          <textureslidernibfocus>-</textureslidernibfocus>
         </control>
       </control>
 
@@ -5523,10 +5586,14 @@
           <top>0</top>
           <width>516</width>
           <height>348</height>
-          <onleft>noop</onleft>
-          <onright>noop</onright>
-          <onup>noop</onup>
-          <ondown>noop</ondown>
+          <onleft condition="String.IsEqual(Window.Property(pb.modal_anchor),text)">104</onleft>
+          <onleft condition="!String.IsEqual(Window.Property(pb.modal_anchor),text)">noop</onleft>
+          <onright condition="String.IsEqual(Window.Property(pb.modal_anchor),text)">104</onright>
+          <onright condition="!String.IsEqual(Window.Property(pb.modal_anchor),text)">noop</onright>
+          <onup condition="String.IsEqual(Window.Property(pb.modal_anchor),text)">PageUp(104)</onup>
+          <onup condition="!String.IsEqual(Window.Property(pb.modal_anchor),text)">noop</onup>
+          <ondown condition="String.IsEqual(Window.Property(pb.modal_anchor),text)">PageDown(104)</ondown>
+          <ondown condition="!String.IsEqual(Window.Property(pb.modal_anchor),text)">noop</ondown>
           <orientation>vertical</orientation>
           <scrolltime tween="cubic" easing="out">125</scrolltime>
           <itemlayout width="516" height="58">

@@ -31,7 +31,7 @@ from i18n import tr
 
 
 ROOT = "plugin://plugin.video.cinebridge/"
-LIBRARIES, MODAL, CONTINUE, RECENT, TOP_UNWATCHED = 100, 102, 110, 120, 130
+LIBRARIES, MODAL, MODAL_SCROLL, CONTINUE, RECENT, TOP_UNWATCHED = 100, 102, 104, 110, 120, 130
 WALL, JUMP, SCRUB, WALL_MODES, PEOPLE = 200, 204, 205, 206, 208
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
 
@@ -40,6 +40,7 @@ WALL_DENSITIES = (6, 7, 8, 9, 10)
 BATCH = {WALL: 42, EPISODES: 24, SEASONS: 30}
 MARGIN = {WALL: 14, EPISODES: 5, SEASONS: 7}
 
+ACTION_SELECT_ITEM = 7
 ACTION_SHOW_INFO = 11
 ACTION_PLAYER_PLAY = 79
 ACTION_CONTEXT_MENU = 117
@@ -277,6 +278,7 @@ class Cinema(xbmcgui.WindowXML):
         self.play_sync_seen = ""
         self.play_sync_until = 0
         self.home_initialized = False
+        self.entering_detail = False
         monitor = xbmc.Monitor()
         # Only socket reads run in workers. Window mutations stay on this thread.
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="CineBridge browse")
@@ -378,7 +380,7 @@ class Cinema(xbmcgui.WindowXML):
 
     def _fallback_focus(self):
         if self.modal:
-            return MODAL
+            return MODAL_SCROLL if self.modal.get("mode") == "text" else MODAL
         if self.screen == "home":
             return LIBRARIES if self.rows.get(LIBRARIES) else 101
         if self.screen == "wall":
@@ -403,12 +405,30 @@ class Cinema(xbmcgui.WindowXML):
 
     def focus_on(self, control):
         with self._lock:
-            if control and control != MODAL:
+            if control and control not in (MODAL, MODAL_SCROLL):
                 self.focus = control
             self.focus_request = (control, time.monotonic() + 0.8)
 
     def text(self, key, value):
         self.setProperty("pb." + key, str(value or ""))
+
+    def _start_entering(self, row):
+        art = row.get("art") or row.get("parentArt") or row.get("grandparentArt") or ""
+        title = (row.get("grandparentTitle") if row.get("type") == "episode" and row.get("grandparentTitle")
+                 else row.get("title")) or ""
+        logo = row.get("clearLogo") or ""
+        self.entering_detail = True
+        self.text("enter_art", art)
+        self.text("enter_title", title)
+        self.text("enter_logo", logo)
+        self.text("entering", "yes")
+
+    def _clear_entering(self):
+        if not self.entering_detail:
+            return
+        self.entering_detail = False
+        for key in ("entering", "enter_art", "enter_title", "enter_logo"):
+            self.text(key, "")
 
     def toast(self, message, duration=2.4):
         self.text("toast", message)
@@ -420,9 +440,9 @@ class Cinema(xbmcgui.WindowXML):
             ret = self.modal["return_focus"]
         else:
             cur = self.getFocusId()
-            ret = cur if (cur and cur != MODAL) else self.focus
-        if not ret or ret == MODAL:
-            ret = self.focus if (self.focus and self.focus != MODAL) else self._fallback_focus()
+            ret = cur if (cur and cur not in (MODAL, MODAL_SCROLL)) else self.focus
+        if not ret or ret in (MODAL, MODAL_SCROLL):
+            ret = self.focus if (self.focus and self.focus not in (MODAL, MODAL_SCROLL)) else self._fallback_focus()
         if mode == "text":
             anchor = "text"
         rows_bucket = "6plus" if len(norm) > 6 else str(max(2, len(norm)))
@@ -436,7 +456,7 @@ class Cinema(xbmcgui.WindowXML):
         self.text("modal_body", body)
         self.text("modal", "yes")
         self.bind(MODAL, norm, preselect)
-        self.focus_on(MODAL)
+        self.focus_on(MODAL_SCROLL if mode == "text" else MODAL)
 
     def open_text_modal(self, title_text, body, subtitle="", keep_focus=False):
         self.open_modal(
@@ -557,6 +577,7 @@ class Cinema(xbmcgui.WindowXML):
                 elif control not in (307, JUMP, RELATED, COLLECTION, "avatar"):
                     self.toast(_format_error(err))
                 if control in ("open_screen", "shuffle"):
+                    self._clear_entering()
                     self._restore_lost_focus()
                 continue
             done(result)
@@ -770,6 +791,8 @@ class Cinema(xbmcgui.WindowXML):
     # ── Navigation Stack ───────────────────────────────────────────────────
 
     def navigate(self, screen, show=True, origin_focus=None):
+        if screen != "detail":
+            self._clear_entering()
         if self.modal:
             self.close_modal(refocus=False)
         focus = origin_focus if (origin_focus and origin_focus != MODAL) else self.getFocusId()
@@ -1069,7 +1092,7 @@ class Cinema(xbmcgui.WindowXML):
             self.text("walllogo", logo)
         elif art != self.wall_art or logo != self.wall_logo:
             with self._lock:
-                self.pending_wallart = (time.monotonic() + 0.12, art, logo)
+                self.pending_wallart = (time.monotonic() + 0.35, art, logo)
         else:
             with self._lock:
                 self.pending_wallart = None
@@ -1362,6 +1385,7 @@ class Cinema(xbmcgui.WindowXML):
 
         if origin_focus is None:
             origin_focus = self.getFocusId()
+        self._start_entering(row)
         args = ("detail_bundle", self.server, kind, key, target_season, target_ep)
         self.submit("open_screen", lambda: read(*args),
                     lambda bundle: self._commit_detail(bundle, kind, row, origin_focus))
@@ -1448,6 +1472,7 @@ class Cinema(xbmcgui.WindowXML):
         self._prepare_tracks_from_bundle(active_row, bundle)
         self.describe(active_row, immediate_art=True, fetch_opts=False)
         self.text("screen", "detail")
+        self._clear_entering()
         self.focus_on(target_focus)
 
     def _maybe_load_collection(self, row):
@@ -2239,8 +2264,16 @@ class Cinema(xbmcgui.WindowXML):
 
     def onAction(self, action):
         key = action.getId()
+        if self.entering_detail:
+            if key in BACK_ACTIONS:
+                self._cancel_jobs(("open_screen",))
+                self._clear_entering()
+                self._restore_lost_focus()
+            return
         if self.modal:
             if key in BACK_ACTIONS:
+                self.close_modal()
+            elif self.modal.get("mode") == "text" and key == ACTION_SELECT_ITEM and self.getFocusId() == MODAL_SCROLL:
                 self.close_modal()
             return
         if key in BACK_ACTIONS:
@@ -2338,11 +2371,15 @@ class Cinema(xbmcgui.WindowXML):
         xbmc.Player().play(path, item)
 
     def onClick(self, control):
+        if self.entering_detail:
+            return
         if self.modal:
             if control == MODAL:
                 self.selected(MODAL)
                 pos = self.positions.get(MODAL, 0)
                 self.modal["on_select"](pos)
+            elif control == MODAL_SCROLL and self.modal.get("mode") == "text":
+                self.close_modal()
             return
         if control == 101:
             self.open_search_popover()

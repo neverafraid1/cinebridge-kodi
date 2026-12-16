@@ -122,7 +122,7 @@ func httpClient() *http.Client {
 func identify(req *http.Request, id string) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Product", "CineBridge for Kodi")
-	req.Header.Set("X-Plex-Version", "0.4.0")
+	req.Header.Set("X-Plex-Version", "0.4.1")
 	req.Header.Set("X-Plex-Client-Identifier", id)
 }
 
