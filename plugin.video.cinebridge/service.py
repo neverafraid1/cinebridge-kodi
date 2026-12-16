@@ -372,7 +372,8 @@ def main():
     stderr_fh = None
     last_restart = None
     startup = True
-    startup_deadline = time.monotonic() + 45
+    startup_home_at = None
+    startup_deadline = time.monotonic() + 60
     poster_mode = None
     poster_error_notified = False
     try:
@@ -400,7 +401,7 @@ def main():
                 stderr_fh = open(log_path, "wb")
                 child = subprocess.Popen([binary, "serve", profile], stdout=subprocess.DEVNULL,
                                          stderr=stderr_fh, env=env)
-            if monitor.waitForAbort(0.5 if player.session else 1):
+            if monitor.waitForAbort(0.5 if (player.session or startup) else 1):
                 break
             if child.poll() is not None:
                 continue
@@ -409,13 +410,23 @@ def main():
                 import xbmcgui
                 home = xbmcgui.Window(10000)
                 flag = "CineBridge.StartupHandled"
-                if home.getProperty(flag) or not addon.getSettingBool("cinema_startup") or player.isPlaying() or time.monotonic() > startup_deadline:
+                live_addon = xbmcaddon.Addon()
+                if home.getProperty(flag) or not live_addon.getSettingBool("cinema_startup") or player.isPlaying() or time.monotonic() > startup_deadline:
                     startup = False
-                elif xbmc.getCondVisibility("Window.IsActive(home) + !System.HasActiveModalDialog + !System.HasVisibleModalDialog"):
-                    startup = False
-                    xbmc.executebuiltin("RunScript(plugin.video.cinebridge)")
                 elif not xbmc.getCondVisibility("Window.IsActive(startup) | Window.IsActive(home) | Window.IsActive(loginscreen)"):
                     startup = False
+                elif xbmc.getCondVisibility("Window.IsActive(home) + !System.HasActiveModalDialog + !System.HasVisibleModalDialog"):
+                    if os.path.exists(bridge.socket_path(profile)):
+                        try:
+                            delay = max(0, min(30, int(live_addon.getSettingInt("cinema_startup_delay"))))
+                        except (AttributeError, TypeError, ValueError):
+                            delay = 0
+                        now = time.monotonic()
+                        if startup_home_at is None:
+                            startup_home_at = now
+                        if now - startup_home_at >= delay:
+                            startup = False
+                            xbmc.executebuiltin("RunScript(plugin.video.cinebridge, startup)")
                 if not startup:
                     home.setProperty(flag, "1")
             player.tick()

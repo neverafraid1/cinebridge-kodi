@@ -188,4 +188,72 @@ class TestServiceEnvironment(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("GODEBUG", calls[0]["env"])
 
+    def test_startup_waits_for_socket_and_respects_delay(self):
+        import tempfile
+        builtins = []
+        props = {}
+        ticks = [0]
+
+        class Player:
+            def isPlaying(self): return False
+
+        class Monitor:
+            def abortRequested(self): return ticks[0] >= 4
+            def waitForAbort(self, interval):
+                ticks[0] += 1
+                return ticks[0] >= 4
+
+        class Child:
+            def poll(self): return None
+            def terminate(self): pass
+            def wait(self, timeout): pass
+
+        with tempfile.TemporaryDirectory() as profile:
+            sock = Path(profile) / "service.sock"
+            sock.write_text("")
+
+            class Addon:
+                def getAddonInfo(self, key): return {"profile": profile, "path": profile}[key]
+                def getSettingBool(self, key): return key == "cinema_startup"
+                def getSettingInt(self, key): return 5 if key == "cinema_startup_delay" else 0
+
+            window = types.SimpleNamespace(
+                getProperty=lambda k: props.get(k, ""),
+                setProperty=lambda k, v: props.__setitem__(k, v),
+            )
+            now = [100.0]
+
+            def monotonic():
+                val = now[0]
+                now[0] += 3.0
+                return val
+
+            modules = {
+                "xbmc": types.SimpleNamespace(
+                    Player=Player, Monitor=Monitor,
+                    executebuiltin=lambda cmd: builtins.append(cmd),
+                    getCondVisibility=lambda expr: True,
+                    getGlobalIdleTime=lambda: 60,
+                ),
+                "xbmcgui": types.SimpleNamespace(Window=lambda _: window),
+                "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+                "xbmcvfs": types.SimpleNamespace(translatePath=lambda value: value),
+                "i18n": types.SimpleNamespace(tr=lambda text: text),
+                "bridge": types.SimpleNamespace(
+                    socket_path=lambda p: str(sock),
+                    call=lambda *a, **kw: {"status": "ok"},
+                ),
+            }
+            script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "service.py"
+            with patch.dict(sys.modules, modules), \
+                 patch("subprocess.Popen", return_value=Child()), \
+                 patch("os.access", return_value=True), \
+                 patch("time.monotonic", side_effect=monotonic):
+                spec = importlib.util.spec_from_file_location("service_startup_delay", script)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                module.main()
+        self.assertEqual(builtins, ["RunScript(plugin.video.cinebridge, startup)"])
+        self.assertEqual(props.get("CineBridge.StartupHandled"), "1")
+
 if __name__ == "__main__": unittest.main()

@@ -2071,35 +2071,80 @@ class Cinema(xbmcgui.WindowXML):
                 self.submit("logout", lambda: read("logout", allowed=("login",)), logged_out)
         self.open_modal(self.home.get("name") or "CineBridge", items, picked, anchor="top")
 
-    def open_plugin_settings(self, keep_focus=False):
+    def choose_startup_delay(self, keep_focus=False):
         addon = xbmcaddon.Addon()
-        entries = (
-            ("prefetch_posters", tr("预加载海报缩略图")),
-            ("cinema_startup", tr("启动时自动进入影院界面")),
-        )
+        try:
+            current = max(0, min(30, int(addon.getSettingInt("cinema_startup_delay"))))
+        except (AttributeError, TypeError, ValueError):
+            current = 0
+        options = (0, 3, 5, 10, 15, 30)
+        if current not in options:
+            options = tuple(sorted(options + (current,)))
+        items = [
+            {
+                "label": tr("立即") if sec == 0 else tr("{n} 秒").format(n=sec),
+                "checked": sec == current,
+            }
+            for sec in options
+        ]
+        pre = options.index(current)
+
+        def picked(idx):
+            if 0 <= idx < len(options):
+                addon.setSettingInt("cinema_startup_delay", options[idx])
+                self.open_plugin_settings(keep_focus=True, preselect=1)
+
+        self.open_modal(tr("启动延迟"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
+
+    def open_plugin_settings(self, keep_focus=False, preselect=0):
+        addon = xbmcaddon.Addon()
+
+        def delay_label():
+            try:
+                sec = max(0, min(30, int(addon.getSettingInt("cinema_startup_delay"))))
+            except (AttributeError, TypeError, ValueError):
+                sec = 0
+            return tr("立即") if sec == 0 else tr("{n} 秒").format(n=sec)
+
         def render(pre=0):
-            items = []
-            for sid, label in entries:
-                enabled = addon.getSettingBool(sid)
-                items.append({
-                    "label": label,
-                    "sub": tr("已开启") if enabled else tr("已关闭"),
-                    "checked": enabled,
-                })
-            items.append({
-                "label": tr("媒体库每行海报数"),
-                "sub": tr("{n} 列").format(n=self.wall_cols),
-            })
+            auto_start = addon.getSettingBool("cinema_startup")
+            prefetch = addon.getSettingBool("prefetch_posters")
+            items = [
+                {
+                    "label": tr("开机自动进入影院"),
+                    "sub": tr("已开启") if auto_start else tr("已关闭"),
+                    "checked": auto_start,
+                },
+                {
+                    "label": tr("启动延迟"),
+                    "sub": delay_label(),
+                },
+                {
+                    "label": tr("预加载海报缩略图"),
+                    "sub": tr("已开启") if prefetch else tr("已关闭"),
+                    "checked": prefetch,
+                },
+                {
+                    "label": tr("媒体库每行海报数"),
+                    "sub": tr("{n} 列").format(n=self.wall_cols),
+                },
+            ]
+
             def picked(idx):
-                if idx == len(entries):
+                if idx == 0:
+                    addon.setSettingBool("cinema_startup", not addon.getSettingBool("cinema_startup"))
+                    render(pre=0)
+                elif idx == 1:
+                    self.choose_startup_delay(keep_focus=True)
+                elif idx == 2:
+                    addon.setSettingBool("prefetch_posters", not addon.getSettingBool("prefetch_posters"))
+                    render(pre=2)
+                elif idx == 3:
                     self.choose_density(keep_focus=True)
-                    return
-                if 0 <= idx < len(entries):
-                    sid, _ = entries[idx]
-                    addon.setSettingBool(sid, not addon.getSettingBool(sid))
-                    render(pre=idx)
+
             self.open_modal(tr("插件设置"), items, picked, preselect=pre, keep_focus=True if pre or keep_focus else False, anchor="top")
-        render(0)
+
+        render(preselect)
 
     def open_sync_settings(self, keep_focus=False):
         seq = self.modal_seq
@@ -2593,9 +2638,19 @@ def _pick_server(home):
     return bridge.call("select", servers[choice]["id"], timeout=20)
 
 
-def _ensure_ready():
+def _ensure_ready(is_startup=False):
     """Resolve login, session reset, or server selection before opening Cinema."""
     home = bridge.call("home", timeout=15)
+    if is_startup and home.get("status") == "unavailable" and not home.get("servers"):
+        monitor = xbmc.Monitor()
+        for _ in range(3):
+            if monitor.waitForAbort(1.5):
+                return None
+            if not xbmc.getCondVisibility("Window.IsActive(home) | Window.IsActive(startup)"):
+                return None
+            home = bridge.call("home", timeout=15)
+            if home.get("status") != "unavailable" or home.get("servers"):
+                break
     for _ in range(12):
         status = home.get("status")
         if status == "sections":
@@ -2656,9 +2711,10 @@ def main():
             xbmc.log(f"CineBridge sync_settings failed: {err!r}", xbmc.LOGERROR)
             xbmcgui.Dialog().ok("CineBridge", tr("无法启动 CineBridge 或请求超时。"))
         return
+    is_startup = len(sys.argv) > 1 and sys.argv[1] == "startup"
     addon = xbmcaddon.Addon()
     try:
-        home = _ensure_ready()
+        home = _ensure_ready(is_startup=is_startup)
     except (OSError, ValueError) as err:
         xbmc.log(f"CineBridge startup home call failed: {err!r}", xbmc.LOGERROR)
         xbmcgui.Dialog().notification("CineBridge", tr("读取失败，请重试。"))

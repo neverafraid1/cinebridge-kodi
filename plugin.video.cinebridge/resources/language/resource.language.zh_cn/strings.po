@@ -27,12 +27,12 @@ msgid "Cinema"
 msgstr "影院"
 
 msgctxt "#32006"
-msgid "Open Cinema when Kodi starts"
-msgstr "Kodi 启动后进入影院"
+msgid "Auto-launch Cinema on Kodi startup"
+msgstr "Kodi 启动后自动进入影院"
 
 msgctxt "#32007"
-msgid "Open CineBridge once the home screen is ready. Playback will not be interrupted."
-msgstr "首页就绪后自动打开 CineBridge，不打断播放。"
+msgid "Automatically open CineBridge once Kodi finishes starting up, without interrupting playback."
+msgstr "开机进入 Kodi 首页后自动打开 CineBridge，不会打断正在进行的播放。"
 
 msgctxt "#32008"
 msgid "Library posters per row"
@@ -41,3 +41,11 @@ msgstr "媒体库每行海报数"
 msgctxt "#32009"
 msgid "Choose how many posters are displayed per row in the Cinema poster wall (6 to 10)."
 msgstr "设置影院海报墙每行显示的海报数量（6 到 10 列），海报大小将自动适配。"
+
+msgctxt "#32010"
+msgid "Startup delay (seconds)"
+msgstr "启动延迟（秒）"
+
+msgctxt "#32011"
+msgid "Seconds to wait on the Kodi home screen before auto-launching Cinema (0 for immediate)."
+msgstr "在 Kodi 首页就绪后等待指定秒数再自动进入影院（0 为立即进入）。"

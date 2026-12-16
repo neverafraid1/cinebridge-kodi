@@ -27,11 +27,11 @@ msgid "Cinema"
 msgstr ""
 
 msgctxt "#32006"
-msgid "Open Cinema when Kodi starts"
+msgid "Auto-launch Cinema on Kodi startup"
 msgstr ""
 
 msgctxt "#32007"
-msgid "Open CineBridge once the home screen is ready. Playback will not be interrupted."
+msgid "Automatically open CineBridge once Kodi finishes starting up, without interrupting playback."
 msgstr ""
 
 msgctxt "#32008"
@@ -40,4 +40,12 @@ msgstr ""
 
 msgctxt "#32009"
 msgid "Choose how many posters are displayed per row in the Cinema poster wall (6 to 10)."
+msgstr ""
+
+msgctxt "#32010"
+msgid "Startup delay (seconds)"
+msgstr ""
+
+msgctxt "#32011"
+msgid "Seconds to wait on the Kodi home screen before auto-launching Cinema (0 for immediate)."
 msgstr ""

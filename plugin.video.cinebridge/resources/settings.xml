@@ -22,6 +22,19 @@
           <default>false</default>
           <control type="toggle"/>
         </setting>
+        <setting id="cinema_startup_delay" type="integer" label="32010" help="32011">
+          <level>0</level>
+          <default>0</default>
+          <constraints>
+            <minimum>0</minimum>
+            <step>1</step>
+            <maximum>30</maximum>
+          </constraints>
+          <dependencies>
+            <dependency type="enable" setting="cinema_startup">true</dependency>
+          </dependencies>
+          <control type="spinner" format="integer"/>
+        </setting>
         <setting id="wall_columns" type="integer" label="32008" help="32009">
           <level>0</level>
           <default>7</default>

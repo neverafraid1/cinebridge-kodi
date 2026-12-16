@@ -34,13 +34,19 @@ class DirectEntryTests(unittest.TestCase):
         settings = ET.parse(ADDON_ROOT / "resources/settings.xml").getroot()
         action = settings.find(".//setting[@id='sync_settings']/data")
         self.assertEqual(action.text, "RunScript(plugin.video.cinebridge, sync_settings)")
+        self.assertIsNotNone(settings.find(".//setting[@id='cinema_startup']"))
+        self.assertIsNotNone(settings.find(".//setting[@id='cinema_startup_delay']"))
 
     def _base_modules(self, bridge_call, dialog_cls, link_result="linked"):
         class DummyWindowXML:
             def __init__(self, *args, **kwargs):
                 pass
         return {
-            "xbmc": types.SimpleNamespace(log=lambda *a, **k: None, LOGERROR=4, LOGWARNING=3, executebuiltin=lambda *a: None),
+            "xbmc": types.SimpleNamespace(
+                log=lambda *a, **k: None, LOGERROR=4, LOGWARNING=3, executebuiltin=lambda *a: None,
+                getCondVisibility=lambda *a: True,
+                Monitor=lambda: types.SimpleNamespace(waitForAbort=lambda *a: False),
+            ),
             "xbmcaddon": types.SimpleNamespace(Addon=lambda: types.SimpleNamespace(getAddonInfo=lambda k: "/tmp")),
             "xbmcgui": types.SimpleNamespace(WindowXML=DummyWindowXML, Dialog=dialog_cls, Window=lambda _: types.SimpleNamespace(getProperty=lambda k: "", setProperty=lambda *a: None, clearProperty=lambda k: None)),
             "xbmcvfs": types.SimpleNamespace(translatePath=lambda p: p),
@@ -122,6 +128,24 @@ class DirectEntryTests(unittest.TestCase):
             cinema = _load_cinema(modules)
             cinema.main()
         modules["playback"].run_sync_settings_dialog.assert_called_once_with("CineBridge")
+
+    def test_startup_retries_transient_boot_network_unavailable(self):
+        replies = iter([
+            {"status": "unavailable"},
+            {"status": "sections", "server": "s1", "name": "NAS", "sections": []},
+        ])
+        calls = []
+
+        def bridge_call(action, *args, **kwargs):
+            calls.append(action)
+            return next(replies)
+
+        modules = self._base_modules(bridge_call, Mock())
+        with patch.dict(sys.modules, modules):
+            cinema = _load_cinema(modules)
+            home = cinema._ensure_ready(is_startup=True)
+        self.assertEqual(home["status"], "sections")
+        self.assertEqual(calls, ["home", "home"])
 
 
 if __name__ == "__main__":
