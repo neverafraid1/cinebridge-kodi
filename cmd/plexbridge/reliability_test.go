@@ -76,22 +76,25 @@ func TestProgressDecisionExpires(t *testing.T) {
 }
 
 func TestImageEviction(t *testing.T) {
-	p, e := newPlayer(nil)
+	p, e := newPlayer(nil, "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer p.close()
 	image := func(i int) string {
-		return p.image(&proxyFake{}, plex.Server{ClientIdentifier: "s"}, fmt.Sprintf("/library/metadata/%d/thumb/1", i))
+		return p.image("scope", &proxyFake{}, plex.Server{ClientIdentifier: "s"}, fmt.Sprintf("/library/metadata/%d/thumb/1", i))
 	}
 	first, second := image(1), image(2)
 	for i := 3; i <= 20000; i++ {
 		image(i)
 	}
-	if image(1) != first || image(20001) == "" || image(1) != first || image(2) == second {
+	if image(1) != first || image(20001) == "" || image(1) != first {
 		t.Fatal("unexpected image eviction")
 	}
-	if len(p.images) != 20000 || len(p.imageIDs) != 20000 || p.order.Len() != 20000 {
+	if _, exists := p.images[second[len(second)-32:]]; exists || image(2) != second {
+		t.Fatal("old entry retained or ID changed")
+	}
+	if len(p.images) != 20000 || p.order.Len() != 20000 {
 		t.Fatal("unbounded image cache")
 	}
 }

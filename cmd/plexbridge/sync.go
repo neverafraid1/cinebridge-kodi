@@ -19,6 +19,7 @@ import (
 )
 
 type syncManager struct {
+	player        *player
 	events        *notifications
 	mu            sync.Mutex
 	cancel        context.CancelFunc
@@ -83,6 +84,24 @@ func (m *syncManager) start(parent context.Context, s session) {
 		defer close(done)
 		defer events.stop()
 		api := plex.NewAPI(s.ClientID)
+		var posterServers chan plex.Server
+		if m.player != nil {
+			posterServers = make(chan plex.Server, 1)
+			finished := make(chan struct{})
+			go func() { defer close(finished); m.player.posterLoop(ctx, s, api, posterServers) }()
+			defer func() { cancel(); <-finished }()
+		}
+		// A slow poster download must never block catalogue synchronization.
+		publishServer := func(next plex.Server) {
+			if posterServers == nil {
+				return
+			}
+			select {
+			case <-posterServers:
+			default:
+			}
+			posterServers <- next
+		}
 		var srv plex.Server
 		var batch map[string]bool
 		var deadline time.Time
@@ -104,6 +123,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 					}
 					if srv.ClientIdentifier == "" {
 						events.stop()
+						publishServer(plex.Server{})
 						_ = m.db.SaveLibraries(ctx, s.Scope, s.LastServer, "", nil)
 						err = plex.ErrUnavailable
 					}
@@ -113,6 +133,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 					err = e
 					if err == nil {
 						events.follow(ctx, api, srv, selected)
+						publishServer(srv)
 						recoverPendingWithGuard(ctx, m.db, api, s.Scope, srv, m.progressMu, m.active)
 					}
 				}
@@ -120,6 +141,9 @@ func (m *syncManager) start(parent context.Context, s session) {
 			var stats syncer.Stats
 			if err == nil {
 				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) { m.mu.Lock(); m.lists, m.items = v.Lists, v.Items; m.mu.Unlock() })
+			}
+			if m.player != nil && stats.Lists > 0 {
+				m.player.wakePosters()
 			}
 			m.mu.Lock()
 			m.lists, m.items = stats.Lists, stats.Items

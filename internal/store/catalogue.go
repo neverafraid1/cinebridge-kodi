@@ -181,3 +181,42 @@ func (s *Store) Genres(ctx context.Context, l List, start, size int) (plex.Page,
 	}
 	return page, nil
 }
+
+// PosterPaths reads only movie and TV show covers from committed snapshots.
+// No metadata for individual seasons, episodes, people or backdrops is loaded.
+func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string, error) {
+	selected, _, err := s.Selection(ctx, scope, server)
+	if err != nil {
+		return nil, err
+	}
+	_, libs, err := s.Libraries(ctx, scope, server)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, lib := range libs {
+		if !selected.Includes(lib.Key) || (lib.Type != "movie" && lib.Type != "show") {
+			continue
+		}
+		rows, err := s.read.QueryContext(ctx, `SELECT COALESCE(json_extract(i.data,'$.thumb'),'') FROM lists l JOIN items i USING(scope,server,kind,key,generation)
+ WHERE l.scope=? AND l.server=? AND l.kind=? AND l.key=? AND l.section=? ORDER BY i.position`, scope, server, lib.Type, lib.Key, lib.Key)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var path string
+			if err = rows.Scan(&path); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if path != "" {
+				paths = append(paths, path)
+			}
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return paths, nil
+}

@@ -60,12 +60,12 @@ func serve(ctx context.Context, dir string) error {
 		return err
 	}
 	defer db.Close()
-	player, err := newPlayer(db)
+	player, err := newPlayer(db, dir)
 	if err != nil {
 		return err
 	}
 	defer player.close()
-	manager := &syncManager{db: db, progressMu: &player.locks, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
+	manager := &syncManager{player: player, db: db, progressMu: &player.locks, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
 	defer manager.stop()
 	go func() { <-ctx.Done(); listener.Close() }()
 	registry := sessions{parent: ctx}
@@ -187,8 +187,10 @@ func serve(ctx context.Context, dir string) error {
 					player.clear()
 					player.clearImages()
 					cache.clear()
-					if request.Action == "logout" && previous.Scope != "" && db.ClearScope(ctx, previous.Scope) != nil {
-						return view{Status: "storage_error"}
+					if request.Action == "logout" && previous.Scope != "" {
+						if errors.Join(db.ClearScope(ctx, previous.Scope), player.posters.Clear(previous.Scope)) != nil {
+							return view{Status: "storage_error"}
+						}
 					}
 					if v.Status == "sections" {
 						previous.LastServer = v.Server
@@ -203,6 +205,9 @@ func serve(ctx context.Context, dir string) error {
 			case "play_details", "play_prepare", "play_end", "item_details", "play_event",
 				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
 				enc.Encode(player.command(requestCtx, dir, request))
+				return
+			case "poster_mode":
+				enc.Encode(player.posterMode(request.Args))
 				return
 			case "sync_options", "sync_save":
 				enc.Encode(manager.preferences(ctx, requestCtx, dir, request))
@@ -238,7 +243,7 @@ func serve(ctx context.Context, dir string) error {
 						api = player.artwork(dir, current)
 					}
 					for i := range v.Page.Items {
-						player.decorate(api, *v.serverRef, &v.Page.Items[i])
+						player.decorate(current.Scope, api, *v.serverRef, &v.Page.Items[i])
 					}
 				}
 			}

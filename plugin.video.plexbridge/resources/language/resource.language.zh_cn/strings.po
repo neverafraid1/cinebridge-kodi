@@ -13,3 +13,11 @@ msgstr "同步范围"
 msgctxt "#32002"
 msgid "Choose which libraries to sync on the current server. Other libraries remain available online."
 msgstr "选择当前服务器上要同步的媒体库。其他库仍可在线浏览。"
+
+msgctxt "#32003"
+msgid "Preload movie and TV show posters"
+msgstr "预下载电影和电视剧海报"
+
+msgctxt "#32004"
+msgid "PlexBridge saves small posters for synced libraries while idle (512 MiB maximum). Pauses during playback or below 1 GiB free. Existing posters remain when disabled."
+msgstr "空闲时将已同步库的海报缩略图保存到 PlexBridge 目录，最多 512 MiB。播放时或剩余空间不足 1 GiB 时暂停。关闭后停止预下载，保留已有图片。"

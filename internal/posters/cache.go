@@ -1,0 +1,158 @@
+// Package posters owns PlexBridge's optional, bounded poster thumbnails.
+// It has no dependency on a media centre, its skin or its texture database.
+package posters
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+)
+
+const (
+	Limit    = 512 << 20
+	Reserve  = 1 << 30
+	maxInput = 6 << 20
+)
+
+var ErrSpace = errors.New("poster space limit reached")
+
+type Cache struct{ root string }
+
+func New(profile string) *Cache { return &Cache{root: filepath.Join(profile, "posters")} }
+func hash(s string) string      { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func (c *Cache) folder(scope, server string) string {
+	return filepath.Join(c.root, hash(scope), hash(server))
+}
+func (c *Cache) Clear(scope string) error { return os.RemoveAll(filepath.Join(c.root, hash(scope))) }
+func (c *Cache) Path(scope, server, id string) string {
+	if scope == "" || server == "" || len(id) != 32 {
+		return ""
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return ""
+	}
+	return filepath.Join(c.folder(scope, server), id+".jpg")
+}
+
+// Only one producer runs at a time. Account for other servers too, and
+// reserve at least one block per file even for very small images.
+type Batch struct {
+	dir  string
+	used int64
+}
+
+func blocks(n int64) int64 { return (n + 4095) / 4096 * 4096 }
+func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string]bool) (*Batch, error) {
+	if scope == "" || server == "" {
+		return nil, fs.ErrInvalid
+	}
+	b := &Batch{dir: c.folder(scope, server)}
+	if err := os.MkdirAll(b.dir, 0700); err != nil {
+		return nil, err
+	}
+	err := filepath.WalkDir(c.root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".partial-") || (filepath.Dir(path) == b.dir && strings.HasSuffix(name, ".jpg") && !keep[strings.TrimSuffix(name, ".jpg")]) {
+			return os.Remove(path)
+		}
+		info, e := d.Info()
+		if e != nil {
+			return e
+		}
+		b.used += blocks(info.Size())
+		return nil
+	})
+	return b, err
+}
+func (b *Batch) Space() bool {
+	var st syscall.Statfs_t
+	return b.used < Limit && syscall.Statfs(b.dir, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) > Reserve+(256<<10)
+}
+func (b *Batch) Save(ctx context.Context, id string, r io.Reader) error {
+	if len(id) != 32 {
+		return fs.ErrInvalid
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return fs.ErrInvalid
+	}
+	if !b.Space() {
+		return ErrSpace
+	}
+	data, err := thumbnail(r)
+	if err != nil {
+		return err
+	}
+	if b.used+blocks(int64(len(data))) > Limit || !b.Space() {
+		return ErrSpace
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	tmp, err := os.CreateTemp(b.dir, ".partial-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, e := tmp.Write(data)
+	if err = errors.Join(e, tmp.Close(), ctx.Err()); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), filepath.Join(b.dir, id+".jpg")); err == nil {
+		b.used += blocks(int64(len(data)))
+	}
+	return err
+}
+
+func thumbnail(r io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxInput+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxInput {
+		return nil, fs.ErrInvalid
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	w, h := config.Width, config.Height
+	if w <= 0 || h <= 0 || w > 4096 || h > 4096 || w*h > 6_000_000 {
+		return nil, fs.ErrInvalid
+	}
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	scale := min(1., 360./float64(w), 540./float64(h))
+	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	var out bytes.Buffer
+	if err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 78}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}

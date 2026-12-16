@@ -126,7 +126,7 @@ func TestAdmissionReservesPlayback(t *testing.T) {
 }
 
 func TestDelayedStopCannotRevokeNextEpisode(t *testing.T) {
-	p, err := newPlayer(nil)
+	p, err := newPlayer(nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

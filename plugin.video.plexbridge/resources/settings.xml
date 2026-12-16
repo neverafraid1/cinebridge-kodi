@@ -8,6 +8,11 @@
           <data>RunPlugin(plugin://plugin.video.plexbridge/?action=sync_settings)</data>
           <control type="button" format="action"><close>true</close></control>
         </setting>
+        <setting id="prefetch_posters" type="boolean" label="32003" help="32004">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
       </group>
     </category>
   </section>

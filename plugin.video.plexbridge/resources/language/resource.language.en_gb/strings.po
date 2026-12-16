@@ -13,3 +13,11 @@ msgstr ""
 msgctxt "#32002"
 msgid "Choose which libraries to sync on the current server. Other libraries remain available online."
 msgstr ""
+
+msgctxt "#32003"
+msgid "Preload movie and TV show posters"
+msgstr ""
+
+msgctxt "#32004"
+msgid "PlexBridge saves small posters for synced libraries while idle (512 MiB maximum). Pauses during playback or below 1 GiB free. Existing posters remain when disabled."
+msgstr ""

@@ -147,6 +147,7 @@ def main():
     monitor = xbmc.Monitor()
     player = PlaybackMonitor()
     child = None
+    poster_mode = None
     try:
         os.makedirs(profile, mode=0o700, exist_ok=True)
         if not os.access(binary, os.X_OK):
@@ -156,11 +157,23 @@ def main():
                 env = dict(os.environ)
                 env.pop("GODEBUG", None)
                 env.setdefault("GOMAXPROCS", str(min(os.cpu_count() or 1, 2)))
+                poster_mode = None
                 child = subprocess.Popen([binary, "serve", profile], stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, env=env)
             if monitor.waitForAbort(1):
                 break
             player.tick()
+            # Only forward user preference and activity. The backend owns
+            # the files, download policy and scheduling.
+            try:
+                enabled = xbmcaddon.Addon().getSettingBool("prefetch_posters")
+                mode = "off"
+                if enabled:
+                    mode = "pause" if player.isPlaying() or xbmc.getGlobalIdleTime() < 15 else "on"
+                if mode != poster_mode and bridge.call("poster_mode", mode, timeout=2).get("status") == "ok":
+                    poster_mode = mode
+            except (OSError, RuntimeError, ValueError):
+                pass
     finally:
         player.close()
         if child and child.poll() is None:

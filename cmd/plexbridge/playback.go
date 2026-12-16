@@ -3,17 +3,22 @@ package main
 import (
 	"container/list"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/posters"
 	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
 	"github.com/neverafraid1/plexbridge-kodi/internal/store"
 )
@@ -68,6 +73,7 @@ type playbackSession struct {
 	expires   time.Time
 }
 type imageSession struct {
+	scope   string
 	node    *list.Element
 	server  plex.Server
 	api     imageSource
@@ -76,14 +82,18 @@ type imageSession struct {
 	ctx     context.Context
 }
 type player struct {
-	discovery   *discovery
-	imageSlots  chan struct{}
-	locks       itemLocks
-	retired     map[string]*playbackSession
-	db          *store.Store
-	order       list.List
-	images      map[string]imageSession
-	imageIDs    map[string]string
+	posters    *posters.Cache
+	preload    atomic.Bool
+	paused     atomic.Bool
+	posterWake chan struct{}
+	discovery  *discovery
+	imageSlots chan struct{}
+	locks      itemLocks
+	retired    map[string]*playbackSession
+	db         *store.Store
+	order      list.List
+	images     map[string]imageSession
+
 	imageCtx    context.Context
 	imageCancel context.CancelFunc
 	mu          sync.Mutex
@@ -92,13 +102,41 @@ type player struct {
 	server      *http.Server
 }
 
-func newPlayer(db *store.Store) (*player, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+// Keep loopback URLs stable across restarts when possible. The port is
+// optional and never participates in locating a poster on disk.
+func listenLocal(dir string) (net.Listener, error) {
+	file := filepath.Join(dir, "proxy.port")
+	if dir != "" {
+		if b, e := os.ReadFile(file); e == nil {
+			if port, e := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 16); e == nil && port >= 1024 {
+				if l, e := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port)); e == nil {
+					return l, nil
+				}
+			}
+		}
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err == nil && dir != "" {
+		// A failed port save must not prevent playback.
+		if f, e := os.CreateTemp(dir, ".proxy-port-"); e == nil {
+			_, writeErr := fmt.Fprintln(f, l.Addr().(*net.TCPAddr).Port)
+			if closeErr := f.Close(); writeErr == nil && closeErr == nil {
+				_ = os.Rename(f.Name(), file)
+			}
+			_ = os.Remove(f.Name())
+		}
+	}
+	return l, err
+}
+
+func newPlayer(db *store.Store, dir string) (*player, error) {
+	l, err := listenLocal(dir)
 	if err != nil {
 		return nil, err
 	}
 	imageCtx, imageCancel := context.WithCancel(context.Background())
-	p := &player{imageSlots: make(chan struct{}, 3), db: db, listener: l, sessions: map[string]*playbackSession{}, images: map[string]imageSession{}, imageIDs: map[string]string{}, imageCtx: imageCtx, imageCancel: imageCancel}
+	p := &player{posters: posters.New(dir), posterWake: make(chan struct{}, 1), imageSlots: make(chan struct{}, 3), db: db, listener: l, sessions: map[string]*playbackSession{}, images: map[string]imageSession{}, imageCtx: imageCtx, imageCancel: imageCancel}
+	p.preload.Store(os.Getenv("PLEXBRIDGE_PREFETCH_POSTERS") == "1")
 	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP), IdleTimeout: 4 * time.Second, ReadHeaderTimeout: 5 * time.Second}
 	go p.server.Serve(&cappedListener{Listener: l, slots: make(chan struct{}, 12), done: make(chan struct{})})
 	return p, nil
@@ -119,56 +157,56 @@ func (p *player) clearImages() {
 	p.imageCtx, p.imageCancel = context.WithCancel(context.Background())
 	p.order.Init()
 	p.images = map[string]imageSession{}
-	p.imageIDs = map[string]string{}
 }
 
-// Caller holds p.mu. Remove both lookup directions together.
+// Caller holds p.mu.
 func (p *player) dropImage(id string) {
 	img := p.images[id]
-	delete(p.imageIDs, img.server.ClientIdentifier+"\x00"+img.path)
 	delete(p.images, id)
 	p.order.Remove(img.node)
 }
-func (p *player) image(api imageSource, s plex.Server, path string) string {
-	if !plex.ValidImagePath(path) {
+func imageID(scope, server, path string) string {
+	if scope == "" || server == "" || !plex.ValidImagePath(path) {
+		return ""
+	}
+	// Scope is a fresh random secret on every login. The PMS image path
+	// includes its revision. Do not expose either value or any Plex token.
+	mac := hmac.New(sha256.New, []byte(scope))
+	mac.Write([]byte(server + "\x00" + path))
+	return fmt.Sprintf("%x", mac.Sum(nil)[:16])
+}
+func (p *player) image(scope string, api imageSource, s plex.Server, path string) string {
+	id := imageID(scope, s.ClientIdentifier, path)
+	if id == "" {
 		return ""
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	key := s.ClientIdentifier + "\x00" + path
-	id := p.imageIDs[key]
-	if id != "" && time.Now().After(p.images[id].expires) {
+	if img, ok := p.images[id]; ok && time.Now().After(img.expires) {
 		p.dropImage(id)
-		id = ""
 	}
 	node := p.images[id].node
-	if id == "" {
+	if node == nil {
 		if len(p.images) >= 20000 {
 			p.dropImage(p.order.Front().Value.(string))
 		}
-		var err error
-		id, err = randomID()
-		if err != nil {
-			return ""
-		}
-		p.imageIDs[key] = id
 		node = p.order.PushBack(id)
 	} else {
 		p.order.MoveToBack(node)
 	}
-	p.images[id] = imageSession{node: node, server: s, api: api, path: path, expires: time.Now().Add(24 * time.Hour), ctx: p.imageCtx}
+	p.images[id] = imageSession{scope: scope, node: node, server: s, api: api, path: path, expires: time.Now().Add(24 * time.Hour), ctx: p.imageCtx}
 	return "http://" + p.listener.Addr().String() + "/image/" + id
 }
-func (p *player) decorate(api imageSource, s plex.Server, item *plex.Item) {
-	item.Thumb = p.image(api, s, item.Thumb)
-	item.Composite = p.image(api, s, item.Composite)
-	item.Art = p.image(api, s, item.Art)
-	item.ParentThumb = p.image(api, s, item.ParentThumb)
-	item.GrandparentThumb = p.image(api, s, item.GrandparentThumb)
-	item.ParentArt = p.image(api, s, item.ParentArt)
-	item.GrandparentArt = p.image(api, s, item.GrandparentArt)
+func (p *player) decorate(scope string, api imageSource, s plex.Server, item *plex.Item) {
+	item.Thumb = p.image(scope, api, s, item.Thumb)
+	item.Composite = p.image(scope, api, s, item.Composite)
+	item.Art = p.image(scope, api, s, item.Art)
+	item.ParentThumb = p.image(scope, api, s, item.ParentThumb)
+	item.GrandparentThumb = p.image(scope, api, s, item.GrandparentThumb)
+	item.ParentArt = p.image(scope, api, s, item.ParentArt)
+	item.GrandparentArt = p.image(scope, api, s, item.GrandparentArt)
 	for i := range item.Role {
-		item.Role[i].Thumb = p.image(api, s, item.Role[i].Thumb)
+		item.Role[i].Thumb = p.image(scope, api, s, item.Role[i].Thumb)
 	}
 }
 func (p *player) close() { p.clear(); p.clearImages(); p.server.Close() }
@@ -253,6 +291,17 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer context.AfterFunc(image.ctx, cancel)()
+		if strings.Contains(image.path, "/thumb/") {
+			if file, err := os.Open(p.posters.Path(image.scope, image.server.ClientIdentifier, id)); err == nil {
+				defer file.Close()
+				if info, e := file.Stat(); e == nil && info.Mode().IsRegular() && info.Size() > 0 {
+					w.Header().Set("Content-Type", "image/jpeg")
+					w.Header().Set("Cache-Control", "private, max-age=3600")
+					http.ServeContent(w, r, "poster.jpg", info.ModTime(), file)
+					return
+				}
+			}
+		}
 		select {
 		case p.imageSlots <- struct{}{}:
 			defer func() { <-p.imageSlots }()
@@ -468,7 +517,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 	if request.Action == "item_details" {
 		if len(request.Args) == 2 && s.Token != "" && request.Args[0] == s.LastServer {
 			if item, e := p.db.Item(ctx, s.Scope, s.LastServer, request.Args[1]); e == nil {
-				p.decorate(p.artwork(dir, s), plex.Server{ClientIdentifier: s.LastServer}, &item)
+				p.decorate(s.Scope, p.artwork(dir, s), plex.Server{ClientIdentifier: s.LastServer}, &item)
 				return map[string]any{"status": "item_details", "item": item}
 			}
 		}
@@ -483,7 +532,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
-		p.decorate(api, srv, &item)
+		p.decorate(s.Scope, api, srv, &item)
 		return map[string]any{"status": "item_details", "item": item}
 	}
 	if request.Action == "play_details" || request.Action == "play_prepare" {

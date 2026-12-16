@@ -275,3 +275,40 @@ func TestLocalCatalogueQueries(t *testing.T) {
 		t.Fatal("catalogue survived sign out")
 	}
 }
+
+func TestPosterSelection(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	libs := []plex.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "show"}, {Key: "3", Type: "movie"}}
+	if err = db.SaveLibraries(ctx, "a", "s", "name", libs); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetSelection(ctx, "a", "s", Selection{"1", "2"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, lib := range libs {
+		l := List{Scope: "a", Server: "s", Kind: lib.Type, Key: lib.Key, Section: lib.Key}
+		for _, thumb := range []string{lib.Key, "pending"} {
+			g, err := db.Begin(ctx, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = db.Append(ctx, g, []plex.Item{{Type: lib.Type, RatingKey: lib.Key, Thumb: thumb, Art: "backdrop", ParentThumb: "parent"}}); err != nil {
+				t.Fatal(err)
+			}
+			if thumb != "pending" {
+				if err = db.Finish(ctx, g); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	paths, err := db.PosterPaths(ctx, "a", "s")
+	if err != nil || len(paths) != 2 || paths[0] != "1" || paths[1] != "2" {
+		t.Fatal(paths, err)
+	}
+}

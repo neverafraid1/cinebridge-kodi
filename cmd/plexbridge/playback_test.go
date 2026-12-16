@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestLocalPlaybackCapabilities(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
-	p, e := newPlayer(db)
+	p, e := newPlayer(db, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -67,7 +68,7 @@ func TestLocalPlaybackCapabilities(t *testing.T) {
 		t.Fatal(res, e)
 	}
 	res.Body.Close()
-	art := p.image(source, srv, "/library/metadata/5/thumb/12")
+	art := p.image("scope", source, srv, "/library/metadata/5/thumb/12")
 	res, e = http.Get(art)
 	if e != nil || res.StatusCode != 200 {
 		t.Fatal(res, e)
@@ -84,5 +85,47 @@ func TestLocalPlaybackCapabilities(t *testing.T) {
 	}
 	if source.called != 1 {
 		t.Fatal("cleared capability reached backend")
+	}
+}
+
+func TestLocalPosterIndependentOfPort(t *testing.T) {
+	dir := t.TempDir()
+	p, err := newPlayer(nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	srv := plex.Server{ClientIdentifier: "server"}
+	path := "/library/metadata/5/thumb/12"
+	id := imageID("a", "server", path)
+	if id == "" || id == imageID("b", "server", path) || id == imageID("a", "other", path) || id == imageID("a", "server", path+"3") {
+		t.Fatal("poster key isolation")
+	}
+	if _, err = p.posters.Begin(context.Background(), "a", "server", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(p.posters.Path("a", "server", id), []byte("local"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the old port open to exercise fallback.
+	q, err := newPlayer(nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	if q.listener.Addr().String() == p.listener.Addr().String() {
+		t.Fatal("same port")
+	}
+	for scope, want := range map[string]string{"a": "local", "b": "image"} {
+		url := q.image(scope, &proxyFake{}, srv, path)
+		res, err := http.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || string(body) != want {
+			t.Fatal(scope, string(body), err)
+		}
 	}
 }
