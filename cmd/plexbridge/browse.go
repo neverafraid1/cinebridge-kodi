@@ -144,8 +144,18 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		}
 		start, e1 := strconv.Atoi(args[2])
 		size, e2 := strconv.Atoi(args[3])
-		if e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "continue" && args[1] != "recent" && args[1] != "search") {
+		if e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "continue" && args[1] != "recent" && args[1] != "search" && args[1] != "actor") {
 			return view{Status: "invalid"}
+		}
+		if args[1] == "actor" {
+			if db == nil || strings.TrimSpace(search) == "" {
+				return view{Status: "invalid"}
+			}
+			page, err := db.Filmography(ctx, s.Scope, args[0], search, start, size)
+			if err != nil {
+				return view{Status: "storage_error"}
+			}
+			return view{Status: "hub", Server: args[0], Page: &page, serverRef: &plex.Server{ClientIdentifier: args[0]}}
 		}
 		return openHub(ctx, api, s, args[0], args[1], search, start, size)
 	}

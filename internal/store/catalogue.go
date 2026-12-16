@@ -232,3 +232,47 @@ func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string
 	}
 	return paths, nil
 }
+
+// Filmography searches only published movie and series lists in selected
+// libraries. Plex's list snapshots supply names, not stable person identifiers.
+func (s *Store) Filmography(ctx context.Context, scope, server, name string, start, size int) (plex.Page, error) {
+	if scope == "" || server == "" || name == "" || start < 0 || size < 1 || size > plex.PageSize {
+		return plex.Page{}, ErrMissing
+	}
+	// Skip parsing JSON for titles that cannot match. Items are encoded by
+	// json.Marshal in AppendBatch. Check the exact Role tag even on a text hit.
+	needle, err := json.Marshal(name)
+	if err != nil {
+		return plex.Page{}, err
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT i.data FROM lists l
+ JOIN catalogue c USING(scope,server)
+ LEFT JOIN sync_preferences p USING(scope,server)
+ CROSS JOIN items i USING(scope,server,kind,key,generation)
+ WHERE l.scope=? AND l.server=? AND l.kind IN ('movie','show')
+ AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
+ AND (p.selection IS NULL OR p.selection='null' OR l.section IN (SELECT value FROM json_each(p.selection)))
+ AND instr(i.data,?)>0 AND EXISTS (SELECT 1 FROM json_each(i.data,'$.Role') r WHERE r.value->>'tag'=?)
+ ORDER BY i.data->>'year' DESC, i.rating_key LIMIT ? OFFSET ?`, scope, server, needle, name, size+1, start)
+	if err != nil {
+		return plex.Page{}, err
+	}
+	defer rows.Close()
+	page := plex.Page{Start: start, Size: size, Items: []plex.Item{}}
+	for rows.Next() {
+		if len(page.Items) == size {
+			page.Next = start + size
+			break
+		}
+		var data []byte
+		var item plex.Item
+		if err = rows.Scan(&data); err != nil {
+			return plex.Page{}, err
+		}
+		if err = json.Unmarshal(data, &item); err != nil {
+			return plex.Page{}, err
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, rows.Err()
+}

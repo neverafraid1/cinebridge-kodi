@@ -309,3 +309,49 @@ func TestPosterSelection(t *testing.T) {
 		t.Fatal(paths, err)
 	}
 }
+
+func TestFilmography(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sections := []plex.Section{{Key: "1", Type: "movie"}, {Key: "2", Type: "show"}, {Key: "3", Type: "movie"}}
+	if err = db.SaveLibraries(ctx, "a", "s", "server", sections); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetSelection(ctx, "a", "s", Selection{"1", "2", "4"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []List{
+		{Scope: "a", Server: "s", Kind: "movie", Key: "1"},
+		{Scope: "a", Server: "s", Kind: "show", Key: "2"},
+		{Scope: "a", Server: "s", Kind: "movie", Key: "3"},
+		{Scope: "a", Server: "s", Kind: "movie", Key: "4"},
+		{Scope: "a", Server: "other", Kind: "movie", Key: "1"},
+		{Scope: "other", Server: "s", Kind: "movie", Key: "1"},
+	} {
+		l.Section = l.Key
+		scan, e := db.Begin(ctx, l)
+		if e != nil {
+			t.Fatal(e)
+		}
+		items := []plex.Item{
+			{RatingKey: l.Key, Type: l.Kind, Role: []plex.Person{{Tag: "林 & 李"}, {Tag: "林 & 李"}}},
+			{RatingKey: "9", Type: l.Kind, Title: "林 & 李", Role: []plex.Person{{Tag: "林 & 李明"}}},
+		}
+		if e = db.Append(ctx, scan, items); e != nil {
+			t.Fatal(e)
+		}
+		if e = db.Finish(ctx, scan); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for i, key := range []string{"1", "2"} {
+		p, e := db.Filmography(ctx, "a", "s", "林 & 李", i, 1)
+		if e != nil || len(p.Items) != 1 || p.Items[0].RatingKey != key || p.Next != 1-i {
+			t.Fatal(p, e)
+		}
+	}
+}

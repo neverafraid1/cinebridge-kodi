@@ -4,6 +4,7 @@ import xbmc
 _EN = {
     "进入影院": "Open Cinema",
     "搜索": "Search",
+    "返回": "Back",
     "刷新": "Refresh",
     "详情": "Details",
     "演职人员": "Cast",

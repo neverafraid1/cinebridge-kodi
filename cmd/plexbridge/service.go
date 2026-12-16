@@ -208,6 +208,17 @@ func serve(ctx context.Context, dir string) error {
 				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
 				enc.Encode(player.command(requestCtx, dir, request))
 				return
+			case "avatar":
+				s, err := readSession(dir)
+				if err != nil || s.Token == "" || len(request.Args) != 1 || request.Args[0] != s.LastServer {
+					enc.Encode(view{Status: "invalid"})
+					return
+				}
+				path := player.posters.Avatar(requestCtx, s.Scope, func(ctx context.Context) (io.ReadCloser, error) {
+					return plex.NewAPI(s.ClientID).Avatar(ctx, s.Token)
+				})
+				enc.Encode(map[string]string{"status": "avatar", "path": path})
+				return
 			case "poster_mode":
 				enc.Encode(player.posterMode(request.Args))
 				return

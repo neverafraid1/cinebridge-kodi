@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -155,4 +156,28 @@ func thumbnail(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// Avatar shares the account's logout cleanup, outside any library's eviction set.
+func (c *Cache) Avatar(ctx context.Context, scope string, fetch func(context.Context) (io.ReadCloser, error)) string {
+	if scope == "" {
+		return ""
+	}
+	const id = "00000000000000000000000000000000"
+	path := c.Path(scope, "account", id)
+	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
+		return path
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	r, err := fetch(ctx)
+	if err != nil {
+		return ""
+	}
+	defer r.Close()
+	b := Batch{dir: filepath.Dir(path)}
+	if os.MkdirAll(b.dir, 0700) != nil || b.Save(ctx, id, r) != nil {
+		return ""
+	}
+	return path
 }

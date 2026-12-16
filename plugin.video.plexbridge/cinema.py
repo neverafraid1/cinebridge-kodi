@@ -106,6 +106,8 @@ class Cinema(xbmcgui.WindowXML):
         self.home = home
         self.screen = "home"
         self.stack = []
+        self.section = None
+        self.actor = self.search = self.sort = self.filter = ""
         self.rows = {}
         self.positions = {}
         self.sources = {}
@@ -134,8 +136,11 @@ class Cinema(xbmcgui.WindowXML):
                         if not xbmc.Player().isPlaying() and xbmc.getCondVisibility("Window.IsActive(home)"):
                             break
                         continue
-                    if self.focus_request:
-                        self.setFocusId(self.focus_request)
+                    # Kodi processes property changes and list binds on its GUI
+                    # thread. A callback can return before the new group is visible.
+                    target = self.focus_request
+                    if target and xbmc.getCondVisibility("Control.IsVisible(%d)" % target):
+                        self.setFocusId(target)
                         self.focus_request = None
                     self.drain()
                     if self.pending_art and time.monotonic() >= self.pending_art[0]:
@@ -176,6 +181,8 @@ class Cinema(xbmcgui.WindowXML):
                            ("continue", "继续观看"), ("recent", "最近添加"), ("queue", "连播")):
             self.text(key, tr(label))
         self.text("server", self.home.get("name"))
+        self.submit(103, lambda: read("avatar", self.server).get("path"),
+                    lambda path: self.text("avatar", path))
         self.text("screen", "home")
         self.bind(LIBRARIES, self.home.get("sections", []))
         self.focus_on(LIBRARIES if self.rows[LIBRARIES] else 101)
@@ -249,7 +256,24 @@ class Cinema(xbmcgui.WindowXML):
                                 if r.get("grandparentRatingKey") and r["type"] == "episode"}
 
     def navigate(self, screen):
-        self.stack.append((self.screen, self.getFocusId()))
+        # An actor wall reuses the same controls as its parent wall. Preserve
+        # just the loaded page windows and cursors, never Kodi control objects.
+        focus = self.getFocusId()
+        parent = None
+        if self.screen == "detail":
+            for key in (WALL, SEASONS, EPISODES, 301):
+                if key in self.jobs:
+                    self.jobs.pop(key)[0].cancel()
+            parent = (self.section, self.search, self.sort, self.filter, self.actor,
+                      self.series, self.current, self.sources.copy(),
+                      {k: (self.rows[k], self.positions[k]) for k in
+                       (WALL, SEASONS, EPISODES, CAST) if k in self.rows})
+            # A movie opened from a series actor must not inherit its seasons.
+            for key in (SEASONS, EPISODES, CAST):
+                self.sources.pop(key, None)
+                if self.rows.get(key):
+                    self.bind(key, [])
+        self.stack.append((self.screen, focus, parent))
         self.screen = screen
         self.text("screen", screen)
 
@@ -258,7 +282,7 @@ class Cinema(xbmcgui.WindowXML):
             self.alive = False
             return
         controls = (SEASONS, EPISODES, CAST, 301) if self.screen == "detail" else (WALL,)
-        self.screen, self.focus = self.stack.pop()
+        self.screen, self.focus, parent = self.stack.pop()
         self.text("screen", self.screen)
         for control in controls:
             if control in self.jobs:
@@ -269,26 +293,41 @@ class Cinema(xbmcgui.WindowXML):
         self.pending_art = None
         self.text("art", "")
         self.text("empty", "")
+        if parent:
+            (self.section, self.search, self.sort, self.filter, self.actor,
+             self.series, self.current, self.sources, lists) = parent
+            self.wall_header()
+            self.text("series", "yes" if self.series else "")
+            for key, (rows, pos) in lists.items():
+                self.bind(key, rows, pos)
+            self.describe(self.current)
         self.focus_on(self.focus)
 
-    def open_wall(self, section=None, search=""):
+    def open_wall(self, section=None, search="", actor=""):
+        self.navigate("wall")
+        self.actor = actor
         self.section = section
         self.search, self.sort, self.filter = search, "", ""
-        self.navigate("wall")
         self.reload_wall()
 
-    def reload_wall(self):
+    def wall_header(self):
         self.text("empty", "")
-        self.text("heading", self.section["title"] if self.section else self.search)
+        self.text("heading", self.section["title"] if self.section else self.actor or self.search)
         self.text("local", "yes" if self.section else "")
-        self.text("wallsearch", tr("清除搜索") if self.section and self.search else tr("搜索"))
+        action = "清除搜索" if self.section and self.search else "搜索"
+        self.text("wallsearch", tr("返回" if self.actor else action))
         self.text("query", "   ·   ".join(x for x in (
             self.search if self.section else "", tr({"title": "标题", "recent": "最近添加",
             "rating": "评分", "year": "年份"}.get(self.sort, "")),
             tr({"watched": "已观看", "unwatched": "未观看", "progress": "继续观看"}.get(self.filter, ""))) if x))
+
+    def reload_wall(self):
+        self.wall_header()
         self.focus_on(203)
-        self.pages(WALL, self.section["type"] if self.section else "search",
-                   self.section["key"] if self.section else "")
+        if self.section:
+            self.pages(WALL, self.section["type"], self.section["key"])
+        else:
+            self.pages(WALL, "actor" if self.actor else "search", "")
 
     def pages(self, control, kind, key, target=None):
         self.bind(control, [])
@@ -302,8 +341,8 @@ class Cinema(xbmcgui.WindowXML):
         start = src["next"] if direction > 0 else max(0, src["start"] - size)
         if direction < 0:
             size = src["start"] - start
-        if src["kind"] == "search":
-            args = ("hub", self.server, "search", str(start), str(size), self.search)
+        if src["kind"] in ("search", "actor"):
+            args = ("hub", self.server, src["kind"], str(start), str(size), self.actor or self.search)
         else:
             filters = (self.search, self.sort, self.filter, "") if control == WALL else ()
             if not direction and control in (SEASONS, EPISODES):
@@ -434,13 +473,8 @@ class Cinema(xbmcgui.WindowXML):
         self.text("poster", show.get("thumb") or row.get("thumb"))
         art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art")
         self.pending_art = (time.monotonic() + 0.2, art or "")
-        cast = (row.get("Role") or show.get("Role") or [])[:24]
-        # Plex list snapshots often include names but no headshots.
-        if not self.series and not any(person.get("thumb") for person in cast):
-            self.text("names", "     ·     ".join(person["tag"] for person in cast if person.get("tag")))
-            cast = []
-        else:
-            self.text("names", "")
+        cast = [person for person in (show.get("Role") or row.get("Role") or [])
+                if person.get("tag")]
         if cast != self.rows.get(CAST):
             self.bind(CAST, cast)
 
@@ -480,6 +514,9 @@ class Cinema(xbmcgui.WindowXML):
 
     def onClick(self, control):
         if control == 101 or control == 203:
+            if control == 203 and self.actor:
+                self.back()
+                return
             if control == 203 and self.section and self.search:
                 self.search = ""
                 self.reload_wall()
@@ -491,6 +528,8 @@ class Cinema(xbmcgui.WindowXML):
                     self.reload_wall()
                 else:
                     self.open_wall(search=term.strip())
+        elif control == 103:
+            xbmcaddon.Addon().openSettings()
         elif control == 102:
             self.load_home()
         elif control in (201, 202):
@@ -506,8 +545,7 @@ class Cinema(xbmcgui.WindowXML):
         elif control in (301, 305):
             self.play(self.current, control == 301)
         elif control == 304:
-            xbmcgui.Dialog().select(tr("演职人员"), [r["tag"] + ("  ·  " + r["role"] if r.get("role") else "")
-                                                   for r in self.rows[CAST] if r.get("tag")])
+            self.focus_on(CAST)
         elif control == 302:
             xbmcgui.Dialog().textviewer(title(self.current), self.current.get("summary") or (self.series or {}).get("summary") or facts(self.current))
         elif control == 303:
@@ -526,7 +564,7 @@ class Cinema(xbmcgui.WindowXML):
             elif control in (CONTINUE, EPISODES) and row["type"] in ("episode", "movie"):
                 self.play(row)
             elif control == CAST:
-                xbmcgui.Dialog().ok(row.get("tag", ""), row.get("role", ""))
+                self.open_wall(actor=row["tag"])
             else:
                 self.detail(row)
 
