@@ -212,3 +212,66 @@ func TestPageWhileWriterIsBusy(t *testing.T) {
 		t.Fatal("reader blocked or observed uncommitted write", err)
 	}
 }
+
+func TestLocalCatalogueQueries(t *testing.T) {
+	ctx := context.Background()
+	db, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	l := List{Scope: "a", Server: "s", Kind: "movie", Key: "1", Section: "1"}
+	scan, e := db.Begin(ctx, l)
+	if e != nil {
+		t.Fatal(e)
+	}
+	items := []plex.Item{{RatingKey: "2", Type: "movie", Title: "Movie 100%", Year: 2020, AddedAt: 2, ViewOffset: 3000, Genre: []plex.Tag{{Tag: "动作"}, {Tag: "科幻"}}}, {RatingKey: "3", Type: "movie", Title: "Film", Year: 2024, AddedAt: 1, ViewCount: 1}}
+	if e = db.Append(ctx, scan, items); e != nil {
+		t.Fatal(e)
+	}
+	if e = db.Finish(ctx, scan); e != nil {
+		t.Fatal(e)
+	}
+	if e = db.SaveLibraries(ctx, "a", "s", "Server", []plex.Section{{Type: "movie", Key: "1"}}); e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct{ search, sort, filter, want string }{
+		{"movie 100%", "", "", "2"}, {"", "year", "", "3"}, {"", "recent", "", "2"}, {"", "title", "", "3"}, {"", "", "watched", "3"}, {"", "", "unwatched", "2"}, {"", "", "progress", "2"},
+	} {
+		q := plex.Query{Kind: l.Kind, Key: l.Key, Size: 1, Search: tc.search, Sort: tc.sort, Filter: tc.filter}
+		p, err := db.QueryPage(ctx, l, q)
+		if err != nil || len(p.Items) != 1 || p.Items[0].RatingKey != tc.want {
+			t.Fatal(tc, p, err)
+		}
+		if tc.sort != "" && p.Next != 1 {
+			t.Fatal("missing next page")
+		}
+	}
+	genres, e := db.Genres(ctx, l, 0, 1)
+	if e != nil || len(genres.Items) != 1 || genres.Next != 1 || genres.Items[0].RatingKey != "local:动作" {
+		t.Fatal(genres, e)
+	}
+	filtered, e := db.QueryPage(ctx, l, plex.Query{Kind: "movie", Key: "1", LocalGenre: "动作", Size: 50})
+	if e != nil || len(filtered.Items) != 1 || filtered.Items[0].RatingKey != "2" {
+		t.Fatal(filtered, e)
+	}
+	got, e := db.Item(ctx, "a", "s", "2")
+	if e != nil || got.ViewOffset != 3000 {
+		t.Fatal(got, e)
+	}
+	if _, e = db.Item(ctx, "b", "s", "2"); e != ErrMissing {
+		t.Fatal("wrong account")
+	}
+	if e = db.SetSelection(ctx, "a", "s", Selection{}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Item(ctx, "a", "s", "2"); e != ErrMissing {
+		t.Fatal("online-only read")
+	}
+	if e = db.ClearScope(ctx, "a"); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = db.Libraries(ctx, "a", "s"); e != ErrMissing {
+		t.Fatal("catalogue survived sign out")
+	}
+}

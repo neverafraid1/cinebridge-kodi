@@ -24,18 +24,37 @@ func Run(ctx context.Context, src Source, db *store.Store, scope string, srv ple
 	return RunProgress(ctx, src, db, scope, srv, nil)
 }
 func RunProgress(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server, observe func(Stats)) (Stats, error) {
+	return Refresh(ctx, src, db, scope, srv, nil, observe)
+}
+
+// A nil batch runs periodic reconciliation. A deletion requires a full
+// snapshot of the affected library because updated-at queries omit tombstones.
+func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server, batch map[string]bool, observe func(Stats)) (Stats, error) {
 	var stats Stats
 	selected, _, err := db.Selection(ctx, scope, srv.ClientIdentifier)
 	if err != nil || selected != nil && len(selected) == 0 {
 		return stats, err
 	}
 	sections, err := src.Sections(ctx, srv)
+	if errors.Is(err, plex.ErrUnauthorized) {
+		if e := db.SaveLibraries(ctx, scope, srv.ClientIdentifier, "", nil); e != nil {
+			return stats, e
+		}
+	}
 	if err != nil {
+		return stats, err
+	}
+	if err := db.SaveLibraries(ctx, scope, srv.ClientIdentifier, srv.Name, sections); err != nil {
 		return stats, err
 	}
 	refreshing := false
 	for _, section := range sections {
 		if !selected.Includes(section.Key) || section.Type != "movie" && section.Type != "show" {
+			continue
+		}
+		deleted, requested := batch[section.Key]
+		allDeleted, all := batch[""]
+		if batch != nil && !requested && !all {
 			continue
 		}
 		if section.Refreshing {
@@ -47,8 +66,8 @@ func RunProgress(ctx context.Context, src Source, db *store.Store, scope string,
 		if section.ContentChangedAt > 0 || section.ScannedAt > 0 {
 			marker = fmt.Sprintf("%d/%d/%d", section.UpdatedAt, section.ScannedAt, section.ContentChangedAt)
 		}
-		forceFull := false
-		if delta, ok := src.(changeSource); ok {
+		forceFull := deleted || allDeleted
+		if delta, ok := src.(changeSource); ok && !forceFull {
 			checkpoint, fullAt, oldMarker, e := db.DeltaState(ctx, scope, srv.ClientIdentifier, section.Key)
 			if e != nil {
 				return stats, e

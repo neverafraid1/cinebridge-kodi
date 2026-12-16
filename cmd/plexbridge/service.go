@@ -80,7 +80,11 @@ func serve(ctx context.Context, dir string) error {
 			return err
 		}
 	}
+	if current, e := readSession(dir); e == nil {
+		manager.start(ctx, current)
+	}
 	var cache discovery
+	player.discovery = &cache
 	limits := newLimits()
 	sockets := make(chan struct{}, 8)
 	var clients sync.WaitGroup
@@ -147,6 +151,10 @@ func serve(ctx context.Context, dir string) error {
 				var v view
 				if request.Action == "select" {
 					v = browseWithStore(requestCtx, dir, request.Action, request.Args, db, &cache)
+					if v.Status == "sections" && db.SaveLibraries(requestCtx, previous.Scope, v.Server, v.Name, v.Sections) != nil {
+						enc.Encode(view{Status: "storage_error"})
+						return
+					}
 					if v.Status != "sections" || v.Server == previous.LastServer {
 						if v.Status == "sections" {
 							manager.ensure(ctx, requestCtx, previous, &v)
@@ -225,7 +233,10 @@ func serve(ctx context.Context, dir string) error {
 			}
 			if v.Page != nil && v.serverRef != nil {
 				if current, e := readSession(dir); e == nil {
-					api := plex.NewAPI(current.ClientID)
+					var api imageSource = plex.NewAPI(current.ClientID)
+					if v.serverRef.AccessToken == "" {
+						api = player.artwork(dir, current)
+					}
 					for i := range v.Page.Items {
 						player.decorate(api, *v.serverRef, &v.Page.Items[i])
 					}

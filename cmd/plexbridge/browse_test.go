@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
 	"github.com/neverafraid1/plexbridge-kodi/internal/store"
 	"os"
 	"path/filepath"
@@ -223,17 +224,22 @@ func TestCachedPageRequiresCurrentLibraryAccess(t *testing.T) {
 	if err = db.Finish(ctx, scan); err != nil {
 		t.Fatal(err)
 	}
-	src := &watchSample{sample: &sample{servers: []plex.Server{{ClientIdentifier: "a", AccessToken: "server"}}}}
+	src := &sample{servers: []plex.Server{{ClientIdentifier: "a", AccessToken: "server"}}, fail: true}
 	s := session{Token: "account", Scope: "scope", LastServer: "a"}
 	q := plex.Query{Kind: "movie", Key: "1", Size: 50}
-	// This source lists a library without a supported type, so it has no access to the cache.
+	if err := db.SaveLibraries(ctx, s.Scope, "a", "test", nil); err != nil {
+		t.Fatal(err)
+	}
 	if got := openPageWithStore(ctx, src, s, "a", q, db); got.Status != "unavailable" {
 		t.Fatal("cached page exposed without access", got)
 	}
-	src.sections = []plex.Section{{Key: "1", Type: "movie"}}
+	if err := db.SaveLibraries(ctx, s.Scope, "a", "test", []plex.Section{{Key: "1", Type: "movie"}}); err != nil {
+		t.Fatal(err)
+	}
 	if got := openPageWithStore(ctx, src, s, "a", q, db); got.Status != "page" || got.Page.Items[0].Title != "cached" {
 		t.Fatal(got)
 	}
+	src.fail = false
 	q.Genre = "5"
 	if got := openPageWithStore(ctx, src, s, "a", q, db); got.Status != "page" || got.Page.Items[0].Title == "cached" {
 		t.Fatal("genre filter incorrectly used unfiltered cache", got)
@@ -254,20 +260,7 @@ func TestCachedPageRequiresCurrentLibraryAccess(t *testing.T) {
 	}
 }
 
-type watchSample struct {
-	*sample
-	failState bool
-	missing   bool
-}
-
-type countsSample struct{ *sample }
-
-func (f countsSample) WatchStates(context.Context, plex.Server, []string) (map[string]plex.Item, error) {
-	total, watched, seasons := plexapi.FlexInt(20), plexapi.FlexInt(7), plexapi.FlexInt(2)
-	return map[string]plex.Item{"2": {RatingKey: "2", LeafCount: &total, ViewedLeafCount: &watched, ChildCount: &seasons}}, nil
-}
-
-func TestCachedSeriesRefreshesEpisodeCounts(t *testing.T) {
+func TestCachedSeriesReadsLocalEpisodeCounts(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.Open(t.TempDir())
 	if err != nil {
@@ -286,22 +279,12 @@ func TestCachedSeriesRefreshesEpisodeCounts(t *testing.T) {
 	if err = db.Finish(ctx, scan); err != nil {
 		t.Fatal(err)
 	}
-	api := countsSample{&sample{servers: []plex.Server{{ClientIdentifier: "a", AccessToken: "server"}}, sections: []plex.Section{{Key: "1", Type: "show"}}}}
-	result := openPageWithStore(ctx, api, session{Token: "account", Scope: "account", LastServer: "a"}, "a", plex.Query{Kind: "show", Key: "1", Size: 50}, db)
-	if result.Status != "page" || len(result.Page.Items) != 1 || result.Page.Items[0].ViewedLeafCount == nil || result.Page.Items[0].LeafCount == nil || *result.Page.Items[0].ViewedLeafCount != 7 || *result.Page.Items[0].LeafCount != 20 {
+	result := openPageWithStore(ctx, nil, session{Token: "account", Scope: "account", LastServer: "a"}, "a", plex.Query{Kind: "show", Key: "1", Size: 50}, db)
+	if result.Status != "page" || len(result.Page.Items) != 1 || *result.Page.Items[0].ViewedLeafCount != 3 {
 		t.Fatal(result)
 	}
 }
 
-func (f *watchSample) WatchStates(context.Context, plex.Server, []string) (map[string]plex.Item, error) {
-	if f.missing {
-		return map[string]plex.Item{}, nil
-	}
-	if f.failState {
-		return nil, plex.ErrUnavailable
-	}
-	return map[string]plex.Item{"2": {RatingKey: "2", ViewOffset: 4300, ViewCount: 1}}, nil
-}
 func TestCachedPageUsesCurrentWatchState(t *testing.T) {
 	ctx := context.Background()
 	db, e := store.Open(t.TempDir())
@@ -320,22 +303,19 @@ func TestCachedPageUsesCurrentWatchState(t *testing.T) {
 	if e = db.Finish(ctx, sc); e != nil {
 		t.Fatal(e)
 	}
-	src := &watchSample{sample: &sample{servers: []plex.Server{{ClientIdentifier: "a"}}, sections: []plex.Section{{Key: "1", Type: "movie"}}}}
-	session := session{Token: "account", Scope: "account", LastServer: "a"}
+	s := session{Token: "account", Scope: "account", LastServer: "a"}
 	q := plex.Query{Kind: "movie", Key: "1", Size: 50}
-	got := openPageWithStore(ctx, src, session, "a", q, db)
-	if got.Status != "page" || got.Stale || got.Page.Items[0].ViewOffset != 4300 {
+	if e := db.UpdateWatchState(ctx, s.Scope, "a", "2", progress.Snapshot{Offset: 4300, Count: 1}); e != nil {
+		t.Fatal(e)
+	}
+	got := openPageWithStore(ctx, nil, s, "a", q, db)
+	if got.Status != "page" || got.Page.Items[0].ViewOffset != 4300 {
 		t.Fatal(got)
 	}
-	src.missing = true
-	got = openPageWithStore(ctx, src, session, "a", q, db)
-	if got.Status != "page" || got.Page.Items[0].Title == "cached" {
-		t.Fatal("missing item still visible")
+	if e := db.SaveLibraries(ctx, s.Scope, "a", "test", nil); e != nil {
+		t.Fatal(e)
 	}
-	src.missing = false
-	src.failState = true
-	got = openPageWithStore(ctx, src, session, "a", q, db)
-	if got.Status != "page" || got.Page.Items[0].Title == "cached" {
-		t.Fatal(got)
+	if _, err := db.Item(ctx, s.Scope, "a", "2"); err != store.ErrMissing {
+		t.Fatal("removed library remained available", err)
 	}
 }

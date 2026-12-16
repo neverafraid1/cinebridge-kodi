@@ -64,6 +64,7 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
  CREATE TABLE IF NOT EXISTS items (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(scope,server,kind,key,generation,position));
  CREATE INDEX IF NOT EXISTS items_rating ON items(scope,server,rating_key);
+ CREATE TABLE IF NOT EXISTS catalogue(scope TEXT NOT NULL, server TEXT NOT NULL, name TEXT NOT NULL, sections BLOB NOT NULL, PRIMARY KEY(scope,server));
  CREATE TABLE IF NOT EXISTS sync_preferences(scope TEXT NOT NULL,server TEXT NOT NULL,selection TEXT NOT NULL,PRIMARY KEY(scope,server));
  CREATE TABLE IF NOT EXISTS sync_sections (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, completed INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
  CREATE TABLE IF NOT EXISTS sync_delta (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, checkpoint INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
@@ -231,7 +232,7 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"items", "lists", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
+	for _, table := range []string{"items", "lists", "catalogue", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope=?", scope); err != nil {
 			return err
 		}

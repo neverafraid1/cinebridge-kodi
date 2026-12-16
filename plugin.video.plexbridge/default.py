@@ -436,6 +436,8 @@ def show():
         if data.get("state") in ("running", "complete", "error"):
             message += " · " + tr("本轮已处理 {lists} 个列表、{items} 个条目").format(
                 lists=data.get("lists", 0), items=data.get("items", 0))
+        if "websocket" in data:
+            message += " · " + tr("实时连接已建立" if data["websocket"] else "实时连接未建立")
         xbmcgui.Dialog().notification(title, message)
         add(tr("刷新同步状态"), "sync_status")
         add_command(tr("同步范围"), "sync_settings")

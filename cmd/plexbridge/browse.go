@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,7 +89,14 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			q.Search, q.Sort, q.Filter = args[5], args[6], args[7]
 		}
 		if len(args) == 9 {
-			q.Genre = args[8]
+			if label, ok := strings.CutPrefix(args[8], "local:"); ok {
+				if label == "" {
+					return view{Status: "invalid"}
+				}
+				q.LocalGenre = label
+			} else {
+				q.Genre = args[8]
+			}
 		}
 		if e1 != nil || e2 != nil || !q.Valid() {
 			return view{Status: "invalid"}
@@ -104,6 +112,12 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		size, e2 := strconv.Atoi(args[4])
 		if e0 != nil || key == 0 || e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "movie" && args[1] != "show") {
 			return view{Status: "invalid"}
+		}
+		if db != nil && db.Local(ctx, s.Scope, args[0], args[2], args[1]) {
+			l := store.List{Scope: s.Scope, Server: args[0], Kind: args[1], Key: args[2]}
+			if page, e := db.Genres(ctx, l, start, size); e == nil {
+				return view{Status: "genres", Server: args[0], Page: &page}
+			}
 		}
 		return openGenres(ctx, api, s, args[0], args[2], start, size)
 	}
@@ -149,6 +163,12 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 	switch action {
 	case "home":
 		requested = s.LastServer
+		if db != nil && requested != "" {
+			selected, _, e := db.Selection(ctx, s.Scope, requested)
+			if name, sections, err := db.Libraries(ctx, s.Scope, requested); err == nil && name != "" && e == nil && (selected == nil || len(selected) > 0) {
+				return view{Status: "sections", Name: name, Sections: sections, Server: requested}
+			}
+		}
 	case "servers":
 	case "select":
 		if len(args) == 1 {
@@ -157,10 +177,17 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 	default:
 		return view{Status: "invalid"}
 	}
+	// The service commits after draining the old generation.
 	if cache != nil && action == "select" {
 		path = ""
-	} // The service commits after draining the old generation.
-	return openServer(ctx, api, path, s, requested)
+	}
+	v := openServer(ctx, api, path, s, requested)
+	if db != nil && v.Status == "sections" && action == "home" {
+		if err := db.SaveLibraries(ctx, s.Scope, v.Server, v.Name, v.Sections); err != nil {
+			return view{Status: "storage_error"}
+		}
+	}
+	return v
 }
 
 type genreLibrary interface {
@@ -287,6 +314,17 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 	if id == "" || id != s.LastServer || !q.Valid() {
 		return view{Status: "invalid"}
 	}
+	if db != nil && s.Scope != "" && q.Genre == "" {
+		l := store.List{Scope: s.Scope, Server: id, Kind: q.Kind, Key: q.Key}
+		if section, e := db.Section(ctx, l); e == nil && db.Local(ctx, s.Scope, id, section, q.Kind) {
+			if page, e := db.QueryPage(ctx, l, q); e == nil {
+				return view{Status: "page", Server: id, Page: &page, serverRef: &plex.Server{ClientIdentifier: id}}
+			}
+		}
+	}
+	if q.LocalGenre != "" {
+		return view{Status: "invalid"}
+	}
 	servers, err := api.Servers(ctx, s.Token)
 	if err == plex.ErrUnauthorized {
 		return view{Status: "reauth"}
@@ -296,45 +334,6 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 	}
 	for _, srv := range servers {
 		if srv.ClientIdentifier == id {
-			if db != nil && s.Scope != "" && q.Search == "" && q.Sort == "" && q.Filter == "" && q.Genre == "" {
-				l := store.List{Scope: s.Scope, Server: id, Kind: q.Kind, Key: q.Key}
-				section, lookupErr := db.Section(ctx, l)
-				selected, _, prefErr := db.Selection(ctx, s.Scope, id)
-				if prefErr == nil && lookupErr == nil && section != "" && selected.Includes(section) {
-					sections, checkErr := api.Sections(ctx, srv)
-					if checkErr != nil {
-						break
-					}
-					for _, available := range sections {
-						allowedKind := (q.Kind == "movie" && available.Type == "movie") || (q.Kind != "movie" && available.Type == "show")
-						if available.Key == section && allowedKind {
-							if page, e := db.Page(ctx, l, q.Start, q.Size); e == nil {
-								if source, ok := api.(interface {
-									WatchStates(context.Context, plex.Server, []string) (map[string]plex.Item, error)
-								}); !ok {
-									break
-								} else if len(page.Items) > 0 {
-									keys := make([]string, 0, len(page.Items))
-									for _, item := range page.Items {
-										keys = append(keys, item.RatingKey)
-									}
-									states, err := source.WatchStates(ctx, srv, keys)
-									if err != nil || !refreshVisible(&page, states) {
-										// Only the current server response can establish visibility after a mismatch.
-										page, err = api.Page(ctx, srv, q)
-										if err != nil {
-											break
-										}
-									}
-								}
-								return view{Status: "page", Server: id, Page: &page, serverRef: &srv}
-							}
-						}
-					}
-					// A missing library indicates lost access. Do not expose its cache.
-					break
-				}
-			}
 			p, err := api.Page(ctx, srv, q)
 			if err == nil {
 				return view{Status: "page", Server: id, Page: &p, serverRef: &srv}
@@ -349,28 +348,6 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 	return v
 }
 
-func refreshVisible(page *plex.Page, states map[string]plex.Item) bool {
-	for i := range page.Items {
-		item := &page.Items[i]
-		state, found := states[item.RatingKey]
-		if !found || state.Type != "" && state.Type != item.Type {
-			return false
-		}
-		item.ViewOffset, item.ViewCount, item.LastViewedAt = state.ViewOffset, state.ViewCount, state.LastViewedAt
-		if item.Type == "show" || item.Type == "season" {
-			if state.LeafCount != nil {
-				item.LeafCount = state.LeafCount
-			}
-			if state.ChildCount != nil {
-				item.ChildCount = state.ChildCount
-			}
-			item.ViewedLeafCount = state.ViewedLeafCount
-		}
-	}
-	return true
-}
-
-// Cache discovery only. Sections and item visibility are checked against PMS on every page.
 type lookup struct {
 	scope   string
 	done    chan struct{}

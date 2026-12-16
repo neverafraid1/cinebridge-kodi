@@ -18,6 +18,35 @@ import (
 	"github.com/neverafraid1/plexbridge-kodi/internal/store"
 )
 
+type imageSource interface {
+	OpenImage(context.Context, plex.Server, string, string) (*http.Response, error)
+}
+type localImages struct {
+	browseAPI
+	dir string
+}
+
+// Only resolve an artwork endpoint if Kodi actually requests the image.
+func (a localImages) OpenImage(ctx context.Context, srv plex.Server, path, method string) (*http.Response, error) {
+	current, e := readSession(a.dir)
+	if e != nil || current.Scope != a.scope || current.LastServer != srv.ClientIdentifier || current.Token == "" {
+		return nil, plex.ErrUnavailable
+	}
+	servers, e := a.Servers(ctx, current.Token)
+	if e != nil {
+		return nil, e
+	}
+	for _, s := range servers {
+		if s.ClientIdentifier == srv.ClientIdentifier {
+			return a.API.OpenImage(ctx, s, path, method)
+		}
+	}
+	return nil, plex.ErrUnavailable
+}
+func (p *player) artwork(dir string, s session) imageSource {
+	return localImages{browseAPI{API: plex.NewAPI(s.ClientID), cache: p.discovery, scope: s.Scope}, dir}
+}
+
 type mediaSource interface {
 	OpenPart(context.Context, plex.Server, string, string, string) (*http.Response, error)
 	OpenImage(context.Context, plex.Server, string, string) (*http.Response, error)
@@ -41,12 +70,13 @@ type playbackSession struct {
 type imageSession struct {
 	node    *list.Element
 	server  plex.Server
-	api     mediaSource
+	api     imageSource
 	path    string
 	expires time.Time
 	ctx     context.Context
 }
 type player struct {
+	discovery   *discovery
 	imageSlots  chan struct{}
 	locks       itemLocks
 	retired     map[string]*playbackSession
@@ -99,7 +129,7 @@ func (p *player) dropImage(id string) {
 	delete(p.images, id)
 	p.order.Remove(img.node)
 }
-func (p *player) image(api mediaSource, s plex.Server, path string) string {
+func (p *player) image(api imageSource, s plex.Server, path string) string {
 	if !plex.ValidImagePath(path) {
 		return ""
 	}
@@ -129,7 +159,7 @@ func (p *player) image(api mediaSource, s plex.Server, path string) string {
 	p.images[id] = imageSession{node: node, server: s, api: api, path: path, expires: time.Now().Add(24 * time.Hour), ctx: p.imageCtx}
 	return "http://" + p.listener.Addr().String() + "/image/" + id
 }
-func (p *player) decorate(api mediaSource, s plex.Server, item *plex.Item) {
+func (p *player) decorate(api imageSource, s plex.Server, item *plex.Item) {
 	item.Thumb = p.image(api, s, item.Thumb)
 	item.Composite = p.image(api, s, item.Composite)
 	item.Art = p.image(api, s, item.Art)
@@ -436,6 +466,12 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		return map[string]any{"status": "ok"}
 	}
 	if request.Action == "item_details" {
+		if len(request.Args) == 2 && s.Token != "" && request.Args[0] == s.LastServer {
+			if item, e := p.db.Item(ctx, s.Scope, s.LastServer, request.Args[1]); e == nil {
+				p.decorate(p.artwork(dir, s), plex.Server{ClientIdentifier: s.LastServer}, &item)
+				return map[string]any{"status": "item_details", "item": item}
+			}
+		}
 		if len(request.Args) != 2 {
 			return map[string]any{"status": "invalid"}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 )
 
 type syncManager struct {
+	events        *notifications
 	mu            sync.Mutex
 	cancel        context.CancelFunc
 	done          chan struct{}
@@ -42,6 +44,7 @@ func readSession(dir string) (session, error) {
 func (m *syncManager) stop() {
 	m.mu.Lock()
 	cancel, done := m.cancel, m.done
+	m.events = nil
 	m.cancel = nil
 	m.done = nil
 	m.scope = ""
@@ -67,6 +70,8 @@ func (m *syncManager) start(parent context.Context, s session) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	m.mu.Lock()
+	events := &notifications{wake: make(chan struct{}, 1)}
+	m.events = events
 	m.cancel = cancel
 	m.done = done
 	m.scope = s.Scope
@@ -76,40 +81,84 @@ func (m *syncManager) start(parent context.Context, s session) {
 	m.mu.Unlock()
 	go func() {
 		defer close(done)
+		defer events.stop()
 		api := plex.NewAPI(s.ClientID)
+		var srv plex.Server
+		var batch map[string]bool
+		var deadline time.Time
 		for ctx.Err() == nil {
 			m.mu.Lock()
 			m.state = "running"
 			m.mu.Unlock()
-			servers, err := api.Servers(ctx, s.Token)
-			stats := syncer.Stats{}
-			found := false
-			if err == nil {
-				for _, srv := range servers {
-					if srv.ClientIdentifier == s.LastServer {
-						found = true
+			var err error
+			if batch == nil || srv.ClientIdentifier == "" {
+				servers, e := api.Servers(ctx, s.Token)
+				err = e
+				if e == nil || errors.Is(e, plex.ErrUnauthorized) {
+					srv = plex.Server{}
+					for _, candidate := range servers {
+						if candidate.ClientIdentifier == s.LastServer {
+							srv = candidate
+							break
+						}
+					}
+					if srv.ClientIdentifier == "" {
+						events.stop()
+						_ = m.db.SaveLibraries(ctx, s.Scope, s.LastServer, "", nil)
+						err = plex.ErrUnavailable
+					}
+				}
+				if err == nil {
+					selected, _, e := m.db.Selection(ctx, s.Scope, s.LastServer)
+					err = e
+					if err == nil {
+						events.follow(ctx, api, srv, selected)
 						recoverPendingWithGuard(ctx, m.db, api, s.Scope, srv, m.progressMu, m.active)
-						stats, err = syncer.RunProgress(ctx, api, m.db, s.Scope, srv, func(v syncer.Stats) { m.mu.Lock(); m.lists, m.items = v.Lists, v.Items; m.mu.Unlock() })
-						break
 					}
 				}
 			}
+			var stats syncer.Stats
+			if err == nil {
+				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) { m.mu.Lock(); m.lists, m.items = v.Lists, v.Items; m.mu.Unlock() })
+			}
 			m.mu.Lock()
 			m.lists, m.items = stats.Lists, stats.Items
-			if err != nil || !found {
+			if err != nil {
 				m.state = "error"
 			} else {
 				m.state = "complete"
 			}
 			m.mu.Unlock()
-			timer := time.NewTimer(15 * time.Minute)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if batch == nil {
+				deadline = time.Now().Add(15 * time.Minute)
+			}
+			if err != nil {
+				if batch != nil {
+					// A server can still be scanning when the event arrives. Retain
+					// deletion hints until a complete list replaces the old snapshot.
+					for section, deleted := range batch {
+						if deleted {
+							events.add(plex.LibraryEvent{Section: section, Deleted: true})
+						}
+					}
+				}
+				if batch == nil || time.Until(deadline) > time.Minute {
+					deadline = time.Now().Add(time.Minute)
+				}
+				// Do not keep retrying every burst while PMS is still scanning.
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(min(30*time.Second, time.Until(deadline))):
+				}
+			}
+			var ok bool
+			batch, ok = events.wait(ctx, deadline)
+			if !ok {
 				return
-			case <-timer.C:
 			}
 		}
+
 	}()
 }
 
@@ -120,7 +169,13 @@ func (m *syncManager) status() map[string]any {
 	if state == "" {
 		state = "idle"
 	}
-	return map[string]any{"status": "sync_status", "state": state, "lists": m.lists, "items": m.items}
+	connected := false
+	if m.events != nil {
+		m.events.mu.Lock()
+		connected = m.events.connected
+		m.events.mu.Unlock()
+	}
+	return map[string]any{"status": "sync_status", "websocket": connected, "state": state, "lists": m.lists, "items": m.items}
 }
 
 type progressSource interface {

@@ -21,6 +21,7 @@ _EN = {
     "从上次位置继续播放": "Resume from the last position", "从头播放": "Play from the beginning",
     "全部": "All", "全部类型": "All genres", "按类型筛选": "Filter by genre", "冲突": "Conflict", "切换服务器": "Switch server", "合集": "Collections", "播放列表": "Playlists",
     "刷新同步状态": "Refresh sync status", "刷新服务器列表": "Refresh server list",
+    "实时连接已建立": "Live updates connected", "实时连接未建立": "Live updates disconnected",
     "同步中断，将稍后重试": "Sync interrupted. It will retry later.", "同步完成": "Sync complete",
     "同步状态": "Sync status", "同步状态未知": "Sync status unknown", "尚未开始": "Not started",
     "已观看": "Watched", "年份": "Year", "当前账号没有可见的媒体库。": "No visible libraries for this account.",

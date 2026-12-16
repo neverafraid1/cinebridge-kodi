@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/cplieger/plexapi/v3 v3.0.1
+	github.com/gorilla/websocket v1.5.3
 	modernc.org/sqlite v1.64.0
 )
 

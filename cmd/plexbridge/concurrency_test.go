@@ -148,3 +148,18 @@ func TestDelayedStopCannotRevokeNextEpisode(t *testing.T) {
 		t.Fatal("wrong session ended")
 	}
 }
+
+func TestMergeLibraryBurst(t *testing.T) {
+	n := notifications{wake: make(chan struct{}, 1)}
+	for i := range 10000 {
+		n.add(plex.LibraryEvent{Section: "1", Deleted: i == 0})
+	}
+	n.add(plex.LibraryEvent{Section: "2"})
+	if len(n.wake) != 1 {
+		t.Fatal("too many wakeups")
+	}
+	batch := n.take()
+	if len(batch) != 2 || !batch["1"] || batch["2"] || len(n.wake) != 0 {
+		t.Fatal("lost deletion", batch)
+	}
+}

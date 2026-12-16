@@ -380,3 +380,33 @@ func TestLibrarySelection(t *testing.T) {
 		t.Fatal(sel, ok, e)
 	}
 }
+
+func TestTimelineRefreshRespectsSectionAndDeletion(t *testing.T) {
+	ctx := context.Background()
+	db, e := store.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	f := &deltaFake{marker: 1, calls: map[string]int{}}
+	srv := plex.Server{ClientIdentifier: "s"}
+	if _, e = Run(ctx, f, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	f.calls = map[string]int{}
+	f.changed = true
+	if _, e = Refresh(ctx, f, db, "a", srv, map[string]bool{"2": false}, nil); e != nil || len(f.calls) != 0 {
+		t.Fatal("touched unrelated library", e, f.calls)
+	}
+	if _, e = Refresh(ctx, f, db, "a", srv, map[string]bool{"1": false}, nil); e != nil || f.calls["episode20"] != 1 || f.calls["episode21"] != 0 {
+		t.Fatal("incremental event", e, f.calls)
+	}
+	f.changed = false
+	f.deleted = true
+	if _, e = Refresh(ctx, f, db, "a", srv, map[string]bool{"1": true}, nil); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Item(ctx, "a", "s", "31"); e != store.ErrMissing {
+		t.Fatal("deleted item persisted with same marker", e)
+	}
+}

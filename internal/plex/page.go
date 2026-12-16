@@ -18,6 +18,7 @@ type Query struct {
 	Kind, Key            string
 	Search, Sort, Filter string
 	Genre                string
+	LocalGenre           string // SQLite label only. Never send this as a PMS genre ID.
 	Start, Size          int
 }
 
@@ -27,7 +28,7 @@ func validKey(key string) bool {
 }
 
 func (q Query) path() string {
-	if !validKey(q.Key) || q.Start < 0 || q.Start > 1<<31-1 || q.Size < 1 || q.Size > PageSize {
+	if q.LocalGenre != "" || !validKey(q.Key) || q.Start < 0 || q.Start > 1<<31-1 || q.Size < 1 || q.Size > PageSize {
 		return ""
 	}
 	if len(q.Search) > 300 || strings.ContainsAny(q.Search, "\r\n\x00") {
@@ -98,7 +99,15 @@ func (a API) Genres(ctx context.Context, s Server, section string, start, size i
 	return c.page(q, headers)
 }
 
-func (q Query) Valid() bool { return q.path() != "" }
+func (q Query) Valid() bool {
+	if q.LocalGenre != "" {
+		if len(q.LocalGenre) > 300 || strings.ContainsAny(q.LocalGenre, "\r\n\x00") || q.Genre != "" || (q.Kind != "movie" && q.Kind != "show") {
+			return false
+		}
+		q.LocalGenre = ""
+	}
+	return q.path() != ""
+}
 
 // This allowlist is also the format stored in SQLite and passed to Kodi.
 // In particular it omits artwork URLs, media parts and file paths.
@@ -135,6 +144,7 @@ type Item struct {
 	Title                 string           `json:"title"`
 	PlaylistType          string           `json:"playlistType,omitempty"`
 	Year                  int              `json:"year,omitempty"`
+	AddedAt               int64            `json:"addedAt,omitempty"`
 	UpdatedAt             int64            `json:"updatedAt,omitempty"`
 	Summary               string           `json:"summary,omitempty"`
 	Duration              int64            `json:"duration,omitempty"`
@@ -360,28 +370,4 @@ func (a API) BulkChildren(ctx context.Context, s Server, section, kind string, s
 		}
 	}
 	return c.page(q, h)
-}
-
-// WatchStates fetches current user state without transferring media parts.
-func (a API) WatchStates(ctx context.Context, s Server, keys []string) (map[string]Item, error) {
-	if len(keys) == 0 {
-		return map[string]Item{}, nil
-	}
-	if len(keys) > PageSize {
-		return nil, ErrUnavailable
-	}
-	for _, key := range keys {
-		if !validKey(key) {
-			return nil, ErrUnavailable
-		}
-	}
-	c, _, err := a.media(ctx, s, "/library/metadata/"+strings.Join(keys, ",")+"?includeFields=viewOffset%2CviewCount%2ClastViewedAt&excludeElements=Media", nil)
-	if err != nil {
-		return nil, err
-	}
-	result := make(map[string]Item, len(c.Metadata))
-	for _, item := range c.Metadata {
-		result[item.RatingKey] = item
-	}
-	return result, nil
 }
