@@ -262,7 +262,7 @@ class Cinema(xbmcgui.WindowXML):
         self.initialized = False
         self.pending_art = self.pending_hero = self.pending_wallart = None
         self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
-        self.pending_enter = None
+        self.pending_enter = self.pending_rail = None
         saved_cols = xbmcaddon.Addon().getSettingInt("wall_columns")
         self.wall_cols = saved_cols if saved_cols in WALL_DENSITIES else 7
         self.reduce_motion = bool(xbmcaddon.Addon().getSettingBool("reduce_motion"))
@@ -295,13 +295,23 @@ class Cinema(xbmcgui.WindowXML):
         try:
             while self.alive:
                 with self._lock:
-                    active = bool(
-                        self.jobs or self.focus_request or self.pending_hero
-                        or self.pending_art or self.pending_wallart
-                        or self.pending_cast or self.pending_opts or self.pending_scrub
-                        or self.pending_tab or self.pending_enter or self.play_sync_until
-                    )
-                if monitor.waitForAbort(0.015 if active else 0.08):
+                    fast = bool(self.jobs or self.focus_request or self.play_sync_until)
+                    deadlines = [
+                        p[0] for p in (
+                            self.pending_hero, self.pending_art, self.pending_wallart,
+                            self.pending_cast, self.pending_opts, self.pending_scrub,
+                            self.pending_tab, self.pending_enter,
+                        ) if p
+                    ]
+                    if self.pending_rail:
+                        deadlines.append(self.pending_rail)
+                if fast:
+                    wait = 0.025
+                elif deadlines:
+                    wait = min(0.12, max(0.025, min(deadlines) - time.monotonic()))
+                else:
+                    wait = 0.10
+                if monitor.waitForAbort(wait):
                     break
                 if not self.ready:
                     continue
@@ -370,6 +380,9 @@ class Cinema(xbmcgui.WindowXML):
             pe = self.pending_enter if self.pending_enter and now >= self.pending_enter[0] else None
             if pe:
                 self.pending_enter = None
+            pr = self.pending_rail if self.pending_rail and now >= self.pending_rail else None
+            if pr:
+                self.pending_rail = None
             open_still_pending = "open_screen" in self.jobs
         if ph:
             self.hero_art = ph[1] or ""
@@ -394,6 +407,8 @@ class Cinema(xbmcgui.WindowXML):
             self.activate_tab(pt[1], focus_content=False)
         if pe and open_still_pending and not self.modal:
             self._start_entering(pe[1])
+        if pr and self.screen == "wall":
+            self.sync_wall_rail()
         if self.toast_until and now >= self.toast_until:
             self.toast_until = 0
             self.text("toast", "")
@@ -994,7 +1009,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.bind(control, [])
         with self._lock:
             self.pending_art = self.pending_wallart = self.pending_cast = None
-            self.pending_opts = self.pending_scrub = self.pending_enter = None
+            self.pending_opts = self.pending_scrub = self.pending_enter = self.pending_rail = None
         self.detail_art = ""
         self.text("empty", "")
         if parent:
@@ -1099,7 +1114,7 @@ class Cinema(xbmcgui.WindowXML):
         self.actor_id = spec["actor_id"]
         self.actor_thumb = spec["actor_thumb"]
         with self._lock:
-            self.pending_wallart = self.pending_scrub = None
+            self.pending_wallart = self.pending_scrub = self.pending_rail = None
         self.wall_refocus = True
         self.text("scrub_label", "")
         self.text("wall_prev", "")
@@ -1247,7 +1262,7 @@ class Cinema(xbmcgui.WindowXML):
         if art != self.wall_art or logo != self.wall_logo:
             # Always debounce invisible 1x1 GPU pre-warming so active wall scrolling
             # never triggers fanart/logo decode spikes.
-            delay = 0.25 if immediate else 0.35
+            delay = 0.30 if immediate else 0.50
             with self._lock:
                 self.pending_wallart = (time.monotonic() + delay, art, logo)
         else:
@@ -1734,7 +1749,9 @@ class Cinema(xbmcgui.WindowXML):
                 self.pending_art = None
             self.detail_art = art
             self.text("art_base", art)
-            self.text("art", art)
+            # Leave pb.art empty on initial load so Kodi draws ONE 1080p backdrop
+            # instead of blitting two identical 1080p textures every frame.
+            self.text("art", "")
         elif art != self.detail_art:
             with self._lock:
                 self.pending_art = (time.monotonic() + 0.12, art)
@@ -2553,7 +2570,8 @@ class Cinema(xbmcgui.WindowXML):
                 self.commit_rail_jump(ps[1], refocus_wall=True)
                 return
             self.wall_highlight(row)
-            self.sync_wall_rail()
+            with self._lock:
+                self.pending_rail = time.monotonic() + 0.15
         if control == JUMP:
             if key in (3, 4, 5, 6, 104, 105):
                 with self._lock:

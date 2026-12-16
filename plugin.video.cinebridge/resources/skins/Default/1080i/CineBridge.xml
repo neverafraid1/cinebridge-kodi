@@ -47,17 +47,7 @@
         <width>1920</width>
         <height>1080</height>
         <aspectratio>stretch</aspectratio>
-        <texture>pb-shade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
-      </control>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-fade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
+        <texture>pb-scrim.png</texture>
       </control>
 
       <!-- Dynamic Hero Spotlight ClearLogo / Title + Facts + 1-line Synopsis -->
@@ -169,7 +159,7 @@
                 <width>422</width>
                 <height>246</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="32">pb-shadow.png</texture>
+                <texture border="32" infill="false">pb-shadow.png</texture>
               </control>
               <control type="image">
                 <left>22</left>
@@ -202,7 +192,7 @@
                 <width>394</width>
                 <height>222</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="24">pb-card-border.png</texture>
+                <texture border="24" infill="false">pb-card-border.png</texture>
               </control>
               <control type="progress">
                 <left>36</left>
@@ -254,7 +244,7 @@
                   <width>422</width>
                   <height>250</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-glow.png</texture>
+                  <texture border="32" infill="false">pb-focus-glow.png</texture>
                   <visible>Control.HasFocus(110)</visible>
                 </control>
                 <control type="image">
@@ -263,7 +253,7 @@
                   <width>422</width>
                   <height>246</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                   <visible>!Control.HasFocus(110)</visible>
                 </control>
                 <control type="image">
@@ -297,7 +287,7 @@
                   <width>394</width>
                   <height>222</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-card-border.png</texture>
+                  <texture border="24" infill="false">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(110)</visible>
                 </control>
                 <control type="image">
@@ -306,7 +296,7 @@
                   <width>394</width>
                   <height>222</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-focus-rim.png</texture>
+                  <texture border="24" infill="false">pb-focus-rim.png</texture>
                   <visible>Control.HasFocus(110)</visible>
                 </control>
                 <control type="progress">
@@ -431,7 +421,7 @@
                 <width>242</width>
                 <height>346</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="32">pb-shadow.png</texture>
+                <texture border="32" infill="false">pb-shadow.png</texture>
               </control>
               <control type="image">
                 <left>20</left>
@@ -456,7 +446,7 @@
                 <width>214</width>
                 <height>321</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="24">pb-card-border.png</texture>
+                <texture border="24" infill="false">pb-card-border.png</texture>
               </control>
               <control type="image">
                 <left>192</left>
@@ -516,7 +506,7 @@
                   <width>242</width>
                   <height>349</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-glow.png</texture>
+                  <texture border="32" infill="false">pb-focus-glow.png</texture>
                   <visible>Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
@@ -525,7 +515,7 @@
                   <width>242</width>
                   <height>346</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                   <visible>!Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
@@ -551,7 +541,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-card-border.png</texture>
+                  <texture border="24" infill="false">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
@@ -560,7 +550,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-focus-rim.png</texture>
+                  <texture border="24" infill="false">pb-focus-rim.png</texture>
                   <visible>Control.HasFocus(120)</visible>
                 </control>
                 <control type="image">
@@ -690,7 +680,7 @@
                   <width>242</width>
                   <height>346</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                 </control>
                 <control type="image">
                   <left>20</left>
@@ -715,7 +705,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-card-border.png</texture>
+                  <texture border="24" infill="false">pb-card-border.png</texture>
                 </control>
                 <control type="label">
                   <left>20</left>
@@ -753,7 +743,7 @@
                     <width>242</width>
                     <height>349</height>
                     <aspectratio>stretch</aspectratio>
-                    <texture border="32">pb-focus-glow.png</texture>
+                    <texture border="32" infill="false">pb-focus-glow.png</texture>
                     <visible>Control.HasFocus(130)</visible>
                   </control>
                   <control type="image">
@@ -762,7 +752,7 @@
                     <width>242</width>
                     <height>346</height>
                     <aspectratio>stretch</aspectratio>
-                    <texture border="32">pb-shadow.png</texture>
+                    <texture border="32" infill="false">pb-shadow.png</texture>
                     <visible>!Control.HasFocus(130)</visible>
                   </control>
                   <control type="image">
@@ -788,7 +778,7 @@
                     <width>214</width>
                     <height>321</height>
                     <aspectratio>stretch</aspectratio>
-                    <texture border="24">pb-card-border.png</texture>
+                    <texture border="24" infill="false">pb-card-border.png</texture>
                     <visible>!Control.HasFocus(130)</visible>
                   </control>
                   <control type="image">
@@ -797,7 +787,7 @@
                     <width>214</width>
                     <height>321</height>
                     <aspectratio>stretch</aspectratio>
-                    <texture border="24">pb-focus-rim.png</texture>
+                    <texture border="24" infill="false">pb-focus-rim.png</texture>
                     <visible>Control.HasFocus(130)</visible>
                   </control>
                 </control>
@@ -1534,35 +1524,18 @@
         <ondown>noop</ondown>
         <visible>!String.IsEmpty(Window.Property(pb.has200))</visible>
         <orientation>vertical</orientation>
-        <scrolltime tween="cubic" easing="out">220</scrolltime>
-        <preloaditems>3</preloaditems>
+        <scrolltime tween="cubic" easing="out">320</scrolltime>
+        <preloaditems>2</preloaditems>
         <!-- 6 columns per row (256x384 exact 2:3 poster) -->
         <itemlayout width="292" height="460" condition="String.IsEqual(Window.Property(pb.cols),6)">
-          <control type="image">
-            <left>8</left>
-            <top>6</top>
-            <width>276</width>
-            <height>414</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
-          </control>
-          <control type="image">
-            <left>18</left>
-            <top>14</top>
-            <width>256</width>
-            <height>384</height>
-            <aspectratio>stretch</aspectratio>
-            <texture>pb-mask-poster.png</texture>
-            <colordiffuse>FF171A23</colordiffuse>
-          </control>
           <control type="image">
             <left>18</left>
             <top>14</top>
             <width>256</width>
             <height>384</height>
             <aspectratio>scale</aspectratio>
-            <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>D8FFFFFF</colordiffuse>
+            <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFD8D8D8</colordiffuse>
           </control>
           <control type="image">
             <left>18</left>
@@ -1570,7 +1543,7 @@
             <width>256</width>
             <height>384</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="24">pb-card-border.png</texture>
+            <texture border="20" infill="false">pb-wall-frame.png</texture>
           </control>
           <control type="image">
             <left>234</left>
@@ -1627,18 +1600,9 @@
               <width>284</width>
               <height>412</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-glow.png</texture>
+              <texture border="32" infill="false">pb-focus-glow.png</texture>
               <visible>Control.HasFocus(200)</visible>
               <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
-            </control>
-            <control type="image">
-              <left>8</left>
-              <top>6</top>
-              <width>276</width>
-              <height>414</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-shadow.png</texture>
-              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>18</left>
@@ -1663,7 +1627,7 @@
               <width>256</width>
               <height>384</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-card-border.png</texture>
+              <texture border="24" infill="false">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -1672,7 +1636,7 @@
               <width>256</width>
               <height>384</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-focus-rim.png</texture>
+              <texture border="24" infill="false">pb-focus-rim.png</texture>
               <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -1754,30 +1718,13 @@
         <!-- 7 columns per row (218x327 exact 2:3 poster) -->
         <itemlayout width="250" height="412" condition="String.IsEqual(Window.Property(pb.cols),7) | String.IsEmpty(Window.Property(pb.cols))">
           <control type="image">
-            <left>6</left>
-            <top>6</top>
-            <width>238</width>
-            <height>357</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
-          </control>
-          <control type="image">
-            <left>16</left>
-            <top>14</top>
-            <width>218</width>
-            <height>327</height>
-            <aspectratio>stretch</aspectratio>
-            <texture>pb-mask-poster.png</texture>
-            <colordiffuse>FF171A23</colordiffuse>
-          </control>
-          <control type="image">
             <left>16</left>
             <top>14</top>
             <width>218</width>
             <height>327</height>
             <aspectratio>scale</aspectratio>
-            <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>D8FFFFFF</colordiffuse>
+            <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFD8D8D8</colordiffuse>
           </control>
           <control type="image">
             <left>16</left>
@@ -1785,7 +1732,7 @@
             <width>218</width>
             <height>327</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="24">pb-card-border.png</texture>
+            <texture border="20" infill="false">pb-wall-frame.png</texture>
           </control>
           <control type="image">
             <left>194</left>
@@ -1842,18 +1789,9 @@
               <width>246</width>
               <height>355</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-glow.png</texture>
+              <texture border="32" infill="false">pb-focus-glow.png</texture>
               <visible>Control.HasFocus(200)</visible>
               <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
-            </control>
-            <control type="image">
-              <left>6</left>
-              <top>6</top>
-              <width>238</width>
-              <height>357</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-shadow.png</texture>
-              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>16</left>
@@ -1878,7 +1816,7 @@
               <width>218</width>
               <height>327</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-card-border.png</texture>
+              <texture border="24" infill="false">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -1887,7 +1825,7 @@
               <width>218</width>
               <height>327</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-focus-rim.png</texture>
+              <texture border="24" infill="false">pb-focus-rim.png</texture>
               <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -1969,30 +1907,13 @@
         <!-- 8 columns per row (191x286 exact 2:3 poster) -->
         <itemlayout width="219" height="370" condition="String.IsEqual(Window.Property(pb.cols),8)">
           <control type="image">
-            <left>4</left>
-            <top>4</top>
-            <width>211</width>
-            <height>316</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
-          </control>
-          <control type="image">
-            <left>14</left>
-            <top>12</top>
-            <width>191</width>
-            <height>286</height>
-            <aspectratio>stretch</aspectratio>
-            <texture>pb-mask-poster.png</texture>
-            <colordiffuse>FF171A23</colordiffuse>
-          </control>
-          <control type="image">
             <left>14</left>
             <top>12</top>
             <width>191</width>
             <height>286</height>
             <aspectratio>scale</aspectratio>
-            <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>D8FFFFFF</colordiffuse>
+            <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFD8D8D8</colordiffuse>
           </control>
           <control type="image">
             <left>14</left>
@@ -2000,7 +1921,7 @@
             <width>191</width>
             <height>286</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="24">pb-card-border.png</texture>
+            <texture border="20" infill="false">pb-wall-frame.png</texture>
           </control>
           <control type="image">
             <left>169</left>
@@ -2057,18 +1978,9 @@
               <width>219</width>
               <height>314</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-glow.png</texture>
+              <texture border="32" infill="false">pb-focus-glow.png</texture>
               <visible>Control.HasFocus(200)</visible>
               <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
-            </control>
-            <control type="image">
-              <left>4</left>
-              <top>4</top>
-              <width>211</width>
-              <height>316</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-shadow.png</texture>
-              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>14</left>
@@ -2093,7 +2005,7 @@
               <width>191</width>
               <height>286</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-card-border.png</texture>
+              <texture border="24" infill="false">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -2102,7 +2014,7 @@
               <width>191</width>
               <height>286</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-focus-rim.png</texture>
+              <texture border="24" infill="false">pb-focus-rim.png</texture>
               <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -2184,30 +2096,13 @@
         <!-- 9 columns per row (170x255 exact 2:3 poster) -->
         <itemlayout width="194" height="334" condition="String.IsEqual(Window.Property(pb.cols),9)">
           <control type="image">
-            <left>2</left>
-            <top>2</top>
-            <width>190</width>
-            <height>285</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
-          </control>
-          <control type="image">
-            <left>12</left>
-            <top>10</top>
-            <width>170</width>
-            <height>255</height>
-            <aspectratio>stretch</aspectratio>
-            <texture>pb-mask-poster.png</texture>
-            <colordiffuse>FF171A23</colordiffuse>
-          </control>
-          <control type="image">
             <left>12</left>
             <top>10</top>
             <width>170</width>
             <height>255</height>
             <aspectratio>scale</aspectratio>
-            <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>D8FFFFFF</colordiffuse>
+            <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFD8D8D8</colordiffuse>
           </control>
           <control type="image">
             <left>12</left>
@@ -2215,7 +2110,7 @@
             <width>170</width>
             <height>255</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="24">pb-card-border.png</texture>
+            <texture border="20" infill="false">pb-wall-frame.png</texture>
           </control>
           <control type="image">
             <left>148</left>
@@ -2272,18 +2167,9 @@
               <width>190</width>
               <height>275</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-glow-compact.png</texture>
+              <texture border="32" infill="false">pb-focus-glow-compact.png</texture>
               <visible>Control.HasFocus(200)</visible>
               <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
-            </control>
-            <control type="image">
-              <left>2</left>
-              <top>2</top>
-              <width>190</width>
-              <height>285</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-shadow.png</texture>
-              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>12</left>
@@ -2308,7 +2194,7 @@
               <width>170</width>
               <height>255</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-card-border.png</texture>
+              <texture border="24" infill="false">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -2317,7 +2203,7 @@
               <width>170</width>
               <height>255</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-focus-rim.png</texture>
+              <texture border="24" infill="false">pb-focus-rim.png</texture>
               <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -2399,30 +2285,13 @@
         <!-- 10 columns per row (155x232 exact 2:3 poster) -->
         <itemlayout width="175" height="306" condition="String.IsEqual(Window.Property(pb.cols),10)">
           <control type="image">
-            <left>0</left>
-            <top>2</top>
-            <width>175</width>
-            <height>262</height>
-            <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
-          </control>
-          <control type="image">
-            <left>10</left>
-            <top>10</top>
-            <width>155</width>
-            <height>232</height>
-            <aspectratio>stretch</aspectratio>
-            <texture>pb-mask-poster.png</texture>
-            <colordiffuse>FF171A23</colordiffuse>
-          </control>
-          <control type="image">
             <left>10</left>
             <top>10</top>
             <width>155</width>
             <height>232</height>
             <aspectratio>scale</aspectratio>
-            <texture background="true" diffuse="pb-mask-poster.png" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
-            <colordiffuse>D8FFFFFF</colordiffuse>
+            <texture background="true" fallback="pb-poster-fallback.png">$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFD8D8D8</colordiffuse>
           </control>
           <control type="image">
             <left>10</left>
@@ -2430,7 +2299,7 @@
             <width>155</width>
             <height>232</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="24">pb-card-border.png</texture>
+            <texture border="20" infill="false">pb-wall-frame.png</texture>
           </control>
           <control type="image">
             <left>133</left>
@@ -2487,18 +2356,9 @@
               <width>175</width>
               <height>252</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-focus-glow-compact.png</texture>
+              <texture border="32" infill="false">pb-focus-glow-compact.png</texture>
               <visible>Control.HasFocus(200)</visible>
               <animation effect="fade" start="0" end="100" time="120" tween="cubic" easing="out">Focus</animation>
-            </control>
-            <control type="image">
-              <left>0</left>
-              <top>2</top>
-              <width>175</width>
-              <height>262</height>
-              <aspectratio>stretch</aspectratio>
-              <texture border="32">pb-shadow.png</texture>
-              <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
               <left>10</left>
@@ -2523,7 +2383,7 @@
               <width>155</width>
               <height>232</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-card-border.png</texture>
+              <texture border="24" infill="false">pb-card-border.png</texture>
               <visible>!Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -2532,7 +2392,7 @@
               <width>155</width>
               <height>232</height>
               <aspectratio>stretch</aspectratio>
-              <texture border="24">pb-focus-rim.png</texture>
+              <texture border="24" infill="false">pb-focus-rim.png</texture>
               <visible>Control.HasFocus(200)</visible>
             </control>
             <control type="image">
@@ -3099,7 +2959,7 @@
       </control>
       <!-- Graceful Fallback when Fanart is Missing: Dimmed Ambient Poster Wash + Framed Right Poster -->
       <control type="group">
-        <visible>String.IsEmpty(Window.Property(pb.art)) + !String.IsEmpty(Window.Property(pb.poster))</visible>
+        <visible>String.IsEmpty(Window.Property(pb.art_base)) + String.IsEmpty(Window.Property(pb.art)) + !String.IsEmpty(Window.Property(pb.poster))</visible>
         <control type="image">
           <left>0</left>
           <top>0</top>
@@ -3119,7 +2979,7 @@
             <width>408</width>
             <height>596</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>1364</left>
@@ -3135,7 +2995,7 @@
             <width>372</width>
             <height>558</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="24">pb-card-border.png</texture>
+            <texture border="24" infill="false">pb-card-border.png</texture>
           </control>
         </control>
         <!-- Series framed poster (compact height sitting cleanly above the season bar) -->
@@ -3147,7 +3007,7 @@
             <width>310</width>
             <height>454</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="28">pb-shadow.png</texture>
+            <texture border="28" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>1478</left>
@@ -3163,7 +3023,7 @@
             <width>278</width>
             <height>418</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="20">pb-card-border.png</texture>
+            <texture border="20" infill="false">pb-card-border.png</texture>
           </control>
         </control>
       </control>
@@ -3175,17 +3035,7 @@
         <width>1920</width>
         <height>1080</height>
         <aspectratio>stretch</aspectratio>
-        <texture>pb-shade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
-      </control>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-fade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
+        <texture>pb-scrim.png</texture>
       </control>
       <!-- Extra gentle backdrop veil when focusing lower shelves so portraits & posters stand out -->
       <control type="image">
@@ -3568,7 +3418,7 @@
                   <width>212</width>
                   <height>86</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                 </control>
                 <control type="button" id="301">
                   <left>88</left>
@@ -4330,7 +4180,7 @@
                 <width>422</width>
                 <height>246</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="32">pb-shadow.png</texture>
+                <texture border="32" infill="false">pb-shadow.png</texture>
               </control>
               <control type="image">
                 <left>22</left>
@@ -4374,7 +4224,7 @@
                 <width>394</width>
                 <height>222</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="24">pb-card-border.png</texture>
+                <texture border="24" infill="false">pb-card-border.png</texture>
               </control>
               <control type="image">
                 <left>374</left>
@@ -4433,7 +4283,7 @@
                   <width>422</width>
                   <height>250</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-glow.png</texture>
+                  <texture border="32" infill="false">pb-focus-glow.png</texture>
                   <visible>Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
@@ -4442,7 +4292,7 @@
                   <width>422</width>
                   <height>246</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                   <visible>!Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
@@ -4487,7 +4337,7 @@
                   <width>394</width>
                   <height>222</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-card-border.png</texture>
+                  <texture border="24" infill="false">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
@@ -4496,7 +4346,7 @@
                   <width>394</width>
                   <height>222</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-focus-rim.png</texture>
+                  <texture border="24" infill="false">pb-focus-rim.png</texture>
                   <visible>Control.HasFocus(320)</visible>
                 </control>
                 <control type="image">
@@ -4834,7 +4684,7 @@
                 <width>234</width>
                 <height>354</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="32">pb-shadow.png</texture>
+                <texture border="32" infill="false">pb-shadow.png</texture>
               </control>
               <control type="image">
                 <left>19</left>
@@ -4859,7 +4709,7 @@
                 <width>214</width>
                 <height>321</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="24">pb-card-border.png</texture>
+                <texture border="24" infill="false">pb-card-border.png</texture>
               </control>
               <control type="image">
                 <left>191</left>
@@ -4905,7 +4755,7 @@
                   <width>242</width>
                   <height>349</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-glow.png</texture>
+                  <texture border="32" infill="false">pb-focus-glow.png</texture>
                   <visible>Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
@@ -4914,7 +4764,7 @@
                   <width>234</width>
                   <height>354</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                   <visible>!Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
@@ -4940,7 +4790,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-card-border.png</texture>
+                  <texture border="24" infill="false">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
@@ -4949,7 +4799,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-focus-rim.png</texture>
+                  <texture border="24" infill="false">pb-focus-rim.png</texture>
                   <visible>Control.HasFocus(360)</visible>
                 </control>
                 <control type="image">
@@ -5063,7 +4913,7 @@
                 <width>234</width>
                 <height>354</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="32">pb-shadow.png</texture>
+                <texture border="32" infill="false">pb-shadow.png</texture>
               </control>
               <control type="image">
                 <left>19</left>
@@ -5088,7 +4938,7 @@
                 <width>214</width>
                 <height>321</height>
                 <aspectratio>stretch</aspectratio>
-                <texture border="24">pb-card-border.png</texture>
+                <texture border="24" infill="false">pb-card-border.png</texture>
               </control>
               <control type="image">
                 <left>191</left>
@@ -5134,7 +4984,7 @@
                   <width>242</width>
                   <height>349</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-focus-glow.png</texture>
+                  <texture border="32" infill="false">pb-focus-glow.png</texture>
                   <visible>Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
@@ -5143,7 +4993,7 @@
                   <width>234</width>
                   <height>354</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="32">pb-shadow.png</texture>
+                  <texture border="32" infill="false">pb-shadow.png</texture>
                   <visible>!Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
@@ -5169,7 +5019,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-card-border.png</texture>
+                  <texture border="24" infill="false">pb-card-border.png</texture>
                   <visible>!Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
@@ -5178,7 +5028,7 @@
                   <width>214</width>
                   <height>321</height>
                   <aspectratio>stretch</aspectratio>
-                  <texture border="24">pb-focus-rim.png</texture>
+                  <texture border="24" infill="false">pb-focus-rim.png</texture>
                   <visible>Control.HasFocus(350)</visible>
                 </control>
                 <control type="image">
@@ -5293,17 +5143,7 @@
         <width>1920</width>
         <height>1080</height>
         <aspectratio>stretch</aspectratio>
-        <texture>pb-shade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
-      </control>
-      <control type="image">
-        <left>0</left>
-        <top>0</top>
-        <width>1920</width>
-        <height>1080</height>
-        <aspectratio>stretch</aspectratio>
-        <texture>pb-fade.png</texture>
-        <colordiffuse>FF090A0F</colordiffuse>
+        <texture>pb-scrim.png</texture>
       </control>
       <!-- Subtle breathing cinema title & shimmer bar (only visible during slow loads) -->
       <control type="group">
@@ -5417,7 +5257,7 @@
             <width>584</width>
             <height>174</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>0</left>
@@ -5436,7 +5276,7 @@
             <width>584</width>
             <height>232</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>0</left>
@@ -5455,7 +5295,7 @@
             <width>584</width>
             <height>290</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>0</left>
@@ -5474,7 +5314,7 @@
             <width>584</width>
             <height>348</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>0</left>
@@ -5493,7 +5333,7 @@
             <width>584</width>
             <height>406</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>0</left>
@@ -5512,7 +5352,7 @@
             <width>584</width>
             <height>430</height>
             <aspectratio>stretch</aspectratio>
-            <texture border="32">pb-shadow.png</texture>
+            <texture border="32" infill="false">pb-shadow.png</texture>
           </control>
           <control type="image">
             <left>0</left>
@@ -5548,7 +5388,7 @@
           <width>592</width>
           <height>574</height>
           <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-shadow.png</texture>
+          <texture border="32" infill="false">pb-shadow.png</texture>
         </control>
         <control type="image">
           <left>690</left>
@@ -5614,7 +5454,7 @@
           <width>1012</width>
           <height>710</height>
           <aspectratio>stretch</aspectratio>
-          <texture border="32">pb-shadow.png</texture>
+          <texture border="32" infill="false">pb-shadow.png</texture>
         </control>
         <control type="image">
           <left>480</left>
