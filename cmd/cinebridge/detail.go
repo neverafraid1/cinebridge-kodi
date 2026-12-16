@@ -713,17 +713,14 @@ func (p *player) detailLocal(ctx context.Context, dir string, s session, args []
 	localSrv := media.Server{Provider: s.providerKind(), ClientIdentifier: serverID}
 
 	var (
-		item           media.Item
-		hasItem        bool
-		seasonsPage    *media.Page
-		seasonIdx      int
-		episodesPage   *media.Page
-		episodeIdx     int
-		playKey        string
-		rawLogo        string
-		relatedPage    *media.Page
-		collectionTag  string
-		collectionPage *media.Page
+		item         media.Item
+		hasItem      bool
+		seasonsPage  *media.Page
+		seasonIdx    int
+		episodesPage *media.Page
+		episodeIdx   int
+		playKey      string
+		rawLogo      string
 	)
 
 	if kind != "season" {
@@ -795,23 +792,8 @@ func (p *player) detailLocal(ctx context.Context, dir string, s session, args []
 		playKey = item.RatingKey
 	}
 
-	if kind == "movie" || kind == "show" {
-		if page, e := p.db.Related(ctx, s.Scope, serverID, key, 16); e == nil && len(page.Items) > 0 {
-			relatedPage = &page
-		}
-		if len(item.Collection) > 0 {
-			for _, tag := range item.Collection {
-				if tag.Tag == "" {
-					continue
-				}
-				if page, e := p.db.CollectionItems(ctx, s.Scope, serverID, kind, tag.Tag, key, 20); e == nil && len(page.Items) > 0 {
-					collectionTag = tag.Tag
-					collectionPage = &page
-					break
-				}
-			}
-		}
-	}
+	// Keep detailLocal strictly O(1) indexed SQLite lookups (<15ms).
+	// Below-the-fold Related and Collection full-table scans run asynchronously in detailEnrich.
 
 	// Only expose a ClearLogo if it is ALREADY cached on local disk so Kodi
 	// renders it synchronously on Frame 0 and never shows stale HTTP logos.
@@ -832,8 +814,6 @@ func (p *player) detailLocal(ctx context.Context, dir string, s session, args []
 	}
 	decorate(seasonsPage)
 	decorate(episodesPage)
-	decorate(relatedPage)
-	decorate(collectionPage)
 
 	out := map[string]any{
 		"status":       "detail_local",
@@ -854,13 +834,6 @@ func (p *player) detailLocal(ctx context.Context, dir string, s session, args []
 	}
 	if localLogo != "" {
 		out["clearLogo"] = localLogo
-	}
-	if relatedPage != nil {
-		out["related"] = relatedPage
-	}
-	if collectionPage != nil && len(collectionPage.Items) > 0 {
-		out["collectionTag"] = collectionTag
-		out["collection"] = collectionPage
 	}
 	return out
 }
@@ -912,15 +885,17 @@ func (p *player) detailEnrich(ctx context.Context, dir string, s session, args [
 	defer cancel()
 
 	var (
-		wg            sync.WaitGroup
-		versions      []media.Version
-		markers       []media.Marker
-		extras        []media.Extra
-		fullItem      *media.Item
-		relatedPage   *media.Page
-		warmedLogo    string
-		logoMu        sync.Mutex
-		authErr       error
+		wg             sync.WaitGroup
+		versions       []media.Version
+		markers        []media.Marker
+		extras         []media.Extra
+		fullItem       *media.Item
+		relatedPage    *media.Page
+		collectionTag  string
+		collectionPage *media.Page
+		warmedLogo     string
+		logoMu         sync.Mutex
+		authErr        error
 	)
 	setWarmed := func(path string) {
 		if path == "" {
@@ -1068,9 +1043,36 @@ func (p *player) detailEnrich(ctx context.Context, dir string, s session, args [
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if page, e := api.Related(enrichCtx, srv, key, 16); e == nil && len(page.Items) > 0 {
+			const limit = 16
+			if p.db != nil {
+				if page, e := p.db.Related(enrichCtx, s.Scope, serverID, key, limit); e == nil && len(page.Items) > 0 {
+					p.decoratePage(ctx, s.Scope, artAPI, localSrv, &page)
+					relatedPage = &page
+					return
+				}
+			}
+			if page, e := api.Related(enrichCtx, srv, key, limit); e == nil && len(page.Items) > 0 {
 				p.decoratePage(ctx, s.Scope, artAPI, localSrv, &page)
 				relatedPage = &page
+			}
+		}()
+	}
+
+	if hasLocal && (kind == "movie" || kind == "show") && p.db != nil && len(localItem.Collection) > 0 {
+		tags := localItem.Collection
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, tag := range tags {
+				if tag.Tag == "" {
+					continue
+				}
+				if page, e := p.db.CollectionItems(enrichCtx, s.Scope, serverID, kind, tag.Tag, key, 20); e == nil && len(page.Items) > 0 {
+					p.decoratePage(ctx, s.Scope, artAPI, localSrv, &page)
+					collectionTag = tag.Tag
+					collectionPage = &page
+					return
+				}
 			}
 		}()
 	}
@@ -1126,6 +1128,10 @@ func (p *player) detailEnrich(ctx context.Context, dir string, s session, args [
 	}
 	if relatedPage != nil {
 		out["related"] = relatedPage
+	}
+	if collectionPage != nil && len(collectionPage.Items) > 0 {
+		out["collectionTag"] = collectionTag
+		out["collection"] = collectionPage
 	}
 	return out
 }

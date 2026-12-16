@@ -5004,6 +5004,59 @@
       <aligny>center</aligny>
       <textcolor>99E0E8F5</textcolor>
       <label>$INFO[Window.Property(pb.busy)]</label>
+      <visible>String.IsEmpty(Window.Property(pb.loading))</visible>
+    </control>
+
+    <!-- Non-Intrusive Frosted Loading Pill (only appears if an online/slow click takes > 120ms; zero layout/logo jump!) -->
+    <control type="group">
+      <visible>!String.IsEmpty(Window.Property(pb.loading))</visible>
+      <animation effect="fade" start="0" end="100" time="120">Visible</animation>
+      <animation effect="fade" start="100" end="0" time="100">Hidden</animation>
+      <control type="image">
+        <left>830</left>
+        <top>976</top>
+        <width>260</width>
+        <height>54</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="27">pb-pill-54.png</texture>
+        <colordiffuse>EB111520</colordiffuse>
+      </control>
+      <control type="image">
+        <left>830</left>
+        <top>976</top>
+        <width>260</width>
+        <height>54</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="27">pb-glass-pill-54.png</texture>
+      </control>
+      <control type="image">
+        <left>862</left>
+        <top>1017</top>
+        <width>196</width>
+        <height>3</height>
+        <texture>pb-solid.png</texture>
+        <colordiffuse>24FFFFFF</colordiffuse>
+      </control>
+      <control type="image">
+        <left>862</left>
+        <top>1017</top>
+        <width>66</width>
+        <height>3</height>
+        <texture>pb-solid.png</texture>
+        <colordiffuse>D8F2C879</colordiffuse>
+        <animation effect="slide" start="0,0" end="130,0" time="640" tween="sine" easing="inout" pulse="true" condition="true">Conditional</animation>
+      </control>
+      <control type="label">
+        <left>846</left>
+        <top>978</top>
+        <width>228</width>
+        <height>38</height>
+        <font>font12</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <textcolor>F0F5F7FA</textcolor>
+        <label>$INFO[Window.Property(pb.loading)]</label>
+      </control>
     </control>
 
     <!-- =================================================================== -->

@@ -262,7 +262,7 @@ class Cinema(xbmcgui.WindowXML):
         self.initialized = False
         self.pending_art = self.pending_hero = self.pending_wallart = None
         self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
-        self.pending_rail = None
+        self.pending_rail = self.pending_loading = None
         saved_cols = xbmcaddon.Addon().getSettingInt("wall_columns")
         self.wall_cols = saved_cols if saved_cols in WALL_DENSITIES else 7
         self.reduce_motion = bool(xbmcaddon.Addon().getSettingBool("reduce_motion"))
@@ -304,6 +304,8 @@ class Cinema(xbmcgui.WindowXML):
                     ]
                     if self.pending_rail:
                         deadlines.append(self.pending_rail)
+                    if self.pending_loading:
+                        deadlines.append(self.pending_loading)
                 if fast:
                     wait = 0.025
                 elif deadlines:
@@ -379,6 +381,10 @@ class Cinema(xbmcgui.WindowXML):
             pr = self.pending_rail if self.pending_rail and now >= self.pending_rail else None
             if pr:
                 self.pending_rail = None
+            pl = self.pending_loading if self.pending_loading and now >= self.pending_loading else None
+            if pl:
+                self.pending_loading = None
+            loading_still_pending = ("open_screen" in self.jobs) or ("shuffle" in self.jobs)
         if ph:
             self.hero_art = ph[1] or ""
             self.text("hero", self.hero_art)
@@ -402,6 +408,8 @@ class Cinema(xbmcgui.WindowXML):
             self.activate_tab(pt[1], focus_content=False)
         if pr and self.screen == "wall":
             self.sync_wall_rail()
+        if pl and loading_still_pending and not self.modal:
+            self.text("loading", tr("载入中…"))
         if self.toast_until and now >= self.toast_until:
             self.toast_until = 0
             self.text("toast", "")
@@ -439,6 +447,15 @@ class Cinema(xbmcgui.WindowXML):
 
     def text(self, key, value):
         self.setProperty("pb." + key, str(value or ""))
+
+    def _schedule_loading(self, delay=0.12):
+        with self._lock:
+            self.pending_loading = time.monotonic() + delay
+
+    def _clear_loading(self):
+        with self._lock:
+            self.pending_loading = None
+        self.text("loading", "")
 
     def toast(self, message, duration=2.4):
         self.text("toast", message)
@@ -664,6 +681,7 @@ class Cinema(xbmcgui.WindowXML):
                 elif control not in (307, JUMP, RELATED, COLLECTION, "avatar"):
                     self.toast(_format_error(err))
                 if control in ("open_screen", "shuffle"):
+                    self._clear_loading()
                     self._restore_lost_focus()
                 continue
             done(result)
@@ -925,6 +943,7 @@ class Cinema(xbmcgui.WindowXML):
             pending_open = "open_screen" in self.jobs
         if pending_open:
             self._cancel_jobs(("open_screen",))
+            self._clear_loading()
             self.busy_since = 0
             self.text("busy", "")
             self._restore_lost_focus()
@@ -1116,6 +1135,7 @@ class Cinema(xbmcgui.WindowXML):
 
         if enter or tabbed:
             self.text("screen", "wall")
+        self._clear_loading()
         self.pending_origin_focus = None
         if focus_wall:
             self.focus_on(target_focus)
@@ -1167,6 +1187,7 @@ class Cinema(xbmcgui.WindowXML):
             self._commit_wall(spec, page, letters_reply, enter=enter, tabbed=tabbed, focus_wall=focus_wall)
 
         self._cancel_jobs((WALL, JUMP))
+        self._schedule_loading(0.15)
         self.submit("open_screen", fetch, commit)
 
     def _bind_wall_modes(self):
@@ -1268,6 +1289,7 @@ class Cinema(xbmcgui.WindowXML):
         sec = self.section
         args = ("random", self.server, sec["type"], sec["key"], self.search, self.filter, self.genre)
         def done(reply):
+            self._clear_loading()
             if self.screen != "wall" or self.section != sec:
                 return
             if reply.get("status") == "empty" or not reply.get("item"):
@@ -1275,6 +1297,7 @@ class Cinema(xbmcgui.WindowXML):
                 self._restore_lost_focus()
                 return
             self.detail(reply["item"], origin_focus=origin_focus)
+        self._schedule_loading(0.12)
         self.submit("shuffle", lambda: read(*args, allowed=("random", "empty")), done)
 
     def ensure_scrub(self):
@@ -1550,6 +1573,7 @@ class Cinema(xbmcgui.WindowXML):
                 return local, True
             return read("detail_bundle", srv, kind, key, target_season, target_ep), False
 
+        self._schedule_loading(0.12)
         self.submit("open_screen", fetch,
                     lambda res: self._commit_detail(res[0], kind, row, origin_focus, is_local=res[1]))
 
@@ -1607,6 +1631,11 @@ class Cinema(xbmcgui.WindowXML):
                     self.text("logo", logo)
                     if self.current:
                         self.update_facts(self.current, self.series or {}, logo)
+            col = (reply.get("collection") or {}).get("items") or []
+            if col and not self.rows.get(COLLECTION):
+                self.collection_tag = reply.get("collectionTag") or self.collection_tag
+                self.text("col_title", self.collection_tag)
+                self.bind(COLLECTION, col)
             rel = (reply.get("related") or {}).get("items") or []
             if rel and not self.rows.get(RELATED):
                 self.bind(RELATED, rel)
@@ -1695,6 +1724,7 @@ class Cinema(xbmcgui.WindowXML):
         else:
             self._prepare_tracks_from_bundle(active_row, bundle)
         self.describe(active_row, immediate_art=True, fetch_opts=False)
+        self._clear_loading()
         self.text("screen", "detail")
         self.focus_on(target_focus)
         if is_local:
