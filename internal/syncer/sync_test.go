@@ -311,3 +311,32 @@ func TestIncrementalRefreshAndDeletionFallback(t *testing.T) {
 		t.Fatal("deleted season retained", e)
 	}
 }
+
+type truncated struct{ fake }
+
+func (truncated) Page(_ context.Context, _ plex.Server, q plex.Query) (plex.Page, error) {
+	total := 2
+	if q.Start == 0 {
+		return plex.Page{Items: []plex.Item{{RatingKey: "9", Type: "show", Title: "new"}}, Next: 1, Size: 1, Total: &total}, nil
+	}
+	return plex.Page{Start: 1, Total: &total}, nil
+}
+func TestIncompleteRefreshPreservesOldList(t *testing.T) {
+	ctx := context.Background()
+	db, e := store.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	srv := plex.Server{ClientIdentifier: "s"}
+	if _, e = Run(ctx, fake{}, db, "a", srv); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = Run(ctx, truncated{}, db, "a", srv); e == nil {
+		t.Fatal("accepted truncated refresh")
+	}
+	page, e := db.Page(ctx, store.List{Scope: "a", Server: "s", Kind: "show", Key: "1"}, 0, 50)
+	if e != nil || len(page.Items) != 1 || page.Items[0].RatingKey != "2" {
+		t.Fatal("lost prior catalogue")
+	}
+}

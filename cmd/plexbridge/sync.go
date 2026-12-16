@@ -21,7 +21,7 @@ type syncManager struct {
 	scope, server string
 	db            *store.Store
 	progressMu    *sync.Mutex
-	active        func(string) bool
+	active        func(progress.Record) bool
 	state         string
 	lists, items  int
 }
@@ -128,7 +128,7 @@ func recoverPending(ctx context.Context, db *store.Store, api progressSource, sc
 	recoverPendingWithGuard(ctx, db, api, scope, srv, nil, nil)
 }
 
-func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressSource, scope string, srv plex.Server, guard *sync.Mutex, active func(string) bool) {
+func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressSource, scope string, srv plex.Server, guard *sync.Mutex, active func(progress.Record) bool) {
 	records, err := db.PendingForScope(ctx, scope, srv.ClientIdentifier)
 	if err != nil {
 		return
@@ -142,7 +142,7 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 				guard.Lock()
 				defer guard.Unlock()
 			}
-			if ctx.Err() != nil || (active != nil && active(candidate.ID)) {
+			if ctx.Err() != nil || (active != nil && active(candidate)) {
 				return
 			}
 			// The record may have changed while another playback command ran.

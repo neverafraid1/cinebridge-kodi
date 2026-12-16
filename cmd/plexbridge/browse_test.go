@@ -223,7 +223,7 @@ func TestCachedPageRequiresCurrentLibraryAccess(t *testing.T) {
 	if err = db.Finish(ctx, scan); err != nil {
 		t.Fatal(err)
 	}
-	src := &sample{servers: []plex.Server{{ClientIdentifier: "a", AccessToken: "server"}}}
+	src := &watchSample{sample: &sample{servers: []plex.Server{{ClientIdentifier: "a", AccessToken: "server"}}}}
 	s := session{Token: "account", Scope: "scope", LastServer: "a"}
 	q := plex.Query{Kind: "movie", Key: "1", Size: 50}
 	// This source lists a library without a supported type, so it has no access to the cache.
@@ -248,6 +248,7 @@ func TestCachedPageRequiresCurrentLibraryAccess(t *testing.T) {
 type watchSample struct {
 	*sample
 	failState bool
+	missing   bool
 }
 
 type countsSample struct{ *sample }
@@ -284,6 +285,9 @@ func TestCachedSeriesRefreshesEpisodeCounts(t *testing.T) {
 }
 
 func (f *watchSample) WatchStates(context.Context, plex.Server, []string) (map[string]plex.Item, error) {
+	if f.missing {
+		return map[string]plex.Item{}, nil
+	}
 	if f.failState {
 		return nil, plex.ErrUnavailable
 	}
@@ -314,9 +318,15 @@ func TestCachedPageUsesCurrentWatchState(t *testing.T) {
 	if got.Status != "page" || got.Stale || got.Page.Items[0].ViewOffset != 4300 {
 		t.Fatal(got)
 	}
+	src.missing = true
+	got = openPageWithStore(ctx, src, session, "a", q, db)
+	if got.Status != "page" || got.Page.Items[0].Title == "cached" {
+		t.Fatal("missing item still visible")
+	}
+	src.missing = false
 	src.failState = true
 	got = openPageWithStore(ctx, src, session, "a", q, db)
-	if got.Status != "page" || !got.Stale {
+	if got.Status != "page" || got.Page.Items[0].Title == "cached" {
 		t.Fatal(got)
 	}
 }

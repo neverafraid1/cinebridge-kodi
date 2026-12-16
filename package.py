@@ -12,6 +12,7 @@ assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
 sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "bridge.py", "i18n.py")]
 for path in sources[1:]:
     ast.parse(path.read_text(encoding="utf-8"))
+sources.append(addon / "icon.png")
 out = root / "dist"
 out.mkdir(exist_ok=True)
 env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64")

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"container/list"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -36,6 +39,7 @@ type playbackSession struct {
 	expires   time.Time
 }
 type imageSession struct {
+	node    *list.Element
 	server  plex.Server
 	api     mediaSource
 	path    string
@@ -44,6 +48,7 @@ type imageSession struct {
 }
 type player struct {
 	db          *store.Store
+	order       list.List
 	images      map[string]imageSession
 	imageIDs    map[string]string
 	imageCtx    context.Context
@@ -78,8 +83,17 @@ func (p *player) clearImages() {
 	defer p.mu.Unlock()
 	p.imageCancel()
 	p.imageCtx, p.imageCancel = context.WithCancel(context.Background())
+	p.order.Init()
 	p.images = map[string]imageSession{}
 	p.imageIDs = map[string]string{}
+}
+
+// Caller holds p.mu. Remove both lookup directions together.
+func (p *player) dropImage(id string) {
+	img := p.images[id]
+	delete(p.imageIDs, img.server.ClientIdentifier+"\x00"+img.path)
+	delete(p.images, id)
+	p.order.Remove(img.node)
 }
 func (p *player) image(api mediaSource, s plex.Server, path string) string {
 	if !plex.ValidImagePath(path) {
@@ -89,9 +103,14 @@ func (p *player) image(api mediaSource, s plex.Server, path string) string {
 	defer p.mu.Unlock()
 	key := s.ClientIdentifier + "\x00" + path
 	id := p.imageIDs[key]
+	if id != "" && time.Now().After(p.images[id].expires) {
+		p.dropImage(id)
+		id = ""
+	}
+	node := p.images[id].node
 	if id == "" {
 		if len(p.images) >= 20000 {
-			return ""
+			p.dropImage(p.order.Front().Value.(string))
 		}
 		var err error
 		id, err = randomID()
@@ -99,8 +118,11 @@ func (p *player) image(api mediaSource, s plex.Server, path string) string {
 			return ""
 		}
 		p.imageIDs[key] = id
+		node = p.order.PushBack(id)
+	} else {
+		p.order.MoveToBack(node)
 	}
-	p.images[id] = imageSession{server: s, api: api, path: path, expires: time.Now().Add(24 * time.Hour), ctx: p.imageCtx}
+	p.images[id] = imageSession{node: node, server: s, api: api, path: path, expires: time.Now().Add(24 * time.Hour), ctx: p.imageCtx}
 	return "http://" + p.listener.Addr().String() + "/image/" + id
 }
 func (p *player) decorate(api mediaSource, s plex.Server, item *plex.Item) {
@@ -149,7 +171,7 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		image, ok := p.images[id]
 		if ok && time.Now().After(image.expires) {
-			delete(p.images, id)
+			p.dropImage(id)
 			ok = false
 		}
 		p.mu.Unlock()
@@ -285,6 +307,21 @@ func selectedServer(ctx context.Context, s session, id string) (plex.API, plex.S
 	}
 	return api, plex.Server{}, plex.ErrUnavailable
 }
+
+func (p *player) playingItem(scope, server, key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, active := range p.sessions {
+		if active.scope == scope && active.server.ClientIdentifier == server && active.key == key && time.Now().Before(active.expires) {
+			return true
+		}
+	}
+	return false
+}
+
+func comparisonID(r progress.Record, remote plex.PlaybackDetails) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%d/%d/%d", r.ID, r.Seq, r.Offset, remote.ViewOffset, remote.ViewCount, remote.LastViewedAt))))
+}
 func (p *player) command(ctx context.Context, dir string, request serviceRequest) any {
 	s, err := readSession(dir)
 	if err != nil {
@@ -315,15 +352,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
-		p.mu.Lock()
-		busy := false
-		for _, active := range p.sessions {
-			if active.scope == s.Scope && active.key == request.Args[1] {
-				busy = true
-			}
-		}
-		p.mu.Unlock()
-		if busy {
+		if p.playingItem(s.Scope, s.LastServer, request.Args[1]) {
 			return map[string]any{"status": "busy"}
 		}
 		pending, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
@@ -477,15 +506,26 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
-		return map[string]any{"status": "progress_compare", "title": info.Title, "local": r.Offset, "remote": info.ViewOffset, "remoteWatched": info.ViewCount > 0}
+		return map[string]any{"status": "progress_compare", "revision": comparisonID(r, info), "title": info.Title, "local": r.Offset, "remote": info.ViewOffset, "remoteWatched": info.ViewCount > 0}
 	}
 	if request.Action == "progress_resolve" {
-		if len(request.Args) != 2 {
+		if len(request.Args) != 3 {
 			return map[string]any{"status": "invalid"}
 		}
 		r, e := p.db.Pending(ctx, request.Args[0])
 		if e != nil || r.Scope != s.Scope || r.Server != s.LastServer {
 			return map[string]any{"status": "invalid"}
+		}
+		api, srv, e := selectedServer(ctx, s, r.Server)
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		info, e := api.PlaybackDetails(ctx, srv, r.Key)
+		if e != nil {
+			return map[string]any{"status": "unavailable"}
+		}
+		if comparisonID(r, info) != request.Args[2] || p.playingItem(r.Scope, r.Server, r.Key) {
+			return map[string]any{"status": "changed"}
 		}
 		switch request.Args[1] {
 		case "remote":
@@ -493,10 +533,6 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 				return map[string]any{"status": "storage_error"}
 			}
 		case "local":
-			api, srv, e := selectedServer(ctx, s, r.Server)
-			if e != nil {
-				return map[string]any{"status": "unavailable"}
-			}
 			if e = api.Timeline(ctx, srv, r.Key, "stopped", r.Offset, r.Duration); e != nil {
 				return map[string]any{"status": "unavailable"}
 			}

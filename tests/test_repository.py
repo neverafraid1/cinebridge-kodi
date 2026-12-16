@@ -27,6 +27,7 @@ class RepositoryBuild(unittest.TestCase):
             package = root / "dist" / "plexbridge-linux-arm64.zip"
             with zipfile.ZipFile(package, "w") as z:
                 z.write(root / "plugin.video.plexbridge" / "addon.xml", "plugin.video.plexbridge/addon.xml")
+                z.writestr("plugin.video.plexbridge/icon.png", b"icon")
                 z.writestr("plugin.video.plexbridge/plexbridge", binary)
             subprocess.run(["python3", str(root / "repository_build.py")], check=True, capture_output=True)
             out = root / "dist" / "repository-site"
@@ -42,6 +43,7 @@ class RepositoryBuild(unittest.TestCase):
             struct.pack_into("<H", binary, 18, 62)
             with zipfile.ZipFile(package, "w") as z:
                 z.write(root / "plugin.video.plexbridge" / "addon.xml", "plugin.video.plexbridge/addon.xml")
+                z.writestr("plugin.video.plexbridge/icon.png", b"icon")
                 z.writestr("plugin.video.plexbridge/plexbridge", binary)
             result = subprocess.run(["python3", str(root / "repository_build.py")], capture_output=True)
             self.assertNotEqual(result.returncode, 0)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/neverafraid1/plexbridge-kodi/internal/plex"
+	"github.com/neverafraid1/plexbridge-kodi/internal/progress"
 	"github.com/neverafraid1/plexbridge-kodi/internal/store"
 )
 
@@ -65,10 +66,11 @@ func serve(ctx context.Context, dir string) error {
 	}
 	defer player.close()
 	var progressMu sync.Mutex
-	manager := &syncManager{db: db, progressMu: &progressMu, active: func(id string) bool { return player.get(id) != nil }}
+	manager := &syncManager{db: db, progressMu: &progressMu, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
 	defer manager.stop()
 	go func() { <-ctx.Done(); listener.Close() }()
-	var mutex sync.Mutex
+	var mutex sync.RWMutex
+	var cache discovery
 	var clients sync.WaitGroup
 	defer clients.Wait()
 	for {
@@ -92,17 +94,24 @@ func serve(ctx context.Context, dir string) error {
 			requestCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
-			mutex.Lock()
-			defer mutex.Unlock()
+			switch request.Action {
+			case "select", "logout", "link", "reset_session", "sync_now", "home":
+				mutex.Lock()
+				defer mutex.Unlock()
+			default:
+				mutex.RLock()
+				defer mutex.RUnlock()
+			}
+			conn.SetWriteDeadline(time.Now().Add(90 * time.Second))
+			if request.Action == "link" {
+				conn.SetWriteDeadline(time.Time{})
+			}
 			if requestCtx.Err() != nil {
 				return
 			}
 			enc := json.NewEncoder(conn)
 			var previous session
-			if request.Action == "logout" || request.Action == "select" {
-				manager.stop()
-				player.clear()
-				player.clearImages()
+			if request.Action == "logout" || request.Action == "select" || request.Action == "reset_session" {
 				previous, _ = readSession(dir)
 			}
 			if request.Action == "play_details" || request.Action == "play_prepare" || request.Action == "play_end" || request.Action == "item_details" || request.Action == "play_event" || request.Action == "progress_pending" || request.Action == "progress_resolve" || request.Action == "progress_compare" || request.Action == "watch_mark" || request.Action == "rating_set" {
@@ -138,7 +147,20 @@ func serve(ctx context.Context, dir string) error {
 			if request.Action == "serve" {
 				return
 			}
-			v := browseWithStore(requestCtx, dir, request.Action, request.Args, db)
+			v := browseWithStore(requestCtx, dir, request.Action, request.Args, db, &cache)
+			if v.Status == "unavailable" || v.Status == "reauth" {
+				cache.clear()
+			}
+			signedOut := (request.Action == "logout" || request.Action == "reset_session") && v.Status == "login"
+			switched := request.Action == "select" && v.Status == "sections" && previous.LastServer != v.Server
+			if signedOut || switched {
+				manager.stop()
+				player.clear()
+				player.clearImages()
+				if v.Status == "login" {
+					cache.clear()
+				}
+			}
 			if request.Action == "logout" && v.Status == "login" && previous.Scope != "" {
 				if err := db.ClearScope(ctx, previous.Scope); err != nil {
 					v.Status = "storage_error"

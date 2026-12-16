@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"time"
 )
 
 type library interface {
@@ -33,16 +35,26 @@ type view struct {
 }
 
 func browse(ctx context.Context, dir, action string, args []string) view {
-	return browseWithStore(ctx, dir, action, args, nil)
+	return browseWithStore(ctx, dir, action, args, nil, nil)
 }
-func browseWithStore(ctx context.Context, dir, action string, args []string, db *store.Store) view {
+func browseWithStore(ctx context.Context, dir, action string, args []string, db *store.Store, cache *discovery) view {
 	path := filepath.Join(dir, "session.json")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return view{Status: "login"}
 	}
 	var s session
-	if err != nil || json.Unmarshal(data, &s) != nil || s.ClientID == "" {
+	if err != nil {
+		return view{Status: "storage_error"}
+	}
+	if json.Unmarshal(data, &s) != nil || s.ClientID == "" {
+		if action != "reset_session" {
+			return view{Status: "corrupt_session"}
+		}
+		id, e := randomID()
+		if e == nil && save(path, session{ClientID: id}) == nil {
+			return view{Status: "login"}
+		}
 		return view{Status: "storage_error"}
 	}
 	if action == "logout" {
@@ -55,11 +67,15 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		return view{Status: "login"}
 	}
 	if s.Scope == "" {
+		if cache != nil && action != "home" && action != "select" {
+			return view{Status: "invalid"}
+		}
 		s.Scope, err = randomID()
 		if err != nil || save(path, s) != nil {
 			return view{Status: "storage_error"}
 		}
 	}
+	api := browseAPI{API: plex.NewAPI(s.ClientID), cache: cache, scope: s.Scope, fresh: action == "servers" || action == "select"}
 	if action == "page" {
 		if (len(args) != 5 && len(args) != 8 && len(args) != 9) || args[0] == "" || args[0] != s.LastServer {
 			return view{Status: "invalid"}
@@ -76,7 +92,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e1 != nil || e2 != nil || !q.Valid() {
 			return view{Status: "invalid"}
 		}
-		return openPageWithStore(ctx, plex.NewAPI(s.ClientID), s, args[0], q, db)
+		return openPageWithStore(ctx, api, s, args[0], q, db)
 	}
 	if action == "genres" {
 		if len(args) != 5 || args[0] == "" || args[0] != s.LastServer {
@@ -88,7 +104,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e0 != nil || key == 0 || e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "movie" && args[1] != "show") {
 			return view{Status: "invalid"}
 		}
-		return openGenres(ctx, plex.NewAPI(s.ClientID), s, args[0], args[2], start, size)
+		return openGenres(ctx, api, s, args[0], args[2], start, size)
 	}
 	if action == "hub" {
 		if (len(args) != 4 && len(args) != 5) || args[0] == "" || args[0] != s.LastServer {
@@ -103,7 +119,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "continue" && args[1] != "recent" && args[1] != "search") {
 			return view{Status: "invalid"}
 		}
-		return openHub(ctx, plex.NewAPI(s.ClientID), s, args[0], args[1], search, start, size)
+		return openHub(ctx, api, s, args[0], args[1], search, start, size)
 	}
 	if action == "collections" {
 		if len(args) != 5 || args[0] == "" || args[0] != s.LastServer {
@@ -115,7 +131,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e0 != nil || key == 0 || e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > plex.PageSize || (args[1] != "list" && args[1] != "items") {
 			return view{Status: "invalid"}
 		}
-		return openCollections(ctx, plex.NewAPI(s.ClientID), s, args[0], args[1], args[2], start, size)
+		return openCollections(ctx, api, s, args[0], args[1], args[2], start, size)
 	}
 	if action == "playlists" {
 		if len(args) != 5 || args[0] == "" || args[0] != s.LastServer {
@@ -126,7 +142,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if e1 != nil || e2 != nil {
 			return view{Status: "invalid"}
 		}
-		return openPlaylists(ctx, plex.NewAPI(s.ClientID), s, args[0], args[1], args[2], start, size)
+		return openPlaylists(ctx, api, s, args[0], args[1], args[2], start, size)
 	}
 	requested := ""
 	switch action {
@@ -140,7 +156,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 	default:
 		return view{Status: "invalid"}
 	}
-	return openServer(ctx, plex.NewAPI(s.ClientID), path, s, requested)
+	return openServer(ctx, api, path, s, requested)
 }
 
 type genreLibrary interface {
@@ -288,38 +304,25 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 						allowedKind := (q.Kind == "movie" && available.Type == "movie") || (q.Kind != "movie" && available.Type == "show")
 						if available.Key == section && allowedKind {
 							if page, e := db.Page(ctx, l, q.Start, q.Size); e == nil {
-								stale := false
 								if source, ok := api.(interface {
 									WatchStates(context.Context, plex.Server, []string) (map[string]plex.Item, error)
-								}); ok && len(page.Items) > 0 {
+								}); !ok {
+									break
+								} else if len(page.Items) > 0 {
 									keys := make([]string, 0, len(page.Items))
 									for _, item := range page.Items {
 										keys = append(keys, item.RatingKey)
 									}
-									states, e := source.WatchStates(ctx, srv, keys)
-									if e != nil {
-										stale = true
-									} else {
-										for i := range page.Items {
-											item := &page.Items[i]
-											if state, found := states[item.RatingKey]; found {
-												item.ViewOffset, item.ViewCount, item.LastViewedAt = state.ViewOffset, state.ViewCount, state.LastViewedAt
-												if item.Type == "show" || item.Type == "season" {
-													if state.LeafCount != nil {
-														item.LeafCount = state.LeafCount
-													}
-													if state.ChildCount != nil {
-														item.ChildCount = state.ChildCount
-													}
-													item.ViewedLeafCount = state.ViewedLeafCount
-												}
-											} else {
-												stale = true
-											}
+									states, err := source.WatchStates(ctx, srv, keys)
+									if err != nil || !refreshVisible(&page, states) {
+										// Only the current server response can establish visibility after a mismatch.
+										page, err = api.Page(ctx, srv, q)
+										if err != nil {
+											break
 										}
 									}
 								}
-								return view{Status: "page", Server: id, Page: &page, serverRef: &srv, Stale: stale}
+								return view{Status: "page", Server: id, Page: &page, serverRef: &srv}
 							}
 						}
 					}
@@ -339,4 +342,71 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 		v.Servers = append(v.Servers, choice{srv.ClientIdentifier, srv.Name, srv.Presence != nil && !*srv.Presence})
 	}
 	return v
+}
+
+func refreshVisible(page *plex.Page, states map[string]plex.Item) bool {
+	for i := range page.Items {
+		item := &page.Items[i]
+		state, found := states[item.RatingKey]
+		if !found || state.Type != "" && state.Type != item.Type {
+			return false
+		}
+		item.ViewOffset, item.ViewCount, item.LastViewedAt = state.ViewOffset, state.ViewCount, state.LastViewedAt
+		if item.Type == "show" || item.Type == "season" {
+			if state.LeafCount != nil {
+				item.LeafCount = state.LeafCount
+			}
+			if state.ChildCount != nil {
+				item.ChildCount = state.ChildCount
+			}
+			item.ViewedLeafCount = state.ViewedLeafCount
+		}
+	}
+	return true
+}
+
+// Cache discovery only. Sections and item visibility are checked against PMS on every page.
+type discovery struct {
+	mu      sync.Mutex
+	scope   string
+	until   time.Time
+	servers []plex.Server
+}
+type browseAPI struct {
+	plex.API
+	cache *discovery
+	scope string
+	fresh bool
+}
+
+func (a browseAPI) Servers(ctx context.Context, token string) ([]plex.Server, error) {
+	if a.cache == nil {
+		return a.API.Servers(ctx, token)
+	}
+	return a.cache.load(ctx, a.scope, a.fresh, func() ([]plex.Server, error) { return a.API.Servers(ctx, token) })
+}
+func (c *discovery) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.servers = nil
+	c.scope = ""
+	c.until = time.Time{}
+}
+func (c *discovery) load(ctx context.Context, scope string, fresh bool, fetch func() ([]plex.Server, error)) ([]plex.Server, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if !fresh && scope != "" && c.scope == scope && time.Now().Before(c.until) {
+		return c.servers, nil
+	}
+	servers, err := fetch()
+	if err != nil {
+		c.servers = nil
+		c.scope = ""
+		return nil, err
+	}
+	c.scope, c.servers, c.until = scope, servers, time.Now().Add(2*time.Minute)
+	return servers, nil
 }

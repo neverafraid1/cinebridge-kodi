@@ -195,7 +195,16 @@ func (a API) Page(ctx context.Context, s Server, q Query) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	return c.page(q, headers)
+	p, err := c.page(q, headers)
+	if err != nil {
+		return Page{}, ErrUnavailable
+	}
+	for _, item := range c.Metadata {
+		if item.Type != q.Kind || !validKey(item.RatingKey) || item.Title == "" {
+			return Page{}, ErrUnavailable
+		}
+	}
+	return p, nil
 }
 
 // Hub returns server-wide video rows without trusting a path from the client.
@@ -295,7 +304,7 @@ func (c *container) page(q Query, headers http.Header) (Page, error) {
 	if q.Start > 0 && offset == nil && total == nil && len(rows) > 0 && len(rows) <= q.Size {
 		return Page{}, ErrUnavailable
 	}
-	if total != nil && *total < 0 {
+	if total != nil && (*total < 0 || len(rows) == 0 && q.Start < *total) {
 		return Page{}, ErrUnavailable
 	}
 	// Some servers ignore pagination for children and return the entire list.

@@ -16,7 +16,7 @@ Kodi 后台服务会启动并维持 Go 进程，前台插件通过本机 Unix �
 
 仓库地址为 `https://neverafraid1.github.io/plexbridge-kodi/`。在 Kodi 文件管理器添加此地址后，进入「插件 → 从 ZIP 文件安装」，选择 `repository.plexbridge-1.0.0.zip`，再通过「从仓库安装 → PlexBridge Repository」安装 PlexBridge。首次安装第三方仓库需要按 Kodi 提示允许未知来源。仓库目前处于预览阶段，仅提供 Linux ARM64 包；Kodi 的 Linux 平台标签不能区分所有 CPU 架构，其他设备不要安装此包。
 
-正式发布前提高插件版本并提交源码，然后运行 `python3 publish_repository.py`：脚本构建插件和仓库，将发布文件推送到 `gh-pages` 分支，由 GitHub Pages 提供下载。普通代码推送不会发布调试版。Kodi 会按仓库设置检查更新；版本不变时不会发布新的插件包。
+正式发布前提高插件版本并提交源码，然后运行 `python3 publish_repository.py`：脚本构建插件和仓库，将发布文件推送到 `gh-pages` 分支，由 GitHub Pages 提供下载。普通代码推送不会发布调试版。Kodi 会按仓库设置检查更新；发布脚本会拒绝相同或更低的版本号。
 
 本地调试继续使用 `python3 package.py` 生成 ZIP，不依赖 GitHub Pages。运行 `python3 repository_build.py` 可由该 ZIP 生成 `dist/repository-site/`，用于检查发布内容；公开地址只有在 GitHub Pages 启用且工作流成功后才可使用。
 
@@ -31,7 +31,7 @@ PlexBridge uses a Go backend, a thin Python add-on for Kodi, and a separate SQLi
 | 独立 SQLite 数据库 | 保存媒体资料、Plex 条目标识和同步状态，由 Go 后端管理 |
 | Kodi | 使用当前皮肤展示列表，负责视频解码、音频输出和字幕渲染 |
 
-首次进入服务器后，后台以电影、剧集、季和集为单位同步到插件自己的 SQLite。同步期间仍可在线浏览，已完成的列表通过本地数据库读取，并在使用前核对当前媒体库访问权限。后台按更新时间增量更新，并定期完整核对删除。电影和单集的变更遍历使用开源 `plexapi` Go 库。插件不写入 Kodi 的媒体数据库。
+首次进入服务器后，后台以电影、剧集、季和集为单位同步到插件自己的 SQLite。同步期间仍可在线浏览，已完成的列表通过本地数据库读取，并在使用前核对当前媒体库访问权限。浏览时按登录会话缓存服务器列表两分钟，手动刷新或切换服务器会重新发现。若无法核实缓存条目是否仍可访问，会重新向 Plex 请求当前页。后台按更新时间增量更新，并定期完整核对删除。电影和单集的变更遍历使用开源 `plexapi` Go 库。插件不写入 Kodi 的媒体数据库。
 
 服务器首页提供跨媒体库的「继续观看」「最近新增」、搜索和视频播放列表浏览。电影、剧集、季和集支持分页，翻页时可返回上一页；电影和剧集库还支持浏览 Plex 合集、按标题搜索、排序及按类型和观看状态筛选。
 

@@ -133,13 +133,38 @@ func RunProgress(ctx context.Context, src Source, db *store.Store, scope string,
 	}
 	return stats, nil
 }
+
+// A changed total or a premature last page must not replace a complete list.
+type pageTracker struct{ total *int }
+
+func (scan *pageTracker) check(page plex.Page, start int) error {
+	if page.Total != nil {
+		if scan.total != nil && *scan.total != *page.Total {
+			return errors.New("catalogue changed during scan")
+		}
+		scan.total = page.Total
+	}
+	end := start + len(page.Items)
+	if page.Next != 0 && page.Next != end {
+		return errors.New("unexpected catalogue offset")
+	}
+	if scan.total != nil && (end > *scan.total || (end == *scan.total) != (page.Next == 0)) {
+		return errors.New("incomplete catalogue page")
+	}
+	return nil
+}
+
 func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan, srv plex.Server, t task, stats *Stats, observe func(Stats)) ([]task, error) {
 	q := plex.Query{Kind: t.kind, Key: t.key, Size: plex.PageSize}
 	var children []task
+	var tracker pageTracker
 	itemSeen := map[string]bool{}
 	for {
 		page, err := src.Page(ctx, srv, q)
 		if err != nil {
+			return nil, err
+		}
+		if err = tracker.check(page, q.Start); err != nil {
 			return nil, err
 		}
 		for _, item := range page.Items {
@@ -196,10 +221,14 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 	start, size := 0, plex.PageSize
 	seen := map[string]bool{}
 	var children []task
+	var tracker pageTracker
 	count := 0
 	for {
 		page, err := src.BulkChildren(ctx, srv, section, kind, start, size)
 		if err != nil {
+			return nil, err
+		}
+		if err = tracker.check(page, start); err != nil {
 			return nil, err
 		}
 		groups := map[string][]plex.Item{}

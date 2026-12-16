@@ -31,14 +31,18 @@ if not version or not repo_version or any(c not in "0123456789." for c in versio
 output.mkdir(parents=True, exist_ok=True)
 addon_dir = output / addon.get("id")
 addon_dir.mkdir(exist_ok=True)
+with zipfile.ZipFile(package) as z:
+    for node in addon.findall("./extension/assets/*"):
+        if node.text != "icon.png":
+            raise RuntimeError("Unexpected asset path")
+        (addon_dir / node.text).write_bytes(z.read(addon.get("id") + "/" + node.text))
 shutil.copyfile(package, addon_dir / f"{addon.get('id')}-{version}.zip")
 repo_zip = f"{repo.get('id')}-{repo_version}.zip"
 with zipfile.ZipFile(output / repo_zip, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(repo_file, "repository.plexbridge/addon.xml")
-addons = b'<?xml version="1.0" encoding="UTF-8"?>\n<addons>\n' + manifest + b'\n</addons>\n'
-# The embedded manifest's XML declaration is only valid at the start of a document.
-addons = addons.replace(b'\n<?xml version="1.0" encoding="UTF-8"?>', b'', 1)
-ET.fromstring(addons)
+index = ET.Element("addons")
+index.append(addon)
+addons = ET.tostring(index, encoding="utf-8", xml_declaration=True)
 (output / "addons.xml").write_bytes(addons)
 (output / "addons.xml.md5").write_text(hashlib.md5(addons).hexdigest(), encoding="ascii")
 (output / "index.html").write_text(

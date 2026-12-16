@@ -30,11 +30,11 @@ func TestRecoverySkipsActivePlayback(t *testing.T) {
 	}
 	api := &progressFake{}
 	guard := &sync.Mutex{}
-	recoverPendingWithGuard(ctx, db, api, "a", plex.Server{ClientIdentifier: "s"}, guard, func(id string) bool { return id == "active" })
+	recoverPendingWithGuard(ctx, db, api, "a", plex.Server{ClientIdentifier: "s"}, guard, func(record progress.Record) bool { return record.Key == "1" })
 	if _, err := db.Pending(ctx, "active"); err != nil || api.sends != 0 {
 		t.Fatalf("active playback was replayed: sends=%d err=%v", api.sends, err)
 	}
-	recoverPendingWithGuard(ctx, db, api, "a", plex.Server{ClientIdentifier: "s"}, guard, func(string) bool { return false })
+	recoverPendingWithGuard(ctx, db, api, "a", plex.Server{ClientIdentifier: "s"}, guard, func(progress.Record) bool { return false })
 	if _, err := db.Pending(ctx, "active"); err != store.ErrMissing || api.sends != 1 {
 		t.Fatalf("finished playback was not recovered: sends=%d err=%v", api.sends, err)
 	}

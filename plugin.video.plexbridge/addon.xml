@@ -6,6 +6,11 @@
   <extension point="xbmc.addon.metadata">
     <summary lang="en_GB">PlexBridge preview for Linux ARM64</summary>
     <description lang="en_GB">Link your Plex account with a short code. Browse and play movies and television episodes from your Plex server.</description>
+    <summary lang="zh_CN">在 Linux ARM64 设备上浏览和直放 Plex 媒体</summary>
+    <description lang="zh_CN">用四位短码登录 Plex，在 Kodi 中浏览电影和剧集，同步观看进度。仅支持 Linux ARM64 和原文件直放。</description>
+    <assets>
+      <icon>icon.png</icon>
+    </assets>
     <platform>linux</platform>
   </extension>
 </addon>

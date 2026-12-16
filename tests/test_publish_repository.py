@@ -32,6 +32,7 @@ b[:4] = b"\\x7fELF"
 struct.pack_into("<H", b, 18, 183)
 with zipfile.ZipFile("dist/plexbridge-linux-arm64.zip", "w") as z:
     z.write("plugin.video.plexbridge/addon.xml")
+    z.writestr("plugin.video.plexbridge/icon.png", b"icon")
     z.writestr("plugin.video.plexbridge/plexbridge", b)
 ''')
             (checkout / ".gitignore").write_text("dist/\n")
@@ -51,6 +52,10 @@ with zipfile.ZipFile("dist/plexbridge-linux-arm64.zip", "w") as z:
             self.assertNotEqual(publish().returncode, 0)  # committed but not pushed
             git("push", "-q", "origin", "main")
             self.assertEqual(publish().returncode, 0)
+            manifest.write_text(manifest.read_text().replace('version="' + next_version + '"', 'version="0.0.0"', 1))
+            git("commit", "-qam", "attempt downgrade")
+            git("push", "-q", "origin", "main")
+            self.assertIn("must be newer", publish().stderr)
             files = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "gh-pages")
             self.assertIn("plugin.video.plexbridge/plugin.video.plexbridge-" + version + ".zip", files)
             self.assertIn("plugin.video.plexbridge/plugin.video.plexbridge-" + next_version + ".zip", files)

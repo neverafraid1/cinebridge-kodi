@@ -2,6 +2,9 @@
 import xbmc
 
 _EN = {
+    "进度已变化或正在播放，请稍后重新选择。": "Progress changed or playback is active. Review it again later.",
+    "重置损坏的授权文件并重新登录？": "Reset the damaged sign-in file and sign in again?",
+    "重置损坏的授权文件": "Reset damaged sign-in file",
     "  ·  上次使用": "  ·  last used", "  ·  离线": "  ·  offline",
     "Plex 上的进度  ": "Plex progress  ", "本机记录的进度  ": "Local progress  ",
     "本轮已处理 {lists} 个列表、{items} 个条目": "This run: {lists} lists, {items} items",

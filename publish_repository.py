@@ -1,6 +1,7 @@
 """Publish a committed release to the independent GitHub Pages branch."""
 from pathlib import Path
 import shutil
+import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -10,6 +11,15 @@ root = Path(__file__).resolve().parent
 
 def git(*args, cwd=root):
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+def version_key(value):
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value):
+        raise SystemExit("Invalid release version")
+    parts = list(map(int, value.split(".")))
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
 
 
 changes = git("status", "--porcelain", "--untracked-files=all").splitlines()
@@ -27,6 +37,7 @@ site = root / "dist" / "repository-site"
 addon = ET.parse(root / "plugin.video.plexbridge" / "addon.xml").getroot()
 repo = ET.parse(root / "repository.plexbridge" / "addon.xml").getroot()
 addon_zip = Path(addon.get("id")) / (addon.get("id") + "-" + addon.get("version") + ".zip")
+assets = [Path(addon.get("id")) / node.text for node in addon.findall("./extension/assets/*")]
 repo_zip = repo.get("id") + "-" + repo.get("version") + ".zip"
 with tempfile.TemporaryDirectory(prefix="plexbridge-publish-") as tmp:
     checkout = Path(tmp) / "site"
@@ -44,11 +55,15 @@ with tempfile.TemporaryDirectory(prefix="plexbridge-publish-") as tmp:
         git("config", "credential.helper", helper.stdout.strip(), cwd=checkout)
     if (checkout / addon_zip).exists():
         raise SystemExit("This version is already published; increase the add-on version first.")
-    for relative in (Path("index.html"), Path("addons.xml"), Path("addons.xml.md5"), Path(".nojekyll"), Path(repo_zip), addon_zip):
+    if existing:
+        old = ET.parse(checkout / "addons.xml").find("./addon[@id='plugin.video.plexbridge']")
+        if old is None or version_key(addon.get("version")) <= version_key(old.get("version")):
+            raise SystemExit("Release version must be newer than the published version.")
+    for relative in (Path("index.html"), Path("addons.xml"), Path("addons.xml.md5"), Path(".nojekyll"), Path(repo_zip), addon_zip, *assets):
         target = checkout / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(site / relative, target)
-    git("add", "--", "index.html", "addons.xml", "addons.xml.md5", ".nojekyll", repo_zip, str(addon_zip), cwd=checkout)
+    git("add", "--", "index.html", "addons.xml", "addons.xml.md5", ".nojekyll", repo_zip, str(addon_zip), *map(str, assets), cwd=checkout)
     git("-c", "user.name=" + name, "-c", "user.email=" + email, "commit", "-m", "Publish PlexBridge " + addon.get("version"), cwd=checkout)
     subprocess.run(["git", "push", "origin", "gh-pages"], cwd=checkout, check=True)
 print("Published PlexBridge", addon.get("version"))

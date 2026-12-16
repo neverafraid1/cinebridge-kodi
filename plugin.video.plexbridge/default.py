@@ -212,6 +212,14 @@ def show():
                                             "storage_error": tr("无法保存授权。")}.get(status, tr("授权失败，请检查网络。")))
             return False
         action = "home"
+    if action == "reset_session":
+        if not xbmcgui.Dialog().yesno(title, tr("重置损坏的授权文件并重新登录？")):
+            return False
+        if fetch("reset_session").get("status") != "login":
+            xbmcgui.Dialog().ok(title, tr("无法读取或保存本机授权文件。"))
+            return False
+        add(tr("登录 Plex"), "link")
+        return True
     if action == "logout" and not xbmcgui.Dialog().yesno(title, tr("清除本机授权、服务器选择、媒体缓存和待发送的观看进度？")):
         return False
     if action == "search_all":
@@ -272,7 +280,10 @@ def show():
                  [tr("Plex 上的进度  ") + remote, tr("本机记录的进度  ") + clock(comparison["local"])])
         if choice < 0:
             return False
-        data = fetch("progress_resolve", query["id"][0], "remote" if choice == 0 else "local")
+        data = fetch("progress_resolve", query["id"][0], "remote" if choice == 0 else "local", comparison["revision"])
+        if data.get("status") == "changed":
+            xbmcgui.Dialog().notification(title, tr("进度已变化或正在播放，请稍后重新选择。"))
+            return False
         if data.get("status") == "ok":
             data = fetch("progress_pending")
     elif action in ("home", "servers", "logout"):
@@ -397,6 +408,9 @@ def show():
             xbmcgui.Dialog().notification(title, tr("没有待处理的观看进度。"))
     elif status == "reauth":
         xbmcgui.Dialog().notification(title, tr("授权已失效，请退出后重新登录。"))
+    elif status == "corrupt_session":
+        add(tr("重置损坏的授权文件"), "reset_session")
+        return True
     elif status == "storage_error":
         xbmcgui.Dialog().ok(title, tr("无法读取或保存本机授权文件。"))
         return False

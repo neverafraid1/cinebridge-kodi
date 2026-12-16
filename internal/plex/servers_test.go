@@ -326,3 +326,14 @@ func TestAccountTokenNeverFollowsRedirect(t *testing.T) {
 		t.Fatal("redirect followed or accepted")
 	}
 }
+
+func TestPrematureEmptyPage(t *testing.T) {
+	c := container{Size: new(0), Offset: new(50), TotalSize: new(100)}
+	if _, e := c.page(Query{Kind: "movie", Start: 50, Size: 50}, nil); e == nil {
+		t.Fatal("premature end")
+	}
+	c.TotalSize = new(50)
+	if _, e := c.page(Query{Kind: "movie", Start: 50, Size: 50}, nil); e != nil {
+		t.Fatal(e)
+	}
+}
