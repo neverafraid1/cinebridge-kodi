@@ -36,6 +36,12 @@ with tempfile.TemporaryDirectory(prefix="plexbridge-publish-") as tmp:
     else:
         subprocess.run(["git", "init", "-q", "-b", "gh-pages", str(checkout)], check=True)
         git("remote", "add", "origin", remote, cwd=checkout)
+    # The source checkout may have a repository-local credential helper. Preserve
+    # it in this temporary checkout without storing any credentials ourselves.
+    helper = subprocess.run(["git", "config", "--get-urlmatch", "credential.helper", remote],
+                            cwd=root, text=True, capture_output=True)
+    if helper.returncode == 0 and helper.stdout.strip():
+        git("config", "credential.helper", helper.stdout.strip(), cwd=checkout)
     if (checkout / addon_zip).exists():
         raise SystemExit("This version is already published; increase the add-on version first.")
     for relative in (Path("index.html"), Path("addons.xml"), Path("addons.xml.md5"), Path(".nojekyll"), Path(repo_zip), addon_zip):
