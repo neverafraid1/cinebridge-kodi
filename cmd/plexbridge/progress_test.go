@@ -25,7 +25,7 @@ func TestRecoverySkipsActivePlayback(t *testing.T) {
 	}
 	defer db.Close()
 	r := progress.Record{ID: "active", Scope: "a", Server: "s", Key: "1", State: "playing", Seq: 1, Offset: 100, Duration: 1000}
-	if err := db.Queue(ctx, r); err != nil {
+	if _, err := db.Queue(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	api := &progressFake{}
@@ -61,7 +61,7 @@ func TestRecoveryAvoidsOverwritingRemote(t *testing.T) {
 	}
 	defer db.Close()
 	r := progress.Record{ID: "one", Scope: "a", Server: "s", Key: "1", State: "playing", Seq: 1, Offset: 100, Duration: 1000, Base: progress.Snapshot{Offset: 10, Count: 1, LastViewed: 1}}
-	if e = db.Queue(ctx, r); e != nil {
+	if _, e = db.Queue(ctx, r); e != nil {
 		t.Fatal(e)
 	}
 	api := &progressFake{remote: plex.PlaybackDetails{ViewOffset: 20, ViewCount: 1, LastViewedAt: 1}}
@@ -71,7 +71,7 @@ func TestRecoveryAvoidsOverwritingRemote(t *testing.T) {
 		t.Fatal(pending, e, api.sends)
 	}
 	r.ID = "two"
-	if e = db.Queue(ctx, r); e != nil {
+	if _, e = db.Queue(ctx, r); e != nil {
 		t.Fatal(e)
 	}
 	api.remote.ViewOffset = 10
@@ -80,7 +80,7 @@ func TestRecoveryAvoidsOverwritingRemote(t *testing.T) {
 		t.Fatal(e, api.sends)
 	}
 	r.ID = "three"
-	if e = db.Queue(ctx, r); e != nil {
+	if _, e = db.Queue(ctx, r); e != nil {
 		t.Fatal(e)
 	}
 	api.fail = true

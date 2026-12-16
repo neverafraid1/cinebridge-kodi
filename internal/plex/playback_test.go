@@ -208,3 +208,37 @@ func TestWriteFailureDoesNotReplayOnAnotherEndpoint(t *testing.T) {
 		t.Fatal(writes)
 	}
 }
+
+func TestPreparePlaybackUsesOneMetadataRead(t *testing.T) {
+	const version = `{"id":7,"Part":[{"key":"/library/parts/4/123/file.mkv","Stream":[{"streamType":3,"codec":"srt","key":"/library/streams/99"}]}]}`
+	for _, tc := range []struct {
+		name     string
+		offset   int
+		versions string
+		ready    bool
+	}{
+		{"single", 0, version, true}, {"resume", 5000, version, false}, {"multiple", 0, version + "," + strings.Replace(version, "\"id\":7", "\"id\":8", 1), false}, {"unsupported", 0, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/identity":
+					fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"id"}}`)
+				case "/library/metadata/5":
+					reads++
+					fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"5","type":"movie","viewOffset":%d,"Media":[%s]}]}}`, tc.offset, tc.versions)
+				default:
+					t.Error("unexpected media request")
+				}
+			}))
+			defer ts.Close()
+			a := API{id: "test", http: ts.Client()}
+			s := Server{ClientIdentifier: "id", AccessToken: "test", Connections: []Connection{{URI: ts.URL}}}
+			_, part, subs, err := a.SelectPlayback(context.Background(), s, "5", 0)
+			if err != nil || reads != 1 || (part != "") != tc.ready || (len(subs) == 1) != tc.ready {
+				t.Fatal(err, reads, part, subs)
+			}
+		})
+	}
+}

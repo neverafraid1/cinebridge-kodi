@@ -120,7 +120,7 @@ func TestAdmissionReservesPlayback(t *testing.T) {
 		}
 		defer release()
 	}
-	if l.admit("play_details") != nil {
+	if l.admit("play_prepare") != nil {
 		t.Fatal("playback limit")
 	}
 }

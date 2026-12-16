@@ -362,7 +362,8 @@ func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string
 	return nil, ErrUnavailable
 }
 
-// SelectPlayback resolves the selected single-part version and its subtitles from one metadata response.
+// SelectPlayback resolves a version and its subtitles from one metadata response.
+// ID zero prepares playback only when no version or resume prompt is needed.
 func (a API) SelectPlayback(ctx context.Context, s Server, key string, id int64) (PlaybackDetails, string, []Subtitle, error) {
 	d, err := a.details(ctx, s, key)
 	if err != nil {
@@ -371,6 +372,12 @@ func (a API) SelectPlayback(ctx context.Context, s Server, key string, id int64)
 	info, err := playbackDetails(d)
 	if err != nil {
 		return info, "", nil, err
+	}
+	if id == 0 {
+		if len(info.Versions) != 1 || info.ViewOffset > 0 {
+			return info, "", nil, nil
+		}
+		id = info.Versions[0].ID
 	}
 	for _, m := range d.Media {
 		if m.ID == id && len(m.Part) == 1 && partPath.MatchString(m.Part[0].Key) && !strings.Contains(m.Part[0].Key, "..") {

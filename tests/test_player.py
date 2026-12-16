@@ -37,9 +37,9 @@ class TestPlayer(unittest.TestCase):
             player.close()
             self.assertEqual([c[2] for c in calls if c[0] == "play_event"], ["paused", "playing", "stopped"])
             self.assertEqual([c[4] for c in calls if c[0] == "play_event"], ["1", "2", "3"])
-            self.assertEqual(calls[-1][0], "play_end")
+            self.assertEqual(calls[-1][2], "stopped")
             player.onPlayBackEnded()
-            self.assertEqual(len(calls), 4)
+            self.assertEqual(len(calls), 3)
 
     def test_seek_burst_with_blocked_sender(self):
         entered = threading.Event()
@@ -81,8 +81,8 @@ class TestPlayer(unittest.TestCase):
                 resume.set()
                 player.close()
             self.assertFalse(player.sender.is_alive())
-            self.assertEqual([c[4] for c in calls[:-1]], ["1", "1002", "1003"])
-            self.assertEqual(calls[-1][0], "play_end")
+            self.assertEqual([c[4] for c in calls], ["1", "1002", "1003"])
+            self.assertEqual(calls[-1][2], "stopped")
 
 
 class TestServiceEnvironment(unittest.TestCase):

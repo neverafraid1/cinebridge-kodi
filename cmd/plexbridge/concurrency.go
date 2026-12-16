@@ -100,9 +100,9 @@ func newLimits() limits {
 func (l limits) admit(action string) func() {
 	pool := l.normal
 	switch action {
-	case "play_event", "play_end":
+	case "play_event":
 		pool = l.events
-	case "play_prepare", "play_details":
+	case "play_prepare":
 		pool = l.playback
 	}
 	select {

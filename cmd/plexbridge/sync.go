@@ -84,6 +84,10 @@ func (m *syncManager) start(parent context.Context, s session) {
 		defer close(done)
 		defer events.stop()
 		api := plex.NewAPI(s.ClientID)
+		discoveryAPI := browseAPI{API: api, scope: s.Scope}
+		if m.player != nil {
+			discoveryAPI.cache = m.player.discovery
+		}
 		var posterServers chan plex.Server
 		if m.player != nil {
 			posterServers = make(chan plex.Server, 1)
@@ -112,7 +116,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 			m.mu.Unlock()
 			var err error
 			if batch == nil || srv.ClientIdentifier == "" {
-				servers, e := api.Servers(ctx, s.Token)
+				servers, e := discoveryAPI.Servers(ctx, s.Token)
 				err = e
 				if e == nil || errors.Is(e, plex.ErrUnauthorized) {
 					srv = plex.Server{}
@@ -262,16 +266,15 @@ func (m *syncManager) preferences(parent, ctx context.Context, dir string, req s
 	}
 	raw, _ := json.Marshal([]any{s.Scope, s.LastServer, selected})
 	revision := fmt.Sprintf("%x", sha256.Sum256(raw))
-	api, srv, err := selectedServer(ctx, s, s.LastServer)
-	if err != nil {
+	name, sections, err := m.db.Libraries(ctx, s.Scope, s.LastServer)
+	if err == store.ErrMissing || err == nil && name == "" {
 		return fail("unavailable")
 	}
-	sections, err := api.Sections(ctx, srv)
 	if err != nil {
-		return fail("unavailable")
+		return fail("storage_error")
 	}
 	if req.Action == "sync_options" {
-		return map[string]any{"status": "sync_options", "name": srv.Name, "revision": revision, "sections": sections, "selected": selected}
+		return map[string]any{"status": "sync_options", "name": name, "revision": revision, "sections": sections, "selected": selected}
 	}
 	if len(req.Args) < 2 || req.Args[0] != revision {
 		return fail("changed")

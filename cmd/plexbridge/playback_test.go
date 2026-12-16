@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -127,5 +128,64 @@ func TestLocalPosterIndependentOfPort(t *testing.T) {
 		if err != nil || string(body) != want {
 			t.Fatal(scope, string(body), err)
 		}
+	}
+}
+
+func TestStoppedEventReleasesSession(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := session{Scope: "account", ClientID: "client", Token: "test", LastServer: "srv"}
+	if err := save(filepath.Join(dir, "session.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p, err := newPlayer(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	id, _, err := p.add(ctx, &proxyFake{}, plex.Server{ClientIdentifier: s.LastServer}, "", "1", s.Scope, plex.PlaybackDetails{Duration: 100}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := p.command(ctx, dir, serviceRequest{Action: "play_event", Args: []string{id, "stopped", "20", "1"}}).(map[string]any)
+	if res["status"] != "ok" || p.eventTarget(id) != nil {
+		t.Fatal(res)
+	}
+	if _, err = db.Pending(ctx, id); err != store.ErrMissing {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncPreferencesReadStoredSections(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := session{Scope: "a", ClientID: "c", Token: "test", LastServer: "srv"}
+	if err := save(filepath.Join(dir, "session.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.SaveLibraries(ctx, s.Scope, s.LastServer, "local", []plex.Section{{Key: "1", Type: "movie"}}); err != nil {
+		t.Fatal(err)
+	}
+	m := syncManager{db: db}
+	opts := m.preferences(ctx, ctx, dir, serviceRequest{Action: "sync_options"})
+	if opts["status"] != "sync_options" || opts["name"] != "local" {
+		t.Fatal(opts)
+	}
+	if err = db.SaveLibraries(ctx, s.Scope, s.LastServer, "local", []plex.Section{}); err != nil {
+		t.Fatal(err)
+	}
+	res := m.preferences(ctx, ctx, dir, serviceRequest{Action: "sync_save", Args: []string{opts["revision"].(string), "selected", "1"}})
+	if res["status"] != "changed" {
+		t.Fatal(res)
 	}
 }

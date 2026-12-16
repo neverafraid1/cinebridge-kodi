@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class Item:
@@ -55,7 +55,20 @@ class PlaybackUI(unittest.TestCase):
             self.assertEqual(calls, [] if expected is None else [("rating_set", "a", "1", expected)])
             self.assertEqual(builtins, [] if expected is None else ["Container.Refresh"])
 
-    def test_cancel_resume_does_not_prepare_or_start_playback(self):
+    def test_single_version_no_resume_needs_one_request(self):
+        modules = {name: Mock() for name in
+                   ("xbmc", "xbmcgui", "xbmcaddon", "xbmcplugin", "xbmcvfs", "bridge", "i18n")}
+        call = modules["bridge"].call
+        call.return_value = {"status": "prepared", "url": "http://127.0.0.1/x"}
+        script = Path(__file__).resolve().parents[1] / "plugin.video.plexbridge" / "default.py"
+        with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
+            spec = importlib.util.spec_from_file_location("single_playback", script)
+            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        call.assert_called_once_with("play_prepare", "a", "1", timeout=20)
+        modules["xbmcgui"].Dialog.assert_not_called()
+        self.assertTrue(modules["xbmcplugin"].setResolvedUrl.call_args.args[1])
+
+    def test_cancel_resume_does_not_start_playback(self):
         actions, resolved = [], []
         def call(action, *args, **kwargs):
             actions.append(action)
@@ -71,13 +84,13 @@ class PlaybackUI(unittest.TestCase):
         with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
             spec = importlib.util.spec_from_file_location("cancel_resume_ui", script)
             spec.loader.exec_module(importlib.util.module_from_spec(spec))
-        self.assertEqual(actions, ["play_details"])
+        self.assertEqual(actions, ["play_prepare"])
         self.assertFalse(resolved[0][1])
 
     def test_resolved_url_latest_resume_and_subtitles(self):
         events = []
         def call(action, *args, **kwargs):
-            if action == "play_details":
+            if len(args) == 2:
                 return {"status": "play_details", "details": {"viewOffset": 1000, "versions": [{"id": 8}]}}
             return {"status": "prepared", "url": "http://127.0.0.1/x", "offset": 3000, "duration": 60000,
                     "subtitles": ["http://127.0.0.1/sub.srt"]}

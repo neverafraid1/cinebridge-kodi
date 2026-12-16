@@ -251,15 +251,15 @@ func (s *Store) Section(ctx context.Context, l List) (string, error) {
 }
 
 // Queue preserves the original remote baseline across retries.
-func (s *Store) Queue(ctx context.Context, r progress.Record) error {
+func (s *Store) Queue(ctx context.Context, r progress.Record) (progress.Record, error) {
 	if r.ID == "" || r.Scope == "" || r.Server == "" || r.Key == "" || r.Duration <= 0 || r.Offset < 0 || r.Offset > r.Duration || r.Seq < 1 {
-		return errors.New("invalid progress")
+		return progress.Record{}, errors.New("invalid progress")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)
+	err := s.db.QueryRowContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)
  ON CONFLICT(id) DO UPDATE SET state=excluded.state,seq=excluded.seq,offset=excluded.offset,duration=excluded.duration
- WHERE excluded.seq>outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key`,
-		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed)
-	return err
+ WHERE excluded.seq>outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key RETURNING base_offset,base_count,base_last,conflict`,
+		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed).Scan(&r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &r.Conflict)
+	return r, err
 }
 func (s *Store) Pending(ctx context.Context, id string) (progress.Record, error) {
 	var r progress.Record

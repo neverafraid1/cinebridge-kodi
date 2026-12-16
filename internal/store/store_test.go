@@ -119,23 +119,20 @@ func TestOutboxPreservesBaseline(t *testing.T) {
 	}
 	defer db.Close()
 	r := progress.Record{ID: "p", Scope: "a", Server: "s", Key: "1", State: "playing", Seq: 1, Offset: 1000, Duration: 10000, Base: progress.Snapshot{Offset: 500, Count: 1, LastViewed: 2}}
-	if e = db.Queue(ctx, r); e != nil {
+	if _, e = db.Queue(ctx, r); e != nil {
 		t.Fatal(e)
 	}
 	r.Seq = 2
 	r.Offset = 3000
 	r.Base.Offset = 9999
-	if e = db.Queue(ctx, r); e != nil {
-		t.Fatal(e)
-	}
-	p, e := db.Pending(ctx, "p")
+	p, e := db.Queue(ctx, r)
 	if e != nil || p.Offset != 3000 || p.Base.Offset != 500 {
 		t.Fatal(p, e)
 	}
 	r.Seq = 1
 	r.Offset = 0
-	if e = db.Queue(ctx, r); e != nil {
-		t.Fatal(e)
+	if _, e = db.Queue(ctx, r); e == nil {
+		t.Fatal("stale event yielded a record")
 	}
 	p, _ = db.Pending(ctx, "p")
 	if p.Seq != 2 || p.Offset != 3000 {

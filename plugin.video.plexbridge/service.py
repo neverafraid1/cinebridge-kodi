@@ -47,11 +47,6 @@ class PlaybackMonitor(xbmc.Player):
                     notified = session
             except (OSError, ValueError, RuntimeError):
                 pass
-            if state == "stopped" and not self.abandon.is_set():
-                try:
-                    bridge.call("play_end", session, timeout=5, cancel=self.abandon)
-                except (OSError, ValueError, RuntimeError):
-                    pass
 
     def close(self):
         with self.ready:

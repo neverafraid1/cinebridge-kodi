@@ -399,12 +399,12 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		io.Copy(w, res.Body)
 	}
 }
-func selectedServer(ctx context.Context, s session, id string) (plex.API, plex.Server, error) {
+func (p *player) selectedServer(ctx context.Context, s session, id string) (plex.API, plex.Server, error) {
 	api := plex.NewAPI(s.ClientID)
 	if s.Token == "" || s.LastServer == "" || s.LastServer != id {
 		return api, plex.Server{}, plex.ErrUnavailable
 	}
-	servers, err := api.Servers(ctx, s.Token)
+	servers, err := (browseAPI{API: api, cache: p.discovery, scope: s.Scope}).Servers(ctx, s.Token)
 	if err != nil {
 		return api, plex.Server{}, err
 	}
@@ -442,7 +442,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if len(request.Args) >= 2 {
 			key = request.Args[1]
 		}
-	case "play_event", "play_end":
+	case "play_event":
 		if len(request.Args) > 0 {
 			if ps := p.eventTarget(request.Args[0]); ps != nil {
 				key = ps.key
@@ -474,7 +474,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil || rating < -1 || rating > 10 {
 			return map[string]any{"status": "invalid"}
 		}
-		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		api, srv, e := p.selectedServer(ctx, s, request.Args[0])
 		if e != nil || api.SetRating(ctx, srv, request.Args[1], rating) != nil {
 			return map[string]any{"status": "unavailable"}
 		}
@@ -487,7 +487,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if len(request.Args) != 3 || (request.Args[2] != "watched" && request.Args[2] != "unwatched") {
 			return map[string]any{"status": "invalid"}
 		}
-		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		api, srv, e := p.selectedServer(ctx, s, request.Args[0])
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
@@ -526,7 +526,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if len(request.Args) != 2 {
 			return map[string]any{"status": "invalid"}
 		}
-		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		api, srv, e := p.selectedServer(ctx, s, request.Args[0])
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
@@ -537,31 +537,27 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		p.decorate(s.Scope, api, srv, &item)
 		return map[string]any{"status": "item_details", "item": item}
 	}
-	if request.Action == "play_details" || request.Action == "play_prepare" {
-		if len(request.Args) < 2 {
+	if request.Action == "play_prepare" {
+		if len(request.Args) != 2 && len(request.Args) != 3 {
 			return map[string]any{"status": "invalid"}
 		}
-		api, srv, e := selectedServer(ctx, s, request.Args[0])
+		var version int64
+		if len(request.Args) == 3 {
+			version, err = strconv.ParseInt(request.Args[2], 10, 64)
+			if err != nil || version <= 0 {
+				return map[string]any{"status": "invalid"}
+			}
+		}
+		api, srv, e := p.selectedServer(ctx, s, request.Args[0])
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
-		}
-		if request.Action == "play_details" {
-			details, e := api.PlaybackDetails(ctx, srv, request.Args[1])
-			if e != nil {
-				return map[string]any{"status": "unavailable"}
-			}
-			return map[string]any{"status": "play_details", "details": details}
-		}
-		if len(request.Args) != 3 {
-			return map[string]any{"status": "invalid"}
-		}
-		version, e := strconv.ParseInt(request.Args[2], 10, 64)
-		if e != nil {
-			return map[string]any{"status": "invalid"}
 		}
 		details, part, subtitles, e := api.SelectPlayback(ctx, srv, request.Args[1], version)
 		if e != nil {
 			return map[string]any{"status": "unsupported"}
+		}
+		if part == "" {
+			return map[string]any{"status": "play_details", "details": details}
 		}
 		id, endpoint, e := p.add(context.Background(), api, srv, part, details.RatingKey, s.Scope, details, subtitles)
 		if e != nil {
@@ -590,16 +586,16 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if seq <= ps.lastSeq {
 			return map[string]any{"status": "invalid"}
 		}
+		if state == "stopped" {
+			defer p.end(request.Args[0])
+		}
 		offset = min(offset, ps.duration)
 		record := progress.Record{ID: request.Args[0], Scope: ps.scope, Server: ps.server.ClientIdentifier, Key: ps.key, State: state, Offset: offset, Duration: ps.duration, Seq: seq, Base: ps.base}
-		if e := p.db.Queue(ctx, record); e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		ps.lastSeq = seq
-		pending, e := p.db.Pending(ctx, record.ID)
+		pending, e := p.db.Queue(ctx, record)
 		if e != nil {
 			return map[string]any{"status": "storage_error"}
 		}
+		ps.lastSeq = seq
 		if pending.Conflict {
 			return map[string]any{"status": "conflict"}
 		}
@@ -630,13 +626,6 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		}
 		return map[string]any{"status": "ok"}
 	}
-	if request.Action == "progress_pending" {
-		records, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
-		if e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		return map[string]any{"status": "progress_pending", "records": records}
-	}
 	if request.Action == "progress_compare" {
 		if len(request.Args) != 1 {
 			return map[string]any{"status": "invalid"}
@@ -645,7 +634,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil || r.Scope != s.Scope || r.Server != s.LastServer {
 			return map[string]any{"status": "invalid"}
 		}
-		api, srv, e := selectedServer(ctx, s, r.Server)
+		api, srv, e := p.selectedServer(ctx, s, r.Server)
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
@@ -663,7 +652,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil || r.Scope != s.Scope || r.Server != s.LastServer {
 			return map[string]any{"status": "invalid"}
 		}
-		api, srv, e := selectedServer(ctx, s, r.Server)
+		api, srv, e := p.selectedServer(ctx, s, r.Server)
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
@@ -689,15 +678,15 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		default:
 			return map[string]any{"status": "invalid"}
 		}
-		return map[string]any{"status": "ok"}
 	}
-	if request.Action == "play_end" {
-		if len(request.Args) != 1 {
-			return map[string]any{"status": "invalid"}
+	if request.Action == "progress_pending" || request.Action == "progress_resolve" {
+		records, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
+		if e != nil {
+			return map[string]any{"status": "storage_error"}
 		}
-		p.end(request.Args[0])
-		return map[string]any{"status": "ok"}
+		return map[string]any{"status": "progress_pending", "records": records}
 	}
+
 	return map[string]any{"status": "invalid"}
 }
 

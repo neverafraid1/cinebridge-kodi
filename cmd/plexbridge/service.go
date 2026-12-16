@@ -65,6 +65,8 @@ func serve(ctx context.Context, dir string) error {
 		return err
 	}
 	defer player.close()
+	var cache discovery
+	player.discovery = &cache
 	manager := &syncManager{player: player, db: db, progressMu: &player.locks, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
 	defer manager.stop()
 	go func() { <-ctx.Done(); listener.Close() }()
@@ -83,8 +85,6 @@ func serve(ctx context.Context, dir string) error {
 	if current, e := readSession(dir); e == nil {
 		manager.start(ctx, current)
 	}
-	var cache discovery
-	player.discovery = &cache
 	limits := newLimits()
 	sockets := make(chan struct{}, 8)
 	var clients sync.WaitGroup
@@ -186,7 +186,9 @@ func serve(ctx context.Context, dir string) error {
 					manager.stop()
 					player.clear()
 					player.clearImages()
-					cache.clear()
+					if request.Action != "select" {
+						cache.clear()
+					}
 					if request.Action == "logout" && previous.Scope != "" {
 						if errors.Join(db.ClearScope(ctx, previous.Scope), player.posters.Clear(previous.Scope)) != nil {
 							return view{Status: "storage_error"}
@@ -202,7 +204,7 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			switch request.Action {
-			case "play_details", "play_prepare", "play_end", "item_details", "play_event",
+			case "play_prepare", "item_details", "play_event",
 				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
 				enc.Encode(player.command(requestCtx, dir, request))
 				return

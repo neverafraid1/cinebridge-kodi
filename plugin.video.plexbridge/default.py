@@ -331,8 +331,6 @@ def show():
         if data.get("status") == "changed":
             xbmcgui.Dialog().notification(title, tr("进度已变化或正在播放，请稍后重新选择。"))
             return False
-        if data.get("status") == "ok":
-            data = fetch("progress_pending")
     elif action in ("home", "servers", "logout"):
         data = fetch(action)
     else:
@@ -574,7 +572,9 @@ def queue_play():
 def play():
     query = parse_qs(sys.argv[2].lstrip("?"))
     server, key = query["server"][0], query["key"][0]
-    details = fetch("play_details", server, key)
+    details = fetch("play_prepare", server, key)
+    if details.get("status") == "prepared":
+        return resolve_playback(details, False)
     if details.get("status") != "play_details":
         raise RequestError(tr("获取播放信息失败。"))
     details = details["details"]
@@ -598,13 +598,17 @@ def play():
     result = fetch("play_prepare", server, key, str(versions[chosen]["id"]))
     if result.get("status") != "prepared":
         raise RequestError(tr("准备播放失败。"))
-    resume_ms = max(0, int(result.get("offset", offset))) if resume else 0
+    return resolve_playback(result, resume)
+
+
+def resolve_playback(result, resume):
+    resume_ms = max(0, int(result.get("offset", 0))) if resume else 0
     item = xbmcgui.ListItem(path=result["url"])
     item.setProperty("IsPlayable", "true")
     if result.get("subtitles"):
         item.setSubtitles(result["subtitles"])
     if resume_ms:
-        duration_ms = max(resume_ms, int(result.get("duration", details.get("duration", 0))))
+        duration_ms = max(resume_ms, int(result.get("duration", 0)))
         item.getVideoInfoTag().setResumePoint(resume_ms / 1000, duration_ms / 1000)
     xbmcplugin.setResolvedUrl(handle, True, item)
     return True
