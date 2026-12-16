@@ -2,11 +2,23 @@
 import json
 import os
 
+try:
+    import xbmc
+except ImportError:
+    xbmc = None
 import xbmcaddon
 import xbmcvfs
 
 MAX_SERIES = 200
 MAX_SEARCHES = 6
+
+_cache_path = None
+_cache_sig = None
+_cache_data = None
+
+
+def _empty():
+    return {"series_tracks": {}, "recent_searches": []}
 
 
 def _prefs_path():
@@ -16,32 +28,60 @@ def _prefs_path():
 
 
 def _load():
+    global _cache_path, _cache_sig, _cache_data
     path = _prefs_path()
-    if not os.path.exists(path):
-        return {"series_tracks": {}, "recent_searches": []}
-    with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    try:
+        st = os.stat(path)
+    except OSError:
+        _cache_path, _cache_sig, _cache_data = path, None, _empty()
+        return _cache_data
+    sig = (st.st_mtime_ns, st.st_size)
+    if _cache_path == path and _cache_sig == sig and _cache_data is not None:
+        return _cache_data
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as err:
+        if xbmc is not None and hasattr(xbmc, "log"):
+            xbmc.log(f"CineBridge ui_prefs read error, resetting: {err!r}", getattr(xbmc, "LOGWARNING", 3))
+        data = _empty()
     if not isinstance(data, dict):
-        return {"series_tracks": {}, "recent_searches": []}
+        data = _empty()
     data.setdefault("series_tracks", {})
     data.setdefault("recent_searches", [])
+    _cache_path, _cache_sig, _cache_data = path, sig, data
     return data
 
 
 def _save(data):
+    global _cache_path, _cache_sig, _cache_data
     path = _prefs_path()
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False)
     os.replace(tmp, path)
+    try:
+        st = os.stat(path)
+        _cache_path, _cache_sig, _cache_data = path, (st.st_mtime_ns, st.st_size), data
+    except OSError:
+        _cache_path, _cache_sig, _cache_data = None, None, None
 
 
-def remember_series_track(series_key, kind, stream=None, off=False):
+def _series_slot(series_key, server=""):
+    return f"{server}:{series_key}" if server else str(series_key)
+
+
+def remember_series_track(series_key, kind, stream=None, off=False, server=""):
     if not series_key or kind not in ("audio", "subtitle"):
         return
     data = _load()
     all_series = data["series_tracks"]
-    entry = all_series.pop(series_key, {})
+    slot = _series_slot(series_key, server)
+    entry = all_series.pop(slot, None)
+    if entry is None and server:
+        entry = all_series.pop(str(series_key), {})
+    elif entry is None:
+        entry = {}
     if off:
         entry[kind] = {"off": True}
     elif stream:
@@ -55,17 +95,19 @@ def remember_series_track(series_key, kind, stream=None, off=False):
     else:
         entry.pop(kind, None)
     if entry:
-        all_series[series_key] = entry
+        all_series[slot] = entry
     while len(all_series) > MAX_SERIES:
         all_series.pop(next(iter(all_series)))
     _save(data)
 
 
-def match_series_track(series_key, kind, streams):
+def match_series_track(series_key, kind, streams, server=""):
     """Return ('off' | stream_id_str | None) matching the saved series preference."""
     if not series_key or kind not in ("audio", "subtitle"):
         return None
-    pref = _load()["series_tracks"].get(series_key, {}).get(kind)
+    all_series = _load()["series_tracks"]
+    slot = _series_slot(series_key, server)
+    pref = (all_series.get(slot) or (all_series.get(str(series_key)) if server else None) or {}).get(kind)
     if not pref:
         return None
     if pref.get("off"):

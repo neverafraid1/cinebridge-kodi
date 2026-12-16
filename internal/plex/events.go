@@ -60,7 +60,7 @@ func (a API) Watch(ctx context.Context, s Server, connected func(), emit func(Li
 	if s.ClientIdentifier == "" || s.AccessToken == "" {
 		return ErrUnauthorized
 	}
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -84,7 +84,11 @@ func (a API) Watch(ctx context.Context, s Server, connected func(), emit func(Li
 		}
 		if err != nil {
 			if resp != nil {
+				status := resp.StatusCode
 				resp.Body.Close()
+				if status == http.StatusUnauthorized || status == http.StatusForbidden {
+					return ErrUnauthorized
+				}
 			}
 			continue
 		}

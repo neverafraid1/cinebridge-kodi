@@ -12,17 +12,17 @@
 
       <control type="image">
         <left>1592</left>
-        <top>934</top>
+        <top>940</top>
         <width>260</width>
-        <height>88</height>
+        <height>76</height>
         <aspectratio>stretch</aspectratio>
         <texture border="32">pb-shadow.png</texture>
       </control>
       <control type="button" id="501">
         <left>1608</left>
-        <top>944</top>
+        <top>950</top>
         <width>228</width>
-        <height>60</height>
+        <height>54</height>
         <onleft>noop</onleft>
         <onright>noop</onright>
         <onup>noop</onup>
@@ -33,8 +33,8 @@
         <focusedcolor>FF090A0F</focusedcolor>
         <align>center</align>
         <aligny>center</aligny>
-        <texturefocus border="30">pb-pill.png</texturefocus>
-        <texturenofocus border="30">pb-glass-pill.png</texturenofocus>
+        <texturefocus border="27">pb-pill-54.png</texturefocus>
+        <texturenofocus border="27">pb-glass-pill-54.png</texturenofocus>
       </control>
     </control>
 
@@ -96,7 +96,7 @@
         <width>196</width>
         <height>110</height>
         <aspectratio>scale</aspectratio>
-        <texture diffuse="pb-mask-wide.png">$INFO[Window.Property(pb.ov_thumb)]</texture>
+        <texture background="true" diffuse="pb-mask-wide.png">$INFO[Window.Property(pb.ov_thumb)]</texture>
       </control>
       <control type="image">
         <left>1374</left>
@@ -130,31 +130,31 @@
         <label>$INFO[Window.Property(pb.ov_title)]</label>
         <scroll>true</scroll>
       </control>
-      <!-- CTA + Countdown -->
+      <!-- CTA + Countdown (exact 40px 1:1 stadium pill) -->
       <control type="image">
         <left>1586</left>
-        <top>948</top>
+        <top>946</top>
         <width>134</width>
-        <height>36</height>
+        <height>40</height>
         <aspectratio>stretch</aspectratio>
-        <texture border="18">pb-pill.png</texture>
+        <texture border="20">pb-seg-focus.png</texture>
         <colordiffuse>FFFFFFFF</colordiffuse>
         <visible>Control.HasFocus(502)</visible>
       </control>
       <control type="image">
         <left>1586</left>
-        <top>948</top>
+        <top>946</top>
         <width>134</width>
-        <height>36</height>
+        <height>40</height>
         <aspectratio>stretch</aspectratio>
-        <texture border="18">pb-glass-pill.png</texture>
+        <texture border="20">pb-seg-active.png</texture>
         <visible>!Control.HasFocus(502)</visible>
       </control>
       <control type="label">
         <left>1586</left>
-        <top>948</top>
+        <top>946</top>
         <width>134</width>
-        <height>36</height>
+        <height>40</height>
         <font>font12</font>
         <align>center</align>
         <aligny>center</aligny>
@@ -164,9 +164,9 @@
       </control>
       <control type="label">
         <left>1586</left>
-        <top>948</top>
+        <top>946</top>
         <width>134</width>
-        <height>36</height>
+        <height>40</height>
         <font>font12</font>
         <align>center</align>
         <aligny>center</aligny>
@@ -176,22 +176,21 @@
       </control>
       <control type="label">
         <left>1730</left>
-        <top>948</top>
+        <top>946</top>
         <width>88</width>
-        <height>36</height>
+        <height>40</height>
         <font>font12</font>
         <align>right</align>
         <aligny>center</aligny>
         <textcolor>C8D4E0EE</textcolor>
         <label>$INFO[Window.Property(pb.ov_count)]</label>
       </control>
-      <!-- Countdown Progress Bar -->
-      <control type="progress">
+      <!-- Countdown Progress Bar (driven directly via Control(503).setPercent()) -->
+      <control type="progress" id="503">
         <left>1374</left>
         <top>996</top>
         <width>444</width>
         <height>4</height>
-        <info>Window.Property(pb.ov_pct)</info>
         <texturebg colordiffuse="38FFFFFF">pb-solid.png</texturebg>
         <midtexture colordiffuse="FFF5F7FA">pb-solid.png</midtexture>
         <lefttexture>-</lefttexture>

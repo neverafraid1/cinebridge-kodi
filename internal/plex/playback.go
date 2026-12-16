@@ -99,17 +99,22 @@ func (a API) identifyServer(ctx context.Context, base string, s Server) bool {
 	if a.verified.get(s.ClientIdentifier) == base {
 		return true
 	}
-	attempt, stop := context.WithTimeout(ctx, 3*time.Second)
-	defer stop()
-	var v struct {
-		MediaContainer struct{ MachineIdentifier string }
-	}
-	_, err := a.get(attempt, base+"/identity", "", &v, nil)
-	if err == nil && v.MediaContainer.MachineIdentifier == s.ClientIdentifier {
-		a.verified.set(s.ClientIdentifier, base)
-		return true
-	}
-	return false
+	return a.verified.probe(ctx, s.ClientIdentifier+"\x00"+base, func() bool {
+		if a.verified.get(s.ClientIdentifier) == base {
+			return true
+		}
+		attempt, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		var v struct {
+			MediaContainer struct{ MachineIdentifier string }
+		}
+		_, err := a.get(attempt, base+"/identity", "", &v, nil)
+		if err == nil && v.MediaContainer.MachineIdentifier == s.ClientIdentifier {
+			a.verified.set(s.ClientIdentifier, base)
+			return true
+		}
+		return false
+	})
 }
 
 func (a API) details(ctx context.Context, s Server, key string, extraQuery string) (rawDetails, error) {
@@ -197,15 +202,21 @@ func playbackDetails(d rawDetails) (PlaybackDetails, error) {
 			}
 			streams[i].Key = ""
 		}
+		var videoMeta media.MediaInfo
+		videoMeta.ApplyVideoStreams(streams)
 		result.Versions = append(result.Versions, Version{
-			ID:         strconv.FormatInt(m.ID, 10),
-			Container:  m.Container,
-			VideoCodec: m.VideoCodec,
-			AudioCodec: m.AudioCodec,
-			Width:      m.Width,
-			Height:     m.Height,
-			Bitrate:    m.Bitrate,
-			Streams:    streams,
+			ID:            strconv.FormatInt(m.ID, 10),
+			Container:     m.Container,
+			VideoCodec:    m.VideoCodec,
+			AudioCodec:    m.AudioCodec,
+			AudioProfile:  m.AudioProfile,
+			AudioChannels: media.FlexInt(m.AudioChannels),
+			DynamicRange:  videoMeta.DynamicRange,
+			DVProfile:     videoMeta.DVProfile,
+			Width:         m.Width,
+			Height:        m.Height,
+			Bitrate:       m.Bitrate,
+			Streams:       streams,
 		})
 	}
 	for _, mk := range d.Marker {
@@ -299,6 +310,17 @@ func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, 
 
 func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
 	d, err := a.details(ctx, s, key, "")
+	if err != nil {
+		return Item{}, err
+	}
+	d.Item.FullCredits = true
+	for _, group := range d.Item.CreditGroups() {
+		for j := range group {
+			if !ValidImagePath(group[j].Thumb) {
+				group[j].Thumb = ""
+			}
+		}
+	}
 	for _, m := range d.Media {
 		info := MediaInfo{
 			ID: media.FlexInt64(m.ID), Container: m.Container, VideoCodec: m.VideoCodec,
@@ -313,7 +335,7 @@ func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error
 		}
 		d.Item.Media = append(d.Item.Media, info)
 	}
-	return d.Item, err
+	return d.Item, nil
 }
 
 var imagePath = regexp.MustCompile(`^/(library/metadata/[0-9]+/(thumb|art|banner|clearLogo)/[0-9]+|library/people/[0-9]+/thumb/[0-9]+|playlists/[0-9]+/composite/[0-9]+|:/resources/[A-Za-z0-9._~-]+)$`)

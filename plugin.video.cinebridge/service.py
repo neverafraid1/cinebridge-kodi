@@ -39,6 +39,7 @@ class PlaybackMonitor(xbmc.Player):
         self.server = ""
         self.dismissed = set()
         self.overlay_active = False
+        self.ended_session = None
 
         self.pending = deque()
         self.ready = threading.Condition(self.lock)
@@ -58,6 +59,12 @@ class PlaybackMonitor(xbmc.Player):
             try:
                 result = bridge.call("play_event", session, state, position, sequence, timeout=35, cancel=self.abandon)
                 status = result.get("status")
+                if state == "stopped" and status == "ok" and not self.abandon.is_set():
+                    try:
+                        import xbmcgui
+                        xbmcgui.Window(10000).setProperty("pb.last_play_sync", f"{session}:{time.monotonic()}")
+                    except Exception:
+                        pass
                 if not self.abandon.is_set() and notified != session:
                     if status == "conflict":
                         xbmc.executebuiltin("Notification(CineBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
@@ -122,6 +129,7 @@ class PlaybackMonitor(xbmc.Player):
             self.next_ep = meta.get("nextEpisode")
             self.server = meta.get("server") or ""
             self.dismissed = set()
+            self.ended_session = None
             self._sample_locked()
         self.apply_tracks(sid)
 
@@ -199,12 +207,19 @@ class PlaybackMonitor(xbmc.Player):
         with self.lock:
             if not self.session:
                 return
+            sid = self.session
             self.emit("stopped", ended)
+            if ended:
+                self.ended_session = sid
             self.session = None
             self.state = "stopped"
             self.markers = []
             self.next_ep = None
             self.dismissed = set()
+
+    def was_ended(self, sid):
+        with self.lock:
+            return bool(sid) and self.ended_session == sid
 
     def tick(self):
         with self.lock:
@@ -219,6 +234,7 @@ class PlaybackMonitor(xbmc.Player):
         with self.lock:
             if not self.session or self.state != "playing" or self.overlay_active:
                 return
+            sid = self.session
             markers = list(self.markers)
             next_ep = self.next_ep
             server = self.server
@@ -227,14 +243,23 @@ class PlaybackMonitor(xbmc.Player):
             return
         if not self.isPlaying():
             return
-        if xbmc.getCondVisibility("Window.IsActive(videoosd) | System.HasActiveModalDialog | System.HasVisibleModalDialog"):
+        if xbmc.getCondVisibility("Window.IsActive(videoosd) | System.HasActiveModalDialog | System.HasVisibleModalDialog | Player.Paused"):
             return
         try:
             cur_ms = int(self.getTime() * 1000)
             dur_ms = int(self.getTotalTime() * 1000)
         except RuntimeError:
             return
+        # If Kodi is actively advancing a multi-item video playlist, don't clobber it with Up Next.
+        has_playlist_next = False
+        try:
+            pl = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+            has_playlist_next = pl.size() > 1 and 0 <= pl.getposition() < pl.size() - 1
+        except (AttributeError, RuntimeError):
+            pass
         import overlay
+        rem_sec = max(1.0, (dur_ms - cur_ms) / 1000.0) if dur_ms > cur_ms else 12.0
+        up_next_cd = min(12, max(2, int(rem_sec) - 1))
         for m in markers:
             mtype = m.get("type")
             mkey = f"{mtype}:{m.get('startMs', 0)}"
@@ -242,29 +267,35 @@ class PlaybackMonitor(xbmc.Player):
                 continue
             start_ms, end_ms = int(m.get("startMs") or 0), int(m.get("endMs") or 0)
             if mtype == "intro" and start_ms <= cur_ms < end_ms - 1500:
-                self._run_overlay(mkey, lambda m=m: overlay.show_skip_prompt(self, m, tr("跳过片头")))
+                self._run_overlay(mkey, lambda m=m: overlay.show_skip_prompt(self, m, tr("跳过片头"), session_id=sid))
                 return
             if mtype == "credits" and start_ms <= cur_ms < end_ms - 1000:
-                if next_ep:
-                    self._run_overlay(mkey, lambda: overlay.show_up_next(self, server, next_ep, countdown=12))
+                if next_ep and not has_playlist_next:
+                    self._run_overlay(mkey, lambda: overlay.show_up_next(self, server, next_ep, countdown=up_next_cd, session_id=sid))
                 else:
-                    self._run_overlay(mkey, lambda m=m: overlay.show_skip_prompt(self, m, tr("跳过片尾")))
+                    self._run_overlay(mkey, lambda m=m: overlay.show_skip_prompt(self, m, tr("跳过片尾"), session_id=sid))
                 return
         has_credits = any(m.get("type") == "credits" for m in markers)
-        if next_ep and not has_credits and dur_ms >= 60000 and cur_ms >= dur_ms - 20000 and "upnext" not in dismissed:
-            self._run_overlay("upnext", lambda: overlay.show_up_next(self, server, next_ep, countdown=12))
+        if next_ep and not has_playlist_next and not has_credits and dur_ms >= 60000 and cur_ms >= dur_ms - 20000 and "upnext" not in dismissed:
+            self._run_overlay("upnext", lambda: overlay.show_up_next(self, server, next_ep, countdown=up_next_cd, session_id=sid))
 
     def _run_overlay(self, key, fn):
         with self.lock:
-            if self.overlay_active or not self.session:
+            if self.overlay_active or not self.session or self.closing:
                 return
             self.overlay_active = True
             self.dismissed.add(key)
-        try:
-            fn()
-        finally:
-            with self.lock:
-                self.overlay_active = False
+
+        def worker():
+            try:
+                fn()
+            except Exception as err:
+                _log(f"overlay failed ({key}): {err!r}")
+            finally:
+                with self.lock:
+                    self.overlay_active = False
+
+        threading.Thread(target=worker, name="CineBridge overlay", daemon=True).start()
 
 
 def _log_backend_tail(log_path):

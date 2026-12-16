@@ -6,9 +6,11 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPosterBounds(t *testing.T) {
@@ -73,5 +75,49 @@ func TestPosterCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(c.Path("b", "s", id)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLogoCacheInMemoryTrackingAndLRU(t *testing.T) {
+	c := New(t.TempDir())
+	c.logoLimit = 8192 // 2 blocks max: 3rd logo forces LRU eviction of oldest
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	raw := pngBuf.Bytes()
+	id1 := strings.Repeat("1", 32)
+	id2 := strings.Repeat("2", 32)
+	id3 := strings.Repeat("3", 32)
+
+	p1, err := c.SaveLogo("a", "s", id1, raw)
+	if err != nil || !strings.HasSuffix(p1, ".png") {
+		t.Fatal(p1, err)
+	}
+	p2, err := c.SaveLogo("a", "s", id2, raw)
+	if err != nil {
+		t.Fatal(p2, err)
+	}
+	// Make id1 clearly older than id2 so LRU evicts id1 first and preserves id2.
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(p1, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	p3, err := c.SaveLogo("a", "s", id3, raw)
+	if err != nil || p3 == "" {
+		t.Fatal("expected SaveLogo to evict and succeed:", p3, err)
+	}
+	if _, err := os.Stat(p1); !os.IsNotExist(err) {
+		t.Fatalf("oldest logo %s was not evicted by LRU", p1)
+	}
+	if _, err := os.Stat(p2); err != nil {
+		t.Fatalf("newer logo %s should have been retained: %v", p2, err)
+	}
+	if _, err := os.Stat(p3); err != nil {
+		t.Fatalf("newly saved logo missing: %v", err)
+	}
+	if c.logoUsed != 8192 {
+		t.Fatalf("unexpected tracked logoUsed=%d want 8192", c.logoUsed)
 	}
 }

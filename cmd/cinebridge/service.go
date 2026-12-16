@@ -66,7 +66,9 @@ func serve(ctx context.Context, dir string) error {
 		return err
 	}
 	defer player.close()
-	var cache discovery
+	cache := discovery{parent: ctx}
+	defer cache.clear()
+	defer resetProviders()
 	player.discovery = &cache
 	manager := &syncManager{player: player, db: db, progressMu: &player.locks, active: func(record progress.Record) bool { return player.playingItem(record.Scope, record.Server, record.Key) }}
 	defer manager.stop()
@@ -120,7 +122,7 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			conn.SetReadDeadline(time.Time{})
-			release := limits.admit(request.Action)
+			release := limits.admitWait(ctx, request.Action, 150*time.Millisecond)
 			if release == nil {
 				conn.SetWriteDeadline(time.Now().Add(time.Second))
 				json.NewEncoder(conn).Encode(view{Status: "overloaded"})
@@ -205,6 +207,7 @@ func serve(ctx context.Context, dir string) error {
 					player.clearImages()
 					if request.Action != "select" {
 						cache.clear()
+						resetProviders()
 					}
 					if request.Action == "logout" && previous.Scope != "" {
 						if errors.Join(db.ClearScope(ctx, previous.Scope), player.posters.Clear(previous.Scope)) != nil {
@@ -221,9 +224,13 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			switch request.Action {
-			case "play_prepare", "play_options", "item_details", "play_event",
+			case "play_prepare", "play_options", "item_details", "detail_bundle", "play_event",
 				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
-				enc.Encode(player.command(requestCtx, dir, request))
+				reply := player.command(requestCtx, dir, request)
+				if m, ok := reply.(map[string]any); ok && (m["status"] == "reauth" || m["status"] == "unavailable") {
+					cache.clear()
+				}
+				enc.Encode(reply)
 				return
 			case "avatar":
 				s, err := readSession(dir)

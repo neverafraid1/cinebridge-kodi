@@ -115,3 +115,34 @@ class Presentation(unittest.TestCase):
                          "4K  ·  DV  ·  62.4 Mbps  ·  HEVC  ·  MKV")
         self.assertEqual(ui.person_initials("Tom Cruise"), "TC")
         self.assertEqual(ui.person_initials("梁朝伟"), "梁")
+
+    def test_episode_user_rating_preserves_series_badges(self):
+        ep = {"title": "E01", "userRating": 9.0}
+        show = {"Rating": [
+            {"image": "imdb://image.rating", "type": "audience", "value": 8.8},
+            {"image": "themoviedb://image.rating", "type": "audience", "value": 8.4},
+        ]}
+        got = ui.badges(ep, show)
+        self.assertEqual([(r["icon"], r["title"], r["series"]) for r in got], [
+            ("pb-imdb.png", "8.8", True),
+            ("pb-tmdb.png", "8.4", True),
+            ("pb-star.png", "9.0", False),
+        ])
+
+    def test_dynamic_range_fallback_and_version_selected_info_sheet(self):
+        dv_media = {"height": 2160, "streams": [{"streamType": 1, "DOVIPresent": True, "DOVIProfile": 7}]}
+        self.assertEqual(ui.dynamic_range(dv_media), "Dolby Vision")
+        self.assertEqual(ui.quality(dv_media), ("pb-uhd.png", "pb-dv.png"))
+        hdr10p = {"height": 2160, "streams": [{"streamType": 1, "displayTitle": "4K HDR10+ (HEVC Main 10)"}]}
+        self.assertEqual(ui.dynamic_range(hdr10p), "HDR10+")
+        self.assertEqual(ui.quality(hdr10p), ("pb-uhd.png", "pb-hdrplus.png"))
+        hlg = {"height": 2160, "streams": [{"streamType": 1, "colorTrc": "arib-std-b67"}]}
+        self.assertEqual(ui.dynamic_range(hlg), "HLG")
+        versions = [
+            {"id": 10, "width": 1920, "height": 1080, "videoCodec": "h264"},
+            {"id": 20, "width": 3840, "height": 2160, "videoCodec": "hevc", "dynamicRange": "Dolby Vision"},
+        ]
+        sheet = ui.media_info_sheet({"title": "Sample"}, versions=versions, version_id="20")
+        self.assertIn("3840 × 2160", sheet)
+        self.assertIn("Dolby Vision", sheet)
+        self.assertNotIn("1920 × 1080", sheet)

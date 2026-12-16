@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 	"os"
@@ -250,18 +251,57 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		return view{Status: "random", Server: args[0], Item: &item, serverRef: &srv}
 	}
 	if action == "next_up" {
-		if db == nil || len(args) != 2 || args[0] == "" || args[0] != s.LastServer || !media.ValidKey(args[1]) {
+		if len(args) != 2 || args[0] == "" || args[0] != s.LastServer || !media.ValidKey(args[1]) {
 			return view{Status: "invalid"}
 		}
-		item, e := db.NextUpForShow(ctx, s.Scope, args[0], args[1])
-		if e == store.ErrMissing {
-			return view{Status: "empty"}
+		if db != nil {
+			item, e := db.NextUpForShow(ctx, s.Scope, args[0], args[1])
+			if e == nil {
+				srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
+				return view{Status: "next_up", Server: args[0], Item: &item, serverRef: &srv}
+			}
+			if e != store.ErrMissing {
+				return view{Status: "storage_error"}
+			}
 		}
-		if e != nil {
-			return view{Status: "storage_error"}
+		// Online fallback when the show is not synced locally (cold start / online-only).
+		servers, err := api.Servers(ctx, s.Token)
+		if err == media.ErrUnauthorized {
+			return view{Status: "reauth"}
 		}
-		srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
-		return view{Status: "next_up", Server: args[0], Item: &item, serverRef: &srv}
+		if err != nil {
+			return view{Status: "network_error"}
+		}
+		for _, srv := range servers {
+			if srv.ClientIdentifier != args[0] {
+				continue
+			}
+			seasons, err := api.Page(ctx, srv, media.Query{Kind: "season", Key: args[1], Start: 0, Size: 50})
+			if err == media.ErrUnauthorized {
+				return view{Status: "reauth"}
+			}
+			if err != nil {
+				return view{Status: "unavailable"}
+			}
+			if len(seasons.Items) == 0 {
+				return view{Status: "empty"}
+			}
+			sIdx := selectSeasonIndex(seasons.Items, "", "")
+			eps, err := api.Page(ctx, srv, media.Query{Kind: "episode", Key: seasons.Items[sIdx].RatingKey, Start: 0, Size: 50})
+			if err == media.ErrUnauthorized {
+				return view{Status: "reauth"}
+			}
+			if err != nil {
+				return view{Status: "unavailable"}
+			}
+			if len(eps.Items) == 0 {
+				return view{Status: "empty"}
+			}
+			eIdx := selectEpisodeIndex(eps.Items, "", "")
+			chosen := eps.Items[eIdx]
+			return view{Status: "next_up", Server: args[0], Item: &chosen, serverRef: &srv}
+		}
+		return view{Status: "unavailable"}
 	}
 	if action == "hub" {
 		if (len(args) != 4 && len(args) != 5 && !(len(args) == 6 && args[1] == "actor")) || args[0] == "" || args[0] != s.LastServer {
@@ -297,18 +337,24 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 				return view{Status: "storage_error"}
 			}
 			if selected == nil || len(selected) > 0 {
-				page, e := db.SearchTitles(ctx, s.Scope, args[0], search, start, size)
-				if e != nil {
+				hasLocal, le := db.HasLocalCatalogue(ctx, s.Scope, args[0])
+				if le != nil {
 					return view{Status: "storage_error"}
 				}
-				if start == 0 {
-					people, pe := db.SearchPeople(ctx, s.Scope, args[0], search, 12)
-					if pe != nil {
+				if hasLocal {
+					page, e := db.SearchTitles(ctx, s.Scope, args[0], search, start, size)
+					if e != nil {
 						return view{Status: "storage_error"}
 					}
-					page.People = people
+					if start == 0 {
+						people, pe := db.SearchPeople(ctx, s.Scope, args[0], search, 12)
+						if pe != nil {
+							return view{Status: "storage_error"}
+						}
+						page.People = people
+					}
+					return view{Status: "hub", Server: args[0], Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}}
 				}
-				return view{Status: "hub", Server: args[0], Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}}
 			}
 		}
 		if args[1] == "actor" {
@@ -554,6 +600,12 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 	return v
 }
 
+const (
+	discoverySoftTTL = 5 * time.Minute
+	discoveryHardTTL = 30 * time.Minute
+	discoveryBackoff = 1 * time.Minute
+)
+
 type lookup struct {
 	scope   string
 	done    chan struct{}
@@ -561,11 +613,14 @@ type lookup struct {
 	err     error
 }
 type discovery struct {
-	flight  *lookup
-	mu      sync.Mutex
-	scope   string
-	until   time.Time
-	servers []media.Server
+	parent    context.Context
+	bgCancel  context.CancelFunc
+	flight    *lookup
+	mu        sync.Mutex
+	scope     string
+	softUntil time.Time
+	until     time.Time
+	servers   []media.Server
 }
 type browseAPI struct {
 	media.Provider
@@ -578,24 +633,76 @@ func (a browseAPI) Servers(ctx context.Context, token string) ([]media.Server, e
 	if a.cache == nil {
 		return a.Provider.Servers(ctx, token)
 	}
-	return a.cache.load(ctx, a.scope, a.fresh, func() ([]media.Server, error) { return a.Provider.Servers(ctx, token) })
+	bg := func(bgCtx context.Context) ([]media.Server, error) {
+		attempt, cancel := context.WithTimeout(bgCtx, 15*time.Second)
+		defer cancel()
+		return a.Provider.Servers(attempt, token)
+	}
+	return a.cache.loadWithRefresh(ctx, a.scope, a.fresh, func() ([]media.Server, error) { return a.Provider.Servers(ctx, token) }, bg)
 }
 func (c *discovery) clear() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	cancel := c.bgCancel
+	c.bgCancel = nil
 	c.flight = nil
 	c.servers = nil
 	c.scope = ""
+	c.softUntil = time.Time{}
 	c.until = time.Time{}
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 func (c *discovery) load(ctx context.Context, scope string, fresh bool, fetch func() ([]media.Server, error)) ([]media.Server, error) {
+	return c.loadWithRefresh(ctx, scope, fresh, fetch, nil)
+}
+func (c *discovery) loadWithRefresh(ctx context.Context, scope string, fresh bool, fetch func() ([]media.Server, error), bgFetch func(context.Context) ([]media.Server, error)) ([]media.Server, error) {
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		now := time.Now()
 		c.mu.Lock()
-		if !fresh && scope != "" && c.scope == scope && time.Now().Before(c.until) {
+		if !fresh && scope != "" && c.scope == scope && now.Before(c.until) {
 			rows := c.servers
+			if bgFetch != nil && !now.Before(c.softUntil) && c.flight == nil {
+				parent := c.parent
+				if parent == nil {
+					parent = context.Background()
+				}
+				bgCtx, bgCancel := context.WithCancel(parent)
+				c.bgCancel = bgCancel
+				f := &lookup{scope: scope, done: make(chan struct{})}
+				c.flight = f
+				go func() {
+					defer bgCancel()
+					servers, err := bgFetch(bgCtx)
+					f.servers, f.err = servers, err
+					c.mu.Lock()
+					if c.flight == f {
+						c.flight = nil
+						c.bgCancel = nil
+						if err == nil && c.scope == scope {
+							t := time.Now()
+							c.servers = servers
+							c.softUntil = t.Add(discoverySoftTTL)
+							c.until = t.Add(discoveryHardTTL)
+						} else if errors.Is(err, media.ErrUnauthorized) && c.scope == scope {
+							// Revoked credentials must not be served from stale cache.
+							c.scope = ""
+							c.servers = nil
+							c.softUntil = time.Time{}
+							c.until = time.Time{}
+						} else if err != nil && c.scope == scope {
+							// Back off transient failures instead of storming plex.tv on every request.
+							c.softUntil = time.Now().Add(discoveryBackoff)
+						}
+					}
+					close(f.done)
+					c.mu.Unlock()
+				}()
+			}
 			c.mu.Unlock()
 			return rows, nil
 		}
@@ -623,10 +730,16 @@ func (c *discovery) load(ctx context.Context, scope string, fresh bool, fetch fu
 		if c.flight == f {
 			c.flight = nil
 			if f.err == nil {
-				c.scope, c.servers, c.until = scope, f.servers, time.Now().Add(2*time.Minute)
-			} else if ctx.Err() == nil && c.scope == scope {
+				t := time.Now()
+				c.scope, c.servers = scope, f.servers
+				c.softUntil = t.Add(discoverySoftTTL)
+				c.until = t.Add(discoveryHardTTL)
+			} else if ctx.Err() == nil && c.scope == scope && (!fresh || errors.Is(f.err, media.ErrUnauthorized)) {
+				// Preserve working LAN cache if a manual fresh refresh fails due to transient internet outage,
+				// but always clear on auth failure or non-fresh expiry.
 				c.scope = ""
 				c.servers = nil
+				c.softUntil = time.Time{}
 				c.until = time.Time{}
 			}
 		}

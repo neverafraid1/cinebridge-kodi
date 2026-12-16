@@ -12,6 +12,23 @@ from i18n import tr
 ROOT = "plugin://plugin.video.cinebridge/"
 BTN_SKIP = 501
 BTN_NEXT = 502
+PROGRESS_BAR = 503
+
+# Playback keys forwarded cleanly instead of swallowed while overlay is visible.
+_PASSTHROUGH_ACTIONS = {
+    1: "StepBack",
+    2: "StepForward",
+    3: "BigStepForward",
+    4: "BigStepBack",
+    11: "OSD",
+    12: "Pause",
+    20: "StepForward",
+    21: "StepBack",
+    22: "BigStepForward",
+    23: "BigStepBack",
+    24: "OSD",
+    229: "Pause",
+}
 
 
 class PlaybackOverlay(xbmcgui.WindowXMLDialog):
@@ -24,15 +41,15 @@ class PlaybackOverlay(xbmcgui.WindowXMLDialog):
         self.end_sec = end_sec
         self.next_ep = next_ep or {}
         self.server = server
-        self.countdown = countdown
+        self.countdown = max(1, int(countdown))
         self.action_taken = None
-        self.deadline = time.monotonic() + countdown
+        self.ready = False
+        self.target_btn = BTN_SKIP if mode == "skip" else BTN_NEXT
 
     def onInit(self):
         self.setProperty("pb.ov_mode", self.mode)
         if self.mode == "skip":
             self.setProperty("pb.ov_label", self.label or tr("跳过片头"))
-            self.setFocusId(BTN_SKIP)
         else:
             ep = self.next_ep
             code = "S%02dE%02d" % (ep.get("parentIndex", 0), ep.get("index", 0))
@@ -40,14 +57,30 @@ class PlaybackOverlay(xbmcgui.WindowXMLDialog):
             self.setProperty("pb.ov_title", ep.get("title") or "")
             self.setProperty("pb.ov_thumb", ep.get("thumb") or ep.get("art") or "")
             self.setProperty("pb.ov_cta", tr("立即播放"))
-            self.update_countdown(self.countdown)
-            self.setFocusId(BTN_NEXT)
+            self.update_countdown(float(self.countdown))
+        self.ready = True
+        self.ensure_focus()
+
+    def ensure_focus(self):
+        if not self.ready:
+            return
+        if xbmc.getCondVisibility("Control.IsVisible(%d)" % self.target_btn) and not xbmc.getCondVisibility(
+            "Control.HasFocus(%d)" % self.target_btn
+        ):
+            try:
+                self.setFocusId(self.target_btn)
+            except RuntimeError:
+                pass
 
     def update_countdown(self, remaining):
-        secs = max(0, int(remaining))
+        secs = max(0, int(round(remaining)))
         self.setProperty("pb.ov_count", f"{secs}s")
-        pct = int(100 * max(0.0, min(1.0, remaining / max(1, self.countdown))))
-        self.setProperty("pb.ov_pct", str(pct))
+        pct = max(0.0, min(100.0, 100.0 * remaining / max(1, self.countdown)))
+        self.setProperty("pb.ov_pct", str(int(pct)))
+        try:
+            self.getControl(PROGRESS_BAR).setPercent(pct)
+        except (RuntimeError, AttributeError):
+            pass
 
     def onClick(self, control_id):
         if control_id == BTN_SKIP:
@@ -62,9 +95,15 @@ class PlaybackOverlay(xbmcgui.WindowXMLDialog):
         if key in (9, 10, 92, 110):
             self.action_taken = "dismiss"
             self.close()
+            return
+        forwarded = _PASSTHROUGH_ACTIONS.get(key)
+        if forwarded:
+            self.action_taken = "dismiss"
+            self.close()
+            xbmc.executebuiltin(f"Action({forwarded})")
 
 
-def show_skip_prompt(player, marker, label):
+def show_skip_prompt(player, marker, label, session_id=""):
     """Display the Skip Intro/Credits pill while playback stays within marker bounds."""
     addon_path = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("path"))
     end_sec = marker["endMs"] / 1000.0
@@ -73,9 +112,13 @@ def show_skip_prompt(player, marker, label):
     dlg.show()
     monitor = xbmc.Monitor()
     try:
-        while dlg.action_taken is None and not monitor.waitForAbort(0.25):
+        while dlg.action_taken is None and not monitor.waitForAbort(0.2):
             if not player.isPlaying():
                 break
+            if xbmc.getCondVisibility("Window.IsActive(videoosd)"):
+                dlg.action_taken = "dismiss"
+                break
+            dlg.ensure_focus()
             try:
                 cur = player.getTime()
             except RuntimeError:
@@ -90,27 +133,42 @@ def show_skip_prompt(player, marker, label):
     return dlg.action_taken or "expired"
 
 
-def show_up_next(player, server, next_ep, countdown=12):
-    """Display the Apple TV+ Up Next floating card with countdown auto-advance."""
+def show_up_next(player, server, next_ep, countdown=12, session_id=""):
+    """Display the Apple TV+ Up Next floating card with pause-aware countdown auto-advance."""
     addon_path = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("path"))
     dlg = PlaybackOverlay("CineBridgeOverlay.xml", addon_path, "Default", "1080i",
                           mode="next", next_ep=next_ep, server=server, countdown=countdown)
     dlg.show()
     monitor = xbmc.Monitor()
     auto_fire = False
+    remaining = float(max(1, int(countdown)))
+    last_tick = time.monotonic()
     try:
-        while dlg.action_taken is None and not monitor.waitForAbort(0.25):
+        while dlg.action_taken is None and not monitor.waitForAbort(0.2):
+            now = time.monotonic()
+            dt = max(0.0, now - last_tick)
+            last_tick = now
             if not player.isPlaying():
+                # If playback reached natural EOF while Up Next was active & undismissed, still advance.
+                if session_id and hasattr(player, "was_ended") and player.was_ended(session_id):
+                    auto_fire = True
                 break
-            remaining = dlg.deadline - time.monotonic()
-            dlg.update_countdown(remaining)
-            if remaining <= 0:
-                auto_fire = True
+            if xbmc.getCondVisibility("Window.IsActive(videoosd)"):
+                dlg.action_taken = "dismiss"
                 break
+            dlg.ensure_focus()
+            if not xbmc.getCondVisibility("Player.Paused"):
+                remaining -= dt
+                dlg.update_countdown(remaining)
+                if remaining <= 0:
+                    auto_fire = True
+                    break
     finally:
         dlg.close()
     if dlg.action_taken == "play_next" or auto_fire:
-        args = dict(action="play", server=server, key=next_ep["ratingKey"], position="start")
+        args = dict(action="play", server=server, key=next_ep["ratingKey"], position="start", queued="1")
+        if next_ep.get("grandparentRatingKey"):
+            args["series"] = next_ep["grandparentRatingKey"]
         path = ROOT + "?" + urlencode(args)
         item = xbmcgui.ListItem(label=next_ep.get("title") or "", path=path)
         item.setProperty("IsPlayable", "true")

@@ -497,13 +497,69 @@ func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]pr
 	return records, rows.Err()
 }
 
-// UpdateWatchState updates all cached appearances of an item without replacing its metadata.
+// UpdateWatchState updates all cached appearances of an item without replacing
+// its metadata, and propagates episode watched-state transitions to parent
+// season and grandparent show viewedLeafCount in the same transaction.
 func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string, state progress.Snapshot) error {
-	return s.updateItems(ctx, scope, server, key, func(item *media.Item) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var delta int
+	var parentKey, grandparentKey string
+	if err = updateItemsTx(ctx, tx, scope, server, key, func(item *media.Item) {
+		if item.Type == "episode" && delta == 0 {
+			wasWatched := item.ViewCount > 0
+			nowWatched := state.Count > 0
+			if wasWatched != nowWatched {
+				if nowWatched {
+					delta = 1
+				} else {
+					delta = -1
+				}
+				parentKey = item.ParentRatingKey
+				grandparentKey = item.GrandparentRatingKey
+			}
+		}
 		item.ViewOffset = state.Offset
 		item.ViewCount = state.Count
 		item.LastViewedAt = state.LastViewed
-	})
+	}); err != nil {
+		return err
+	}
+	if delta != 0 {
+		adjustLeaf := func(ancestorKey string) error {
+			if ancestorKey == "" {
+				return nil
+			}
+			return updateItemsTx(ctx, tx, scope, server, ancestorKey, func(anc *media.Item) {
+				if anc.ViewedLeafCount == nil && anc.LeafCount == nil {
+					return
+				}
+				cur := 0
+				if anc.ViewedLeafCount != nil {
+					cur = int(*anc.ViewedLeafCount)
+				}
+				next := cur + delta
+				if next < 0 {
+					next = 0
+				}
+				if anc.LeafCount != nil && next > int(*anc.LeafCount) {
+					next = int(*anc.LeafCount)
+				}
+				v := media.FlexInt(next)
+				anc.ViewedLeafCount = &v
+			})
+		}
+		if err = adjustLeaf(parentKey); err != nil {
+			return err
+		}
+		if err = adjustLeaf(grandparentKey); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpdateUserRating updates cached copies only within the selected account/server.
@@ -522,6 +578,13 @@ func (s *Store) updateItems(ctx context.Context, scope, server, key string, chan
 		return err
 	}
 	defer tx.Rollback()
+	if err = updateItemsTx(ctx, tx, scope, server, key, change); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, change func(*media.Item)) error {
 	rows, err := tx.QueryContext(ctx, `SELECT kind,key,generation,position,data FROM items WHERE scope=? AND server=? AND rating_key=?`, scope, server, key)
 	if err != nil {
 		return err
@@ -559,7 +622,7 @@ func (s *Store) updateItems(ctx context.Context, scope, server, key string, chan
 			return e
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) ClearUncommitted(ctx context.Context) error {
@@ -568,7 +631,7 @@ func (s *Store) ClearUncommitted(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE generation IN (SELECT generation FROM pending_scans) AND NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_scans`); err != nil {

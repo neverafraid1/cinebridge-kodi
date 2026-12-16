@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
 
 func TestWatchTimeline(t *testing.T) {
@@ -71,5 +72,25 @@ func TestWatchTimeline(t *testing.T) {
 				t.Fatal("unexpected timeline", connected, rows)
 			}
 		})
+	}
+}
+
+func TestWatchReturnsUnauthorizedOn401(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/identity" {
+			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"machine"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	api := API{id: "bridge", http: srv.Client()}
+	err := api.Watch(context.Background(), Server{
+		ClientIdentifier: "machine",
+		AccessToken:      "expired",
+		Connections:      []Connection{{URI: srv.URL}},
+	}, func() {}, func(LibraryEvent) {})
+	if err != media.ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized on 401 websocket handshake, got %v", err)
 	}
 }

@@ -16,7 +16,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,8 +36,19 @@ const (
 var ErrSpace = errors.New("poster space limit reached")
 
 type Cache struct {
-	root  string
-	logos string
+	root      string
+	logos     string
+	logoLimit int64
+	logoMu    sync.Mutex
+	logoInit  bool
+	logoUsed  int64
+}
+
+func (c *Cache) logoCap() int64 {
+	if c.logoLimit > 0 {
+		return c.logoLimit
+	}
+	return LogoLimit
 }
 
 func New(profile string) *Cache {
@@ -46,41 +59,44 @@ func (c *Cache) folder(scope, server string) string {
 	return filepath.Join(c.root, hash(scope), hash(server))
 }
 func (c *Cache) Clear(scope string) error {
+	c.logoMu.Lock()
+	c.logoInit = false
+	c.logoUsed = 0
+	c.logoMu.Unlock()
 	return errors.Join(os.RemoveAll(filepath.Join(c.root, hash(scope))), os.RemoveAll(filepath.Join(c.logos, hash(scope))))
 }
-func (c *Cache) LogoPath(scope, server, id string) string {
+func (c *Cache) logoBase(scope, server, id string) string {
 	if scope == "" || server == "" || len(id) != 32 {
 		return ""
 	}
 	if _, err := hex.DecodeString(id); err != nil {
 		return ""
 	}
-	return filepath.Join(c.logos, hash(scope), hash(server), id+".img")
+	return filepath.Join(c.logos, hash(scope), hash(server), id)
 }
-func (c *Cache) SaveLogo(scope, server, id string, data []byte) error {
-	if len(data) == 0 || len(data) > 2<<20 {
-		return fs.ErrInvalid
+func (c *Cache) LogoPath(scope, server, id string) string {
+	base := c.logoBase(scope, server, id)
+	if base == "" {
+		return ""
 	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
-		return fs.ErrInvalid
+	return base + ".img"
+}
+func (c *Cache) LogoFile(scope, server, id string) string {
+	base := c.logoBase(scope, server, id)
+	if base == "" {
+		return ""
 	}
-	switch format {
-	case "png", "jpeg", "webp":
-	default:
-		return fs.ErrInvalid
+	for _, ext := range []string{".png", ".webp", ".jpg"} {
+		candidate := base + ext
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return candidate
+		}
 	}
-	target := c.LogoPath(scope, server, id)
-	if target == "" {
-		return fs.ErrInvalid
-	}
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	var st syscall.Statfs_t
-	if syscall.Statfs(dir, &st) != nil || uint64(st.Bavail)*uint64(st.Bsize) <= Reserve+uint64(len(data)) {
-		return ErrSpace
+	return ""
+}
+func (c *Cache) initLogoUsageLocked() {
+	if c.logoInit {
+		return
 	}
 	var used int64
 	_ = filepath.WalkDir(c.logos, func(_ string, d fs.DirEntry, e error) error {
@@ -92,26 +108,140 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) error {
 		}
 		return nil
 	})
-	if used+blocks(int64(len(data))) > LogoLimit {
-		return ErrSpace
+	c.logoUsed = used
+	c.logoInit = true
+}
+
+func (c *Cache) evictLogosLocked(needed int64) {
+	type logoEntry struct {
+		path  string
+		size  int64
+		mtime time.Time
+	}
+	var entries []logoEntry
+	var total int64
+	_ = filepath.WalkDir(c.logos, func(p string, d fs.DirEntry, e error) error {
+		if e != nil || d.IsDir() {
+			return nil
+		}
+		if info, ie := d.Info(); ie == nil {
+			sz := blocks(info.Size())
+			total += sz
+			entries = append(entries, logoEntry{path: p, size: sz, mtime: info.ModTime()})
+		}
+		return nil
+	})
+	c.logoUsed = total
+	c.logoInit = true
+	// Evict oldest files down to 7/8 of logoCap (or enough for needed) to avoid thrashing.
+	limit := c.logoCap()
+	target := limit * 7 / 8
+	if limit-needed < target {
+		target = limit - needed
+	}
+	if target < 0 {
+		target = 0
+	}
+	if c.logoUsed <= target {
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].mtime.Before(entries[j].mtime) })
+	for _, entry := range entries {
+		if c.logoUsed <= target {
+			break
+		}
+		if os.Remove(entry.path) == nil {
+			c.logoUsed -= entry.size
+			if c.logoUsed < 0 {
+				c.logoUsed = 0
+			}
+		}
+	}
+}
+
+func (c *Cache) SaveLogo(scope, server, id string, data []byte) (string, error) {
+	if len(data) == 0 || len(data) > 2<<20 {
+		return "", fs.ErrInvalid
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
+		return "", fs.ErrInvalid
+	}
+	var ext string
+	switch format {
+	case "png":
+		ext = ".png"
+	case "jpeg":
+		ext = ".jpg"
+	case "webp":
+		ext = ".webp"
+	default:
+		return "", fs.ErrInvalid
+	}
+	base := c.logoBase(scope, server, id)
+	if base == "" {
+		return "", fs.ErrInvalid
+	}
+	target := base + ext
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil || uint64(st.Bavail)*uint64(st.Bsize) <= Reserve+uint64(len(data)) {
+		return "", ErrSpace
+	}
+	newBlocks := blocks(int64(len(data)))
+	c.logoMu.Lock()
+	defer c.logoMu.Unlock()
+	c.initLogoUsageLocked()
+	var replacedBlocks int64
+	if info, se := os.Stat(target); se == nil && info.Mode().IsRegular() {
+		replacedBlocks += blocks(info.Size())
+	}
+	legacy := base + ".img"
+	var legacyBlocks int64
+	if info, se := os.Stat(legacy); se == nil && info.Mode().IsRegular() {
+		legacyBlocks = blocks(info.Size())
+		replacedBlocks += legacyBlocks
+	}
+	limit := c.logoCap()
+	delta := newBlocks - replacedBlocks
+	if delta > 0 && c.logoUsed+delta > limit {
+		c.evictLogosLocked(newBlocks)
+		if c.logoUsed+newBlocks-replacedBlocks > limit {
+			return "", ErrSpace
+		}
 	}
 	tmp, err := os.CreateTemp(dir, ".partial-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.Remove(tmp.Name())
 	if err := tmp.Chmod(0600); err != nil {
 		tmp.Close()
-		return err
+		return "", err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return err
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(tmp.Name(), target)
+	if err := os.Rename(tmp.Name(), target); err != nil {
+		return "", err
+	}
+	removedLegacy := legacyBlocks > 0 && os.Remove(legacy) == nil
+	if removedLegacy {
+		c.logoUsed += newBlocks - replacedBlocks
+	} else {
+		c.logoUsed += newBlocks - (replacedBlocks - legacyBlocks)
+	}
+	if c.logoUsed < 0 {
+		c.logoUsed = 0
+	}
+	return target, nil
 }
 func (c *Cache) Path(scope, server, id string) string {
 	if scope == "" || server == "" || len(id) != 32 {

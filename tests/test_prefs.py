@@ -45,6 +45,22 @@ class TestPrefs(unittest.TestCase):
                 self.assertEqual(recents[0], "盗梦空间")
                 self.assertIn("007", recents)
 
+                # Server-scoped series_tracks isolation (same ratingKey on different servers)
+                s1_audio = {"id": 1, "title": "国语", "language": "Chinese", "languageCode": "zho"}
+                s2_audio = {"id": 2, "title": "English", "language": "English", "languageCode": "eng"}
+                prefs.remember_series_track("show9", "audio", stream=s1_audio, server="srv1")
+                prefs.remember_series_track("show9", "audio", stream=s2_audio, server="srv2")
+                streams = [s1_audio, s2_audio]
+                self.assertEqual(prefs.match_series_track("show9", "audio", streams, server="srv1"), "1")
+                self.assertEqual(prefs.match_series_track("show9", "audio", streams, server="srv2"), "2")
+
+                # Corrupt JSON file recovers cleanly without crashing
+                prefs_file = Path(profile) / "ui_prefs.json"
+                prefs_file.write_text("{corrupt-json", encoding="utf-8")
+                self.assertEqual(prefs.recent_searches(), [])
+                prefs.add_recent_search("Recovered")
+                self.assertEqual(prefs.recent_searches(), ["Recovered"])
+
 
 if __name__ == "__main__":
     unittest.main()

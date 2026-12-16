@@ -6,20 +6,26 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 
 	plexapi "github.com/cplieger/plexapi/v3"
 )
 
 // Return one extra row to signal a large import without retrying other endpoints.
 type identifiedTransport struct {
-	id   string
-	base http.RoundTripper
+	id     string
+	base   http.RoundTripper
+	unauth *atomic.Bool
 }
 
 func (t identifiedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	copy := req.Clone(req.Context())
 	identify(copy, t.id)
-	return t.base.RoundTrip(copy)
+	res, err := t.base.RoundTrip(copy)
+	if err == nil && res != nil && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) && t.unauth != nil {
+		t.unauth.Store(true)
+	}
+	return res, err
 }
 
 // Changes uses plexapi's bounded updated-at iterator after our discovery and
@@ -35,7 +41,7 @@ func (a API) Changes(ctx context.Context, s Server, section, kind string, since 
 	if kind == "show" || kind == "season" {
 		return a.parentChanges(ctx, s, section, kind, typ, since)
 	}
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
@@ -44,7 +50,8 @@ func (a API) Changes(ctx context.Context, s Server, section, kind string, since 
 		if transport == nil {
 			transport = http.DefaultTransport
 		}
-		hc.Transport = identifiedTransport{a.id, transport}
+		var unauth atomic.Bool
+		hc.Transport = identifiedTransport{a.id, transport, &unauth}
 		client, err := plexapi.New(base, plexapi.Token(s.AccessToken), plexapi.WithHTTPClient(&hc), plexapi.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 		if err != nil {
 			continue
@@ -68,6 +75,9 @@ func (a API) Changes(ctx context.Context, s Server, section, kind string, since 
 			if len(changes) > ChangeLimit {
 				return changes, nil
 			}
+		}
+		if unauth.Load() {
+			return nil, ErrUnauthorized
 		}
 		if !failed {
 			return changes, nil

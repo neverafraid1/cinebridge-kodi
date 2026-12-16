@@ -484,7 +484,10 @@ def show_details():
 def mark_watched():
     query = parse_qs(sys.argv[2].lstrip("?"))
     result = fetch("watch_mark", query["server"][0], query["key"][0], query["state"][0])
-    if result.get("status") != "ok":
+    status = result.get("status")
+    if status == "saved_cache_error":
+        xbmcgui.Dialog().notification(title, tr("观看状态已保存，本地缓存稍后更新。"))
+    elif status != "ok":
         raise RequestError(tr("更新观看状态失败。"))
     xbmc.executebuiltin("Container.Refresh")
     return True
@@ -557,11 +560,14 @@ def queue_play():
         xbmcgui.Dialog().notification(title, tr("播放队列为空。"))
         return False
     prepared = []
-    for entry in rows:
+    for idx, entry in enumerate(rows):
         item = media_item(entry, entry["type"])
         item.setProperty("IsPlayable", "true")
         item.setProperty("ForceResolvePlugin", "true")
-        path = sys.argv[0] + "?" + urlencode(dict(action="play", server=server, key=entry["ratingKey"]))
+        params = dict(action="play", server=server, key=entry["ratingKey"], queued="1")
+        if idx > 0:
+            params["position"] = "start"
+        path = sys.argv[0] + "?" + urlencode(params)
         prepared.append((path, item))
     playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
     playlist.clear()
@@ -571,10 +577,39 @@ def queue_play():
     return True
 
 
+def _apply_sticky_tracks(result, series_key, server):
+    """Apply saved per-series audio/subtitle preferences when tracks aren't explicit."""
+    if not series_key:
+        return
+    streams = result.get("streams") or []
+    if not streams:
+        return
+    import prefs
+    from presentation import track_index
+    audios = [s for s in streams if s.get("streamType") == 2]
+    subs = [s for s in streams if s.get("streamType") == 3]
+    choices = {}
+    sticky_a = prefs.match_series_track(series_key, "audio", audios, server=server)
+    if sticky_a:
+        try:
+            choices["audio"] = track_index(streams, 2, sticky_a)
+        except ValueError:
+            pass
+    sticky_s = prefs.match_series_track(series_key, "subtitle", subs, server=server)
+    if sticky_s:
+        try:
+            choices["subtitle"] = track_index(streams, 3, sticky_s)
+        except ValueError:
+            pass
+    if choices:
+        xbmcgui.Window(10000).setProperty("pb.tracks", json.dumps(dict(choices, session=result["id"])))
+
+
 def play():
     query = parse_qs(sys.argv[2].lstrip("?"))
     server, key = query["server"][0], query["key"][0]
     is_trailer = query.get("trailer", [""])[0] == "1"
+    is_queued = query.get("queued", [""])[0] == "1"
     if is_trailer:
         result = fetch("play_prepare", server, key)
         if result.get("status") == "play_details":
@@ -601,6 +636,7 @@ def play():
         return resolve_playback(result, query.get("position", [""])[0] == "resume", server)
     details = fetch("play_prepare", server, key)
     if details.get("status") == "prepared":
+        _apply_sticky_tracks(details, query.get("series", [""])[0], server)
         return resolve_playback(details, False, server)
     if details.get("status") != "play_details":
         raise RequestError(tr("获取播放信息失败。"))
@@ -610,7 +646,7 @@ def play():
         xbmcgui.Dialog().ok(title, tr("此项目没有可直接播放的单文件版本。"))
         return False
     chosen = 0
-    if len(versions) > 1:
+    if len(versions) > 1 and not is_queued:
         from presentation import version_label
         labels = [version_label(v) for v in versions]
         chosen = xbmcgui.Dialog().select(tr("选择版本"), labels)
@@ -620,13 +656,17 @@ def play():
     position = query.get("position", ["ask"])[0]
     resume = offset > 0 and position == "resume"
     if offset > 0 and position not in ("resume", "start"):
-        choice = xbmcgui.Dialog().select(tr("选择播放位置"), [tr("从上次位置继续播放"), tr("从头播放")])
-        if choice < 0:
-            return False
-        resume = choice == 0
+        if is_queued:
+            resume = True
+        else:
+            choice = xbmcgui.Dialog().select(tr("选择播放位置"), [tr("从上次位置继续播放"), tr("从头播放")])
+            if choice < 0:
+                return False
+            resume = choice == 0
     result = fetch("play_prepare", server, key, str(versions[chosen]["id"]))
     if result.get("status") != "prepared":
         raise RequestError(tr("准备播放失败。"))
+    _apply_sticky_tracks(result, details.get("grandparentRatingKey") or query.get("series", [""])[0], server)
     return resolve_playback(result, resume, server)
 
 

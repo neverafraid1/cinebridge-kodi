@@ -21,9 +21,45 @@ type verifiedEndpoint struct {
 	until time.Time
 }
 
+type probeFlight struct {
+	done chan struct{}
+	ok   bool
+}
+
 type endpointCache struct {
-	mu    sync.RWMutex
-	items map[string]verifiedEndpoint
+	mu     sync.RWMutex
+	items  map[string]verifiedEndpoint
+	probes map[string]*probeFlight
+}
+
+func (c *endpointCache) probe(ctx context.Context, key string, fn func() bool) bool {
+	if c == nil {
+		return fn()
+	}
+	c.mu.Lock()
+	if c.probes == nil {
+		c.probes = make(map[string]*probeFlight)
+	}
+	if f, ok := c.probes[key]; ok {
+		c.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.ok
+		case <-ctx.Done():
+			return false
+		}
+	}
+	f := &probeFlight{done: make(chan struct{})}
+	c.probes[key] = f
+	c.mu.Unlock()
+
+	ok := fn()
+	f.ok = ok
+	c.mu.Lock()
+	delete(c.probes, key)
+	close(f.done)
+	c.mu.Unlock()
+	return ok
 }
 
 func (c *endpointCache) get(id string) string {
@@ -96,6 +132,12 @@ func NewAPI(id string) API {
 		resources: "https://clients.plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
 		http:      httpClient(),
 		verified:  &endpointCache{},
+	}
+}
+
+func (a API) CloseIdleConnections() {
+	if a.http != nil {
+		a.http.CloseIdleConnections()
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"time"
 )
 
 // A generation owns requests for one account/server. Switching cancels the
@@ -98,6 +99,9 @@ func newLimits() limits {
 	return limits{normal: make(chan struct{}, 4), playback: make(chan struct{}, 1), events: make(chan struct{}, 1)}
 }
 func (l limits) admit(action string) func() {
+	if action == "poster_mode" {
+		return func() {}
+	}
 	pool := l.normal
 	switch action {
 	case "play_event":
@@ -109,6 +113,24 @@ func (l limits) admit(action string) func() {
 	case pool <- struct{}{}:
 		return func() { <-pool }
 	default:
+		return nil
+	}
+}
+func (l limits) admitWait(ctx context.Context, action string, wait time.Duration) func() {
+	if release := l.admit(action); release != nil {
+		return release
+	}
+	if wait <= 0 || action == "play_event" || action == "play_prepare" {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case l.normal <- struct{}{}:
+		return func() { <-l.normal }
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
 		return nil
 	}
 }

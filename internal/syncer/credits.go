@@ -34,13 +34,16 @@ func SyncCredits(ctx context.Context, api media.CreditSource, db *store.Store, s
 				if err != nil {
 					return err
 				}
+				valid := make([]media.Item, 0, len(rows))
 				for _, row := range rows {
-					if row.Type != kind {
-						return media.ErrUnavailable
+					if row.Type == kind {
+						valid = append(valid, row)
 					}
 				}
-				if err = db.SaveCredits(ctx, scope, server, rows); err != nil {
-					return err
+				if len(valid) > 0 {
+					if err = db.SaveCredits(ctx, scope, server, valid); err != nil {
+						return err
+					}
 				}
 				keys = keys[n:]
 				select {

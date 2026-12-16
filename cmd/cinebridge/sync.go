@@ -35,14 +35,55 @@ type syncManager struct {
 	lists, items  int
 }
 
+type cachedSession struct {
+	mtime int64
+	size  int64
+	sess  session
+}
+
+var (
+	sessionCacheMu sync.RWMutex
+	sessionCache   = map[string]cachedSession{}
+)
+
+func invalidateSessionCache(path string) {
+	sessionCacheMu.Lock()
+	delete(sessionCache, path)
+	sessionCacheMu.Unlock()
+}
+
 func readSession(dir string) (session, error) {
+	path := filepath.Join(dir, "session.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		invalidateSessionCache(path)
+		return session{}, err
+	}
+	mtime := info.ModTime().UnixNano()
+	size := info.Size()
+	sessionCacheMu.RLock()
+	cached, ok := sessionCache[path]
+	sessionCacheMu.RUnlock()
+	if ok && cached.mtime == mtime && cached.size == size {
+		return cached.sess, nil
+	}
 	var s session
-	b, e := os.ReadFile(filepath.Join(dir, "session.json"))
+	b, e := os.ReadFile(path)
 	if e != nil {
+		invalidateSessionCache(path)
 		return s, e
 	}
-	e = json.Unmarshal(b, &s)
-	return s, e
+	if e = json.Unmarshal(b, &s); e != nil {
+		invalidateSessionCache(path)
+		return s, e
+	}
+	sessionCacheMu.Lock()
+	if len(sessionCache) >= 16 {
+		clear(sessionCache)
+	}
+	sessionCache[path] = cachedSession{mtime: mtime, size: size, sess: s}
+	sessionCacheMu.Unlock()
+	return s, nil
 }
 func (m *syncManager) stop() {
 	m.mu.Lock()

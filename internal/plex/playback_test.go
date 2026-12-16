@@ -254,3 +254,48 @@ func TestVideoRange(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybackDetailsPopulatesVersionDynamicRangeAndAudio(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/identity":
+			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"id"}}`)
+		case "/library/metadata/42":
+			fmt.Fprint(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"movie","title":"DV Sample","Media":[{"id":9,"container":"mkv","width":3840,"height":2160,"videoCodec":"hevc","audioCodec":"truehd","audioProfile":"atmos","audioChannels":8,"Part":[{"key":"/library/parts/9/1/dv.mkv","Stream":[{"id":1,"streamType":1,"DOVIPresent":true,"DOVIProfile":7,"colorTrc":"smpte2084"},{"id":2,"streamType":2,"codec":"truehd","profile":"atmos","channels":8,"language":"English"}]}]}]}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	a := API{id: "test", http: srv.Client()}
+	s := Server{ClientIdentifier: "id", AccessToken: "tok", Connections: []Connection{{URI: srv.URL, Local: true}}}
+	d, err := a.PlaybackDetails(context.Background(), s, "42")
+	if err != nil || len(d.Versions) != 1 {
+		t.Fatal(d, err)
+	}
+	v := d.Versions[0]
+	if v.DynamicRange != "Dolby Vision" || v.DVProfile != 7 || v.AudioProfile != "atmos" || v.AudioChannels != 8 {
+		t.Fatalf("version metadata missing HDR/DV/audio: %+v", v)
+	}
+}
+
+func TestCreditsPartialBatchDoesNotAbort(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/identity":
+			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"id"}}`)
+		case "/library/metadata/1,2":
+			// Only key "1" exists; key "2" was deleted/merged on Plex.
+			fmt.Fprint(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"movie","title":"Still Here","Role":[{"tag":"Actor","tagKey":"p1"}]}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	a := API{id: "test", http: srv.Client()}
+	s := Server{ClientIdentifier: "id", AccessToken: "tok", Connections: []Connection{{URI: srv.URL, Local: true}}}
+	items, err := a.Credits(context.Background(), s, []string{"1", "2"})
+	if err != nil || len(items) != 1 || items[0].RatingKey != "1" {
+		t.Fatalf("partial batch should return surviving items without aborting: items=%+v err=%v", items, err)
+	}
+}

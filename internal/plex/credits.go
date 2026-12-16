@@ -22,10 +22,11 @@ func (a API) Credits(ctx context.Context, s Server, keys []string) ([]Item, erro
 	if err != nil {
 		return nil, err
 	}
+	out := make([]Item, 0, len(c.Metadata))
 	for i := range c.Metadata {
-		row := &c.Metadata[i]
+		row := c.Metadata[i]
 		if !requested[row.RatingKey] {
-			return nil, ErrUnavailable
+			continue
 		}
 		delete(requested, row.RatingKey)
 		for _, group := range row.CreditGroups() {
@@ -35,9 +36,7 @@ func (a API) Credits(ctx context.Context, s Server, keys []string) ([]Item, erro
 				}
 			}
 		}
+		out = append(out, row)
 	}
-	if len(requested) > 0 {
-		return nil, ErrUnavailable
-	}
-	return c.Metadata, nil
+	return out, nil
 }

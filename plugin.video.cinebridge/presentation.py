@@ -61,11 +61,43 @@ def scores(entry):
 def badges(row, series):
     values = scores(row)
     from_series = False
-    if not values and series and series != row:
-        values = scores(series)
-        from_series = bool(values)
-    return [{"icon": "pb-" + icon + ".png", "title": value, "series": from_series}
-            for icon, value in values.values()]
+    own_user = "user" in values
+    has_critic = any(k != "user" for k in values)
+    if not has_critic and series and series != row:
+        series_values = scores(series)
+        if series_values:
+            user = values.get("user")
+            values = dict(series_values)
+            if user:
+                values["user"] = user
+            from_series = True
+    return [{"icon": "pb-" + icon + ".png", "title": value, "series": from_series and not (key == "user" and own_user)}
+            for key, (icon, value) in values.items()]
+
+
+def dynamic_range(media):
+    if not media:
+        return ""
+    dr = media.get("dynamicRange") or ""
+    if dr:
+        return dr
+    for s in media.get("streams") or []:
+        if s.get("streamType") != 1:
+            continue
+        label = (s.get("displayTitle") or "").lower()
+        trc = (s.get("colorTrc") or "").lower()
+        if s.get("DOVIPresent") or (s.get("DOVIProfile") or 0) > 0 or "dovi" in label or "dolby vision" in label:
+            return "Dolby Vision"
+        if "hdr10+" in label:
+            return "HDR10+"
+        if trc == "arib-std-b67" or "hlg" in label:
+            return "HLG"
+        if "hdr10" in label:
+            return "HDR10"
+        if trc == "smpte2084" or "hdr" in label:
+            return "HDR"
+        return ""
+    return ""
 
 
 def quality(media):
@@ -73,7 +105,7 @@ def quality(media):
     resolution = ("uhd" if width >= 3800 or height >= 2160 else "fhd" if width >= 1920 or height >= 1080
                   else "hd" if width >= 1280 or height >= 720 else "")
     dynamic = {"Dolby Vision": "dv", "HDR10+": "hdrplus", "HDR10": "hdr10",
-               "HDR": "hdr", "HLG": "hlg"}.get(media.get("dynamicRange"), "")
+               "HDR": "hdr", "HLG": "hlg"}.get(dynamic_range(media), "")
     return tuple("pb-" + value + ".png" if value else "" for value in (resolution, dynamic))
 
 
@@ -342,7 +374,7 @@ def version_label(v):
         parts.append("720p")
     elif height:
         parts.append(f"{height}p")
-    dr = v.get("dynamicRange") or ""
+    dr = dynamic_range(v)
     if dr:
         parts.append("DV" if dr == "Dolby Vision" else dr)
     bitrate = int(v.get("bitrate") or 0)
@@ -359,17 +391,18 @@ def version_label(v):
     return "  ·  ".join(parts) if parts else f"#{v.get('id', '')}"
 
 
-def media_info_sheet(row, versions=None):
+def media_info_sheet(row, versions=None, version_id=None):
     """Compose a concise multi-line technical specification sheet for the info modal."""
     lines = []
     vs = list(versions or row.get("Media") or [])
     if vs:
-        v = vs[0]
+        v = next((x for x in vs if version_id and str(x.get("id")) == str(version_id)), None) or vs[0]
         vparts = []
         if v.get("width") and v.get("height"):
             vparts.append(f"{v['width']} × {v['height']}")
-        if v.get("dynamicRange"):
-            vparts.append(v["dynamicRange"])
+        dr = dynamic_range(v)
+        if dr:
+            vparts.append(dr)
         vc = (v.get("videoCodec") or "").upper()
         if vc:
             vparts.append({"H265": "HEVC", "H264": "H.264"}.get(vc, vc))

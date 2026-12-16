@@ -399,14 +399,18 @@ type Extra struct {
 }
 
 type Version struct {
-	ID         string   `json:"id"`
-	Container  string   `json:"container,omitempty"`
-	VideoCodec string   `json:"videoCodec,omitempty"`
-	AudioCodec string   `json:"audioCodec,omitempty"`
-	Width      int      `json:"width,omitempty"`
-	Height     int      `json:"height,omitempty"`
-	Bitrate    int      `json:"bitrate,omitempty"`
-	Streams    []Stream `json:"streams,omitempty"`
+	ID            string   `json:"id"`
+	Container     string   `json:"container,omitempty"`
+	VideoCodec    string   `json:"videoCodec,omitempty"`
+	AudioCodec    string   `json:"audioCodec,omitempty"`
+	AudioProfile  string   `json:"audioProfile,omitempty"`
+	AudioChannels FlexInt  `json:"audioChannels,omitempty"`
+	DynamicRange  string   `json:"dynamicRange,omitempty"`
+	DVProfile     FlexInt  `json:"dvProfile,omitempty"`
+	Width         int      `json:"width,omitempty"`
+	Height        int      `json:"height,omitempty"`
+	Bitrate       int      `json:"bitrate,omitempty"`
+	Streams       []Stream `json:"streams,omitempty"`
 }
 
 type PlaybackDetails struct {

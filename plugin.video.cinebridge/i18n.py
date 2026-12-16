@@ -135,6 +135,12 @@ _EN = {
     "网络连接失败，请检查网络。": "Network error. Check your connection.",
     "授权文件损坏，请重新登录。": "Sign-in file is damaged. Please sign in again.",
     "当前内容不支持此操作。": "Not supported for this item.",
+    "观看状态已保存，本地缓存稍后更新。": "Watched status saved; the local cache will update later.",
+    "已保存，本地缓存稍后更新。": "Saved; the local cache will update later.",
+    "当前有任务正在执行，请稍后再试。": "Another task is in progress. Please try again shortly.",
+    "内容已变化，请重试。": "Content changed. Please retry.",
+    "请求参数无效。": "Invalid request.",
+    "操作已取消。": "Action cancelled.",
     "换一部": "Shuffle again",
 }
 

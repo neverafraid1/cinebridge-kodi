@@ -13,6 +13,7 @@ type details struct {
 	Ratings                          []media.Rating
 	RatingImage, AudienceRatingImage string
 	Media                            []media.MediaInfo
+	ClearLogo                        string `json:"ClearLogo,omitempty"`
 }
 type creditSet struct{ Role, GuestStar, Director, Writer, Producer []media.Person }
 
@@ -27,6 +28,9 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []m
 		return err
 	}
 	defer add.Close()
+	if scope == "" || server == "" {
+		return ErrMissing
+	}
 	for _, i := range items {
 		work := i.RatingKey
 		switch i.Type {
@@ -36,10 +40,10 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []m
 			work = i.GrandparentRatingKey
 		case "movie", "show":
 		default:
-			return ErrMissing
+			continue
 		}
-		if scope == "" || server == "" || work == "" || i.RatingKey == "" {
-			return ErrMissing
+		if work == "" || i.RatingKey == "" {
+			continue
 		}
 		data, e := json.Marshal(creditSet{i.Role, i.GuestStar, i.Director, i.Writer, i.Producer})
 		if e != nil {
@@ -62,7 +66,7 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []m
 				}
 			}
 		}
-		extra, e := json.Marshal(details{i.Ratings, i.RatingImage, i.AudienceRatingImage, i.Media})
+		extra, e := json.Marshal(details{i.Ratings, i.RatingImage, i.AudienceRatingImage, i.Media, i.ClearLogo})
 		if e != nil {
 			return e
 		}
@@ -118,9 +122,20 @@ func (s *Store) AttachCredits(ctx context.Context, scope, server string, items [
 		for _, j := range idxs {
 			i := &items[j]
 			i.FullCredits = true
-			i.Ratings, i.RatingImage, i.AudienceRatingImage = d.Ratings, d.RatingImage, d.AudienceRatingImage
+			if len(d.Ratings) > 0 {
+				i.Ratings = d.Ratings
+			}
+			if d.RatingImage != "" {
+				i.RatingImage = d.RatingImage
+			}
+			if d.AudienceRatingImage != "" {
+				i.AudienceRatingImage = d.AudienceRatingImage
+			}
 			if len(d.Media) > 0 {
 				i.Media = d.Media
+			}
+			if i.ClearLogo == "" && d.ClearLogo != "" {
+				i.ClearLogo = d.ClearLogo
 			}
 			i.Role, i.GuestStar, i.Director, i.Writer, i.Producer = c.Role, c.GuestStar, c.Director, c.Writer, c.Producer
 		}
@@ -129,10 +144,10 @@ func (s *Store) AttachCredits(ctx context.Context, scope, server string, items [
 }
 
 func (s *Store) MissingCredits(ctx context.Context, scope, server, kind, section string) ([]string, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT i.rating_key FROM lists l CROSS JOIN items i USING(scope,server,kind,key,generation)
+	rows, err := s.read.QueryContext(ctx, `SELECT DISTINCT i.rating_key FROM lists l CROSS JOIN items i USING(scope,server,kind,key,generation)
  LEFT JOIN credit_items c USING(scope,server,rating_key)
  WHERE l.scope=? AND l.server=? AND l.kind=? AND l.section=? AND
- (c.updated IS NULL OR c.updated<>coalesce(i.data->>'updatedAt',0))`, scope, server, kind, section)
+ (c.updated IS NULL OR c.updated<coalesce(i.data->>'updatedAt',0))`, scope, server, kind, section)
 	if err != nil {
 		return nil, err
 	}

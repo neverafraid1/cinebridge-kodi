@@ -30,6 +30,7 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 	var srv media.Server
 	var paths []string
 	var batch *posters.Batch
+	var consecFail int
 	// Sleep until a server, completed sync or setting change supplies work.
 	var tick <-chan time.Time
 	var next time.Time
@@ -60,6 +61,7 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 		next = time.Now().Add(time.Second)
 		if batch == nil {
 			refresh = false
+			consecFail = 0
 			src, err := p.db.PosterPaths(ctx, s.Scope, s.LastServer)
 			if err != nil {
 				continue
@@ -95,9 +97,16 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 			}
 			paths = paths[1:]
 			if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
-				if errors.Is(err, posters.ErrSpace) || errors.Is(err, media.ErrUnavailable) || errors.Is(err, media.ErrUnauthorized) {
+				if errors.Is(err, posters.ErrSpace) || errors.Is(err, media.ErrUnauthorized) {
 					paths = nil
+				} else if errors.Is(err, media.ErrUnavailable) {
+					consecFail++
+					if consecFail >= 5 {
+						paths = nil
+					}
 				}
+			} else {
+				consecFail = 0
 			}
 			break
 		}

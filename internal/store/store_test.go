@@ -442,3 +442,81 @@ func TestRelated(t *testing.T) {
 		t.Fatalf("expected ErrMissing in online-only mode, got %v", err)
 	}
 }
+
+func TestWatchStatePropagationUHDFilterAndUnicodeJumpBucket(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.SaveLibraries(ctx, "a", "s", "Srv", []media.Section{
+		{Key: "1", Type: "movie", Title: "Movies"},
+		{Key: "2", Type: "show", Title: "Shows"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 1. Multi-version UHD filter + trailing Unicode jump bucket
+	ml := List{Scope: "a", Server: "s", Section: "1", Kind: "movie", Key: "1"}
+	scan, err := db.Begin(ctx, ml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Append(ctx, scan, []media.Item{
+		{RatingKey: "m1", Type: "movie", Title: "Alpha", TitleSort: "alpha", Media: []media.MediaInfo{{Height: 1080}, {Height: 2160}}},
+		{RatingKey: "m2", Type: "movie", Title: "白夜行", TitleSort: "白夜行", Media: []media.MediaInfo{{Height: 1080}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	uhd, err := db.QueryPage(ctx, ml, media.Query{Kind: "movie", Key: "1", Filter: "uhd", Size: 10})
+	if err != nil || len(uhd.Items) != 1 || uhd.Items[0].RatingKey != "m1" {
+		t.Fatalf("uhd filter did not match Media[1]: %+v err=%v", uhd.Items, err)
+	}
+	letters, total, err := db.JumpIndex(ctx, ml, media.Query{Kind: "movie", Key: "1"})
+	if err != nil || total != 2 || len(letters) != 2 || letters[0].Key != "A" || letters[1].Key != "…" {
+		t.Fatalf("expected A then trailing … bucket: letters=%+v total=%d err=%v", letters, total, err)
+	}
+
+	// 2. Episode watch-state propagation updates parent season & grandparent show viewedLeafCount
+	flex := func(v int) *media.FlexInt { x := media.FlexInt(v); return &x }
+	for _, entry := range []struct {
+		l    List
+		item media.Item
+	}{
+		{List{Scope: "a", Server: "s", Section: "2", Kind: "show", Key: "2"}, media.Item{RatingKey: "100", Type: "show", Title: "Show", LeafCount: flex(2), ViewedLeafCount: flex(0)}},
+		{List{Scope: "a", Server: "s", Section: "2", Kind: "season", Key: "100"}, media.Item{RatingKey: "101", Type: "season", ParentRatingKey: "100", LeafCount: flex(2), ViewedLeafCount: flex(0)}},
+		{List{Scope: "a", Server: "s", Section: "2", Kind: "episode", Key: "101"}, media.Item{RatingKey: "102", Type: "episode", ParentRatingKey: "101", GrandparentRatingKey: "100", ViewCount: 0}},
+	} {
+		g, e := db.Begin(ctx, entry.l)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = db.Append(ctx, g, []media.Item{entry.item}); e != nil {
+			t.Fatal(e)
+		}
+		if e = db.Finish(ctx, g); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if err = db.UpdateWatchState(ctx, "a", "s", "102", progress.Snapshot{Count: 1}); err != nil {
+		t.Fatal(err)
+	}
+	season, err := db.Item(ctx, "a", "s", "101")
+	if err != nil || season.ViewedLeafCount == nil || int(*season.ViewedLeafCount) != 1 {
+		t.Fatalf("season viewedLeafCount not incremented: %+v err=%v", season, err)
+	}
+	show, err := db.Item(ctx, "a", "s", "100")
+	if err != nil || show.ViewedLeafCount == nil || int(*show.ViewedLeafCount) != 1 {
+		t.Fatalf("show viewedLeafCount not incremented: %+v err=%v", show, err)
+	}
+	if err = db.UpdateWatchState(ctx, "a", "s", "102", progress.Snapshot{Count: 0}); err != nil {
+		t.Fatal(err)
+	}
+	show, err = db.Item(ctx, "a", "s", "100")
+	if err != nil || show.ViewedLeafCount == nil || int(*show.ViewedLeafCount) != 0 {
+		t.Fatalf("show viewedLeafCount not decremented: %+v err=%v", show, err)
+	}
+}

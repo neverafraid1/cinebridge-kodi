@@ -55,7 +55,11 @@ func save(path string, s session) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	invalidateSessionCache(path)
+	return nil
 }
 
 func run(ctx context.Context, dir string, output io.Writer) string {

@@ -35,6 +35,42 @@ func TestDiscoveryIsolation(t *testing.T) {
 	}
 }
 
+func TestDiscoveryStaleWhileRevalidate(t *testing.T) {
+	var c discovery
+	ctx := context.Background()
+	initial := []media.Server{{ClientIdentifier: "s1", Name: "v1"}}
+	updated := []media.Server{{ClientIdentifier: "s1", Name: "v2"}}
+	rows, err := c.loadWithRefresh(ctx, "acct", false, func() ([]media.Server, error) { return initial, nil }, nil)
+	if err != nil || len(rows) != 1 || rows[0].Name != "v1" {
+		t.Fatal(rows, err)
+	}
+	// Expire soft TTL only; hard TTL still valid -> must return v1 immediately and refresh in background.
+	c.mu.Lock()
+	c.softUntil = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	rows, err = c.loadWithRefresh(ctx, "acct", false,
+		func() ([]media.Server, error) { t.Error("foreground fetch called during SWR"); return nil, media.ErrUnavailable },
+		func(context.Context) ([]media.Server, error) { close(started); <-release; defer close(done); return updated, nil },
+	)
+	if err != nil || len(rows) != 1 || rows[0].Name != "v1" {
+		t.Fatal("stale read did not return cached value immediately:", rows, err)
+	}
+	<-started
+	close(release)
+	<-done
+	// Wait briefly for goroutine to commit new cache value.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		rows, err = c.loadWithRefresh(ctx, "acct", false, func() ([]media.Server, error) { return nil, media.ErrUnavailable }, nil)
+		if err == nil && len(rows) == 1 && rows[0].Name == "v2" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("background SWR did not update cached servers")
+}
+
 func TestRecoverDamagedSession(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.json")
@@ -96,5 +132,95 @@ func TestImageEviction(t *testing.T) {
 	}
 	if len(p.images) != 20000 || p.order.Len() != 20000 {
 		t.Fatal("unbounded image cache")
+	}
+}
+
+func TestDiscoverySWRTransientBackoffAndUnauthorizedClear(t *testing.T) {
+	c := discovery{parent: context.Background()}
+	initial := []media.Server{{ClientIdentifier: "s1", Name: "v1"}}
+	if _, err := c.loadWithRefresh(context.Background(), "acct", false, func() ([]media.Server, error) { return initial, nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Expire soft TTL -> transient bgFetch failure should set backoff and avoid request storms.
+	c.mu.Lock()
+	c.softUntil = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+	calls := 0
+	done := make(chan struct{})
+	rows, err := c.loadWithRefresh(context.Background(), "acct", false,
+		func() ([]media.Server, error) { t.Error("unexpected foreground fetch"); return nil, media.ErrUnavailable },
+		func(context.Context) ([]media.Server, error) {
+			calls++
+			defer close(done)
+			return nil, media.ErrUnavailable
+		},
+	)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	<-done
+	// Wait for bgFetch goroutine to commit backoff softUntil in future.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		ready := c.bgCancel == nil && time.Now().Before(c.softUntil)
+		c.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Second read during backoff must NOT spawn another bgFetch.
+	_, err = c.loadWithRefresh(context.Background(), "acct", false,
+		func() ([]media.Server, error) { return nil, media.ErrUnavailable },
+		func(context.Context) ([]media.Server, error) { calls++; return nil, media.ErrUnavailable },
+	)
+	if err != nil || calls != 1 {
+		t.Fatalf("expected backoff to suppress second bgFetch: calls=%d err=%v", calls, err)
+	}
+	// ErrUnauthorized in bgFetch must clear cached servers.
+	c.mu.Lock()
+	c.softUntil = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+	done401 := make(chan struct{})
+	_, _ = c.loadWithRefresh(context.Background(), "acct", false,
+		func() ([]media.Server, error) { return nil, media.ErrUnavailable },
+		func(context.Context) ([]media.Server, error) { defer close(done401); return nil, media.ErrUnauthorized },
+	)
+	<-done401
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		cleared := c.bgCancel == nil && c.scope == "" && len(c.servers) == 0
+		c.mu.Unlock()
+		if cleared {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("ErrUnauthorized during bgFetch did not clear discovery cache")
+}
+
+func TestProviderPoolReusesAndResets(t *testing.T) {
+	resetProviders()
+	defer resetProviders()
+	p1, err := openProvider(session{Provider: "plex", ClientID: "cid-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := openProvider(session{Provider: "plex", ClientID: "cid-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 != p2 {
+		t.Fatal("expected pooled provider reuse for identical (kind, clientID)")
+	}
+	resetProviders()
+	p3, err := openProvider(session{Provider: "plex", ClientID: "cid-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p3 == p1 {
+		t.Fatal("expected resetProviders() to evict cached provider")
 	}
 }
