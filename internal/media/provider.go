@@ -19,25 +19,22 @@ type Catalogue interface {
 	Collections(ctx context.Context, s Server, kind, key string, start, size int) (Page, error)
 	Playlists(ctx context.Context, s Server, kind, key string, start, size int) (Page, error)
 	ItemDetails(ctx context.Context, s Server, key string) (Item, error)
-	Avatar(ctx context.Context, token string) (io.ReadCloser, error)
+	Avatar(ctx context.Context, s Server, accountToken string) (io.ReadCloser, error)
 }
 
 // Playback defines direct media streaming, artwork/subtitle proxying, and
 // playback state synchronization operations.
 type Playback interface {
 	PlaybackDetails(ctx context.Context, s Server, key string) (PlaybackDetails, error)
-	Part(ctx context.Context, s Server, key string, id int64) (string, error)
+	SelectPlayback(ctx context.Context, s Server, key, version string) (PlaybackDetails, string, []Subtitle, error)
 	OpenPart(ctx context.Context, s Server, part, method, byteRange string) (*http.Response, error)
-	Subtitles(ctx context.Context, s Server, key string, id int64) ([]Subtitle, error)
 	OpenSubtitle(ctx context.Context, s Server, subtitle, method string) (*http.Response, error)
-	SelectPlayback(ctx context.Context, s Server, key string, id int64) (PlaybackDetails, string, []Subtitle, error)
 	OpenImage(ctx context.Context, s Server, image, method string) (*http.Response, error)
 	Timeline(ctx context.Context, s Server, key, state string, offset, duration int64) error
 	MarkWatched(ctx context.Context, s Server, key string, watched bool) error
 	SetRating(ctx context.Context, s Server, key string, rating int) error
 	ValidImagePath(imagePath string) bool
 	IsPosterPath(imagePath string) bool
-	IsLogoPath(imagePath string) bool
 }
 
 // Provider is the full backend contract implemented by each media server

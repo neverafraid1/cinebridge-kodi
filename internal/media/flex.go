@@ -119,3 +119,29 @@ func (f *FlexBool) UnmarshalJSON(data []byte) error {
 	*f = FlexBool(b)
 	return nil
 }
+
+// FlexString unmarshals JSON strings or integers into string (e.g. Plex
+// numeric version IDs and Emby hex/UUID MediaSource IDs).
+type FlexString string
+
+func (f *FlexString) UnmarshalJSON(data []byte) error {
+	raw := bytes.TrimSpace(data)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		*f = ""
+		return nil
+	}
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return err
+		}
+		*f = FlexString(s)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return err
+	}
+	*f = FlexString(strconv.FormatInt(n, 10))
+	return nil
+}

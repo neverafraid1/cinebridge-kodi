@@ -10,21 +10,77 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
 
+type verifiedEndpoint struct {
+	base  string
+	until time.Time
+}
+
+type endpointCache struct {
+	mu    sync.RWMutex
+	items map[string]verifiedEndpoint
+}
+
+func (c *endpointCache) get(id string) string {
+	if c == nil || id == "" {
+		return ""
+	}
+	c.mu.RLock()
+	e, ok := c.items[id]
+	c.mu.RUnlock()
+	if ok && time.Now().Before(e.until) {
+		return e.base
+	}
+	return ""
+}
+
+func (c *endpointCache) set(id, base string) {
+	if c == nil || id == "" || base == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.items == nil {
+		c.items = make(map[string]verifiedEndpoint)
+	}
+	c.items[id] = verifiedEndpoint{base: base, until: time.Now().Add(3 * time.Minute)}
+	c.mu.Unlock()
+}
+
+func (c *endpointCache) drop(id, base string) {
+	if c == nil || id == "" {
+		return
+	}
+	c.mu.Lock()
+	if e, ok := c.items[id]; ok && (base == "" || e.base == base) {
+		delete(c.items, id)
+	}
+	c.mu.Unlock()
+}
+
 type API struct {
 	id, resources string
 	http          *http.Client
+	verified      *endpointCache
 }
 
 func httpClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 32
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
 	// Go would otherwise forward custom X-Plex-* headers on redirects.
-	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func identify(req *http.Request, id string) {
@@ -35,7 +91,12 @@ func identify(req *http.Request, id string) {
 }
 
 func NewAPI(id string) API {
-	return API{id, "https://clients.plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1", httpClient()}
+	return API{
+		id:        id,
+		resources: "https://clients.plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
+		http:      httpClient(),
+		verified:  &endpointCache{},
+	}
 }
 
 var errNotFound = errors.New("not found")
@@ -165,6 +226,27 @@ type container struct {
 	Title1, Title2          string
 }
 
+func (a API) orderedEndpoints(s Server) []string {
+	all := endpoints(s)
+	cached := a.verified.get(s.ClientIdentifier)
+	if cached == "" || len(all) <= 1 {
+		return all
+	}
+	for i, base := range all {
+		if base == cached {
+			if i > 0 {
+				reordered := make([]string, 0, len(all))
+				reordered = append(reordered, cached)
+				reordered = append(reordered, all[:i]...)
+				reordered = append(reordered, all[i+1:]...)
+				return reordered
+			}
+			return all
+		}
+	}
+	return all
+}
+
 // Only send a server's token after that endpoint has identified itself.
 func (a API) media(ctx context.Context, s Server, path string, page *Query) (*container, http.Header, error) {
 	if s.AccessToken == "" || s.ClientIdentifier == "" {
@@ -172,17 +254,11 @@ func (a API) media(ctx context.Context, s Server, path string, page *Query) (*co
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
 		if ctx.Err() != nil {
 			break
 		}
-		attempt, stop := context.WithTimeout(ctx, 3*time.Second)
-		var identity struct {
-			MediaContainer struct{ MachineIdentifier string }
-		}
-		_, err := a.get(attempt, base+"/identity", "", &identity, nil)
-		stop()
-		if err != nil || identity.MediaContainer.MachineIdentifier != s.ClientIdentifier {
+		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
 		var data struct{ MediaContainer *container }
@@ -192,11 +268,15 @@ func (a API) media(ctx context.Context, s Server, path string, page *Query) (*co
 			headers, err = a.get(ctx, base+"/library/sections", s.AccessToken, &data, nil)
 		}
 		if err == ErrUnauthorized || err == errNotFound {
+			if err == ErrUnauthorized {
+				a.verified.drop(s.ClientIdentifier, base)
+			}
 			return nil, nil, err
 		}
 		if err == nil && data.MediaContainer != nil {
 			return data.MediaContainer, headers, nil
 		}
+		a.verified.drop(s.ClientIdentifier, base)
 	}
 	return nil, nil, ErrUnavailable
 }

@@ -10,6 +10,14 @@ import xbmcaddon
 import xbmcvfs
 
 
+class BackendError(Exception):
+    """Explicit non-OK status returned by the local Go backend."""
+
+    def __init__(self, status, message=""):
+        self.status = status or ""
+        super().__init__(message or self.status)
+
+
 def socket_path(profile):
     path = os.path.join(profile, "service.sock")
     if len(os.fsencode(path)) <= 100:
@@ -56,7 +64,10 @@ def call(action, *args, timeout=30, cancel=None):
         with connect(action, *args, cancel=cancel) as client:
             client.settimeout(timeout)
             with client.makefile("rb") as stream:
-                result = json.loads(stream.readline(8 * 1024 * 1024))
+                line = stream.readline(8 * 1024 * 1024)
+        if not line:
+            raise ConnectionResetError("backend closed connection")
+        result = json.loads(line)
         if result.get("status") != "overloaded":
             return result
     return result

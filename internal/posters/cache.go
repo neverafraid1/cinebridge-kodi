@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	Limit    = 512 << 20
-	Reserve  = 1 << 30
-	maxInput = 6 << 20
+	Limit     = 512 << 20
+	LogoLimit = 96 << 20
+	Reserve   = 1 << 30
+	maxInput  = 6 << 20
 )
 
 var ErrSpace = errors.New("poster space limit reached")
@@ -76,6 +77,23 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) error {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
+	}
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil || uint64(st.Bavail)*uint64(st.Bsize) <= Reserve+uint64(len(data)) {
+		return ErrSpace
+	}
+	var used int64
+	_ = filepath.WalkDir(c.logos, func(_ string, d fs.DirEntry, e error) error {
+		if e != nil || d.IsDir() {
+			return nil
+		}
+		if info, ie := d.Info(); ie == nil {
+			used += blocks(info.Size())
+		}
+		return nil
+	})
+	if used+blocks(int64(len(data))) > LogoLimit {
+		return ErrSpace
 	}
 	tmp, err := os.CreateTemp(dir, ".partial-")
 	if err != nil {
@@ -220,25 +238,48 @@ func thumbnail(r io.Reader) ([]byte, error) {
 }
 
 // Avatar shares the account's logout cleanup, outside any library's eviction set.
-func (c *Cache) Avatar(ctx context.Context, scope string, fetch func(context.Context) (io.ReadCloser, error)) string {
+func (c *Cache) Avatar(ctx context.Context, scope string, fetch func(context.Context) (io.ReadCloser, error)) (string, error) {
 	if scope == "" {
-		return ""
+		return "", fs.ErrInvalid
 	}
 	const id = "00000000000000000000000000000000"
 	path := c.Path(scope, "account", id)
-	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
-		return path
+	stale := false
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+		if time.Since(info.ModTime()) < 24*time.Hour {
+			return path, nil
+		}
+		stale = true
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	r, err := fetch(ctx)
 	if err != nil {
-		return ""
+		if stale {
+			return path, nil
+		}
+		return "", err
 	}
 	defer r.Close()
-	b := Batch{dir: filepath.Dir(path)}
-	if os.MkdirAll(b.dir, 0700) != nil || b.Save(ctx, id, r) != nil {
-		return ""
+	data, err := thumbnail(r)
+	if err != nil {
+		return "", err
 	}
-	return path
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".partial-")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	_, e := tmp.Write(data)
+	if err = errors.Join(e, tmp.Close(), ctx.Err()); err != nil {
+		return "", err
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return "", err
+	}
+	return path, nil
 }

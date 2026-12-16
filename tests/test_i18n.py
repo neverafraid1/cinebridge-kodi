@@ -18,7 +18,7 @@ class Language(unittest.TestCase):
             self.assertEqual(module.tr("退出登录"), "Sign out")
             language[0] = "zh"
             self.assertEqual(module.tr("退出登录"), "退出登录")
-            for filename in ("default.py", "service.py", "cinema.py", "presentation.py"):
+            for filename in ("default.py", "service.py", "cinema.py", "presentation.py", "overlay.py"):
                 tree = ast.parse((root / filename).read_text())
                 used = {n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call)
                         and isinstance(n.func, ast.Name) and n.func.id == "tr"

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	plexapi "github.com/cplieger/plexapi/v3"
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
 
 func validKey(key string) bool {
@@ -52,6 +52,8 @@ func queryPath(q Query) string {
 		values.Set("unwatched", "0")
 	case "progress":
 		values.Set("inProgress", "1")
+	case "uhd":
+		values.Set("videoResolution", "4k")
 	default:
 		return ""
 	}
@@ -95,34 +97,46 @@ func (a API) FirstCharacters(ctx context.Context, s Server, q Query) ([]JumpLett
 		values.Set("unwatched", "0")
 	case "progress":
 		values.Set("inProgress", "1")
+	case "uhd":
+		values.Set("videoResolution", "4k")
 	}
 	suffix := ""
 	if len(values) > 0 {
 		suffix = "?" + values.Encode()
 	}
 	path := "/library/sections/" + q.Key + "/firstCharacter" + suffix
-	var v struct {
+	type fcResp struct {
 		MediaContainer *struct {
 			Directory []struct {
-				Key   string          `json:"key"`
-				Title string          `json:"title"`
-				Size  plexapi.FlexInt `json:"size"`
+				Key   string        `json:"key"`
+				Title string        `json:"title"`
+				Size  media.FlexInt `json:"size"`
 			} `json:"Directory"`
 		}
 	}
+	var v fcResp
 	found := false
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
-		_, err := a.get(ctx, base+path, s.AccessToken, &v, nil)
-		if err == ErrUnauthorized {
+		var cand fcResp
+		_, err := a.get(ctx, base+path, s.AccessToken, &cand, nil)
+		if err == ErrUnauthorized || err == errNotFound {
+			if err == ErrUnauthorized {
+				a.verified.drop(s.ClientIdentifier, base)
+			}
 			return nil, 0, err
 		}
-		if err == nil && v.MediaContainer != nil {
+		if err == nil && cand.MediaContainer != nil {
+			v = cand
 			found = true
 			break
 		}
+		a.verified.drop(s.ClientIdentifier, base)
 	}
 	if !found {
 		return nil, 0, ErrUnavailable
@@ -159,26 +173,36 @@ func (a API) Related(ctx context.Context, s Server, key string, limit int) (Page
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	path := "/library/metadata/" + key + "/related?count=" + strconv.Itoa(limit)
-	var v struct {
+	type relResp struct {
 		MediaContainer *struct {
 			Hub []struct {
 				Metadata []Item `json:"Metadata"`
 			} `json:"Hub"`
 		}
 	}
+	var v relResp
 	found := false
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
-		_, err := a.get(ctx, base+path, s.AccessToken, &v, nil)
-		if err == ErrUnauthorized {
+		var cand relResp
+		_, err := a.get(ctx, base+path, s.AccessToken, &cand, nil)
+		if err == ErrUnauthorized || err == errNotFound {
+			if err == ErrUnauthorized {
+				a.verified.drop(s.ClientIdentifier, base)
+			}
 			return Page{}, err
 		}
-		if err == nil && v.MediaContainer != nil {
+		if err == nil && cand.MediaContainer != nil {
+			v = cand
 			found = true
 			break
 		}
+		a.verified.drop(s.ClientIdentifier, base)
 	}
 	if !found {
 		return Page{}, ErrUnavailable

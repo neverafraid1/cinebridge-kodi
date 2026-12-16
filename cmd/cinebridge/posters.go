@@ -112,8 +112,8 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 
 func (p *player) savePoster(ctx context.Context, api imageSource, srv media.Server, batch *posters.Batch, id, path string) error {
 	select {
-	case p.imageSlots <- struct{}{}:
-		defer func() { <-p.imageSlots }()
+	case p.bgSlots <- struct{}{}:
+		defer func() { <-p.bgSlots }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}

@@ -52,7 +52,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	uri := (&url.URL{Scheme: "file", Path: absolute}).String()
-	db, err := sql.Open("sqlite", uri+"?_pragma=busy_timeout(5000)&_pragma=secure_delete(ON)")
+	db, err := sql.Open("sqlite", uri+"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(FAST)")
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +60,12 @@ func Open(dir string) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	schema := `PRAGMA journal_mode=WAL;
- PRAGMA secure_delete=ON;
+ PRAGMA synchronous=NORMAL;
+ PRAGMA temp_store=MEMORY;
+ PRAGMA cache_size=-16000;
  CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
+ CREATE INDEX IF NOT EXISTS lists_section ON lists(scope,server,kind,section);
+ CREATE TABLE IF NOT EXISTS pending_scans (generation TEXT PRIMARY KEY);
  CREATE TABLE IF NOT EXISTS items (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(scope,server,kind,key,generation,position));
  CREATE INDEX IF NOT EXISTS items_rating ON items(scope,server,rating_key);
  CREATE TABLE IF NOT EXISTS catalogue(scope TEXT NOT NULL, server TEXT NOT NULL, name TEXT NOT NULL, sections BLOB NOT NULL, PRIMARY KEY(scope,server));
@@ -78,15 +82,25 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	// A previous process may have stopped while writing a replacement list.
-	_, err = db.ExecContext(ctx, `DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`)
-	if err != nil {
+	// Only scan for orphaned staging rows if a previous write scan was interrupted.
+	var pending int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM pending_scans`).Scan(&pending); err != nil {
 		db.Close()
 		return nil, err
 	}
+	if pending > 0 {
+		if _, err = db.ExecContext(ctx, `DELETE FROM items WHERE generation IN (SELECT generation FROM pending_scans) AND NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err = db.ExecContext(ctx, `DELETE FROM pending_scans`); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	// One writer, bounded read-only snapshots. No reader queues behind a
 	// long catalogue import, even during list replacement.
-	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)")
+	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)")
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -135,10 +149,18 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 		return err
 	}
 	defer stmt.Close()
+	mark, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO pending_scans(generation) VALUES(?)`)
+	if err != nil {
+		return err
+	}
+	defer mark.Close()
 	for _, batch := range batches {
 		scan := batch.Scan
 		if scan == nil || !valid(scan.list) {
 			return errors.New("invalid scan")
+		}
+		if _, e := mark.ExecContext(ctx, scan.generation); e != nil {
+			return e
 		}
 		for i, item := range batch.Items {
 			data, e := json.Marshal(item)
@@ -161,32 +183,98 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 }
 
 func (s *Store) Finish(ctx context.Context, scan *Scan) error {
-	if scan == nil || !valid(scan.list) {
-		return errors.New("invalid scan")
+	return s.FinishBatch(ctx, []*Scan{scan})
+}
+
+// FinishBatch commits multiple staged lists in chunked transactions instead of
+// issuing one fsync per show or season during bulk sync.
+func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
+	if len(scans) == 0 {
+		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	const chunk = 500
+	now := time.Now().Unix()
+	for i := 0; i < len(scans); i += chunk {
+		part := scans[i:min(i+chunk, len(scans))]
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		upsert, err := tx.PrepareContext(ctx, `INSERT INTO lists VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,server,kind,key) DO UPDATE SET generation=excluded.generation,count=excluded.count,updated=excluded.updated,section=excluded.section`)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		clean, err := tx.PrepareContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation<>?`)
+		if err != nil {
+			upsert.Close()
+			tx.Rollback()
+			return err
+		}
+		unmark, err := tx.PrepareContext(ctx, `DELETE FROM pending_scans WHERE generation=?`)
+		if err != nil {
+			clean.Close()
+			upsert.Close()
+			tx.Rollback()
+			return err
+		}
+		for _, scan := range part {
+			if scan == nil || !valid(scan.list) {
+				unmark.Close()
+				clean.Close()
+				upsert.Close()
+				tx.Rollback()
+				return errors.New("invalid scan")
+			}
+			l := scan.list
+			if _, err = upsert.ExecContext(ctx, l.Scope, l.Server, l.Kind, l.Key, scan.generation, scan.count, now, l.Section); err != nil {
+				unmark.Close()
+				clean.Close()
+				upsert.Close()
+				tx.Rollback()
+				return err
+			}
+			if _, err = clean.ExecContext(ctx, l.Scope, l.Server, l.Kind, l.Key, scan.generation); err != nil {
+				unmark.Close()
+				clean.Close()
+				upsert.Close()
+				tx.Rollback()
+				return err
+			}
+			if _, err = unmark.ExecContext(ctx, scan.generation); err != nil {
+				unmark.Close()
+				clean.Close()
+				upsert.Close()
+				tx.Rollback()
+				return err
+			}
+		}
+		unmark.Close()
+		clean.Close()
+		upsert.Close()
+		if err = tx.Commit(); err != nil {
+			return err
+		}
 	}
-	defer tx.Rollback()
-	l := scan.list
-	_, err = tx.ExecContext(ctx, `INSERT INTO lists VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,server,kind,key) DO UPDATE SET generation=excluded.generation,count=excluded.count,updated=excluded.updated,section=excluded.section`, l.Scope, l.Server, l.Kind, l.Key, scan.generation, scan.count, time.Now().Unix(), l.Section)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation<>?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 func (s *Store) Abort(ctx context.Context, scan *Scan) error {
 	if scan == nil {
 		return nil
 	}
 	l := scan.list
-	_, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_scans WHERE generation=?`, scan.generation); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *Store) Page(ctx context.Context, l List, start, size int) (media.Page, error) {
 	return s.page(ctx, l, start, size, "")
@@ -348,8 +436,35 @@ func (s *Store) FinishSection(ctx context.Context, scope, server, section, marke
 		}
 	}
 	stmt.Close()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.section=? AND NOT EXISTS (SELECT 1 FROM current_scan WHERE current_scan.kind=lists.kind AND current_scan.key=lists.key))`, scope, server, section); err != nil {
+	rows, err := tx.QueryContext(ctx, `SELECT kind, key FROM lists WHERE scope=? AND server=? AND section=? AND NOT EXISTS (SELECT 1 FROM current_scan WHERE current_scan.kind=lists.kind AND current_scan.key=lists.key)`, scope, server, section)
+	if err != nil {
 		return err
+	}
+	var stale []ListKey
+	for rows.Next() {
+		var lk ListKey
+		if err = rows.Scan(&lk.Kind, &lk.Key); err != nil {
+			rows.Close()
+			return err
+		}
+		stale = append(stale, lk)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		delItems, err := tx.PrepareContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=?`)
+		if err != nil {
+			return err
+		}
+		for _, lk := range stale {
+			if _, err = delItems.ExecContext(ctx, scope, server, lk.Kind, lk.Key); err != nil {
+				delItems.Close()
+				return err
+			}
+		}
+		delItems.Close()
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM lists WHERE scope=? AND server=? AND section=? AND NOT EXISTS (SELECT 1 FROM current_scan WHERE current_scan.kind=lists.kind AND current_scan.key=lists.key)`, scope, server, section); err != nil {
 		return err
@@ -448,8 +563,18 @@ func (s *Store) updateItems(ctx context.Context, scope, server, key string, chan
 }
 
 func (s *Store) ClearUncommitted(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_scans`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ForceSync clears only change markers, keeping the last complete catalogue readable.

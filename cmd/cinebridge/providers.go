@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"github.com/neverafraid1/cinebridge-kodi/internal/plex"
@@ -18,12 +17,4 @@ func openProvider(s session) (media.Provider, error) {
 	default:
 		return nil, fmt.Errorf("unsupported media provider: %s", s.Provider)
 	}
-}
-
-// validImagePath validates an artwork path against all registered providers.
-func validImagePath(p string) bool {
-	if p == "" || len(p) > 2048 || strings.Contains(p, "..") || strings.ContainsAny(p, "\r\n\x00") {
-		return false
-	}
-	return plex.ValidImagePath(p)
 }

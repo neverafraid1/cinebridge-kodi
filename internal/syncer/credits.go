@@ -7,13 +7,9 @@ import (
 	"time"
 )
 
-type CreditSource interface {
-	Credits(context.Context, media.Server, []string) ([]media.Item, error)
-}
-
 // Run after publishing lists, on a single cancellable worker. Prioritize
 // top-level titles before the much larger population of individual episodes.
-func SyncCredits(ctx context.Context, api CreditSource, db *store.Store, scope string, srv media.Server) error {
+func SyncCredits(ctx context.Context, api media.CreditSource, db *store.Store, scope string, srv media.Server) error {
 	server := srv.ClientIdentifier
 	selected, _, err := db.Selection(ctx, scope, server)
 	if err != nil || selected != nil && len(selected) == 0 {

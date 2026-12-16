@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,12 +52,15 @@ func (m *syncManager) stop() {
 	m.done = nil
 	m.scope = ""
 	m.server = ""
-	m.state = "idle"
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
 		<-done
 	}
+	m.mu.Lock()
+	m.state = "idle"
+	m.credits = ""
+	m.mu.Unlock()
 }
 func (m *syncManager) start(parent context.Context, s session) {
 	if s.Token == "" || s.Scope == "" || s.LastServer == "" {
@@ -79,6 +83,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 	m.scope = s.Scope
 	m.server = s.LastServer
 	m.state = "running"
+	m.credits = ""
 	m.lists, m.items = 0, 0
 	m.mu.Unlock()
 	go func() {
@@ -129,12 +134,14 @@ func (m *syncManager) start(parent context.Context, s session) {
 					if cs, ok := api.(media.CreditSource); ok {
 						err = syncer.SyncCredits(ctx, cs, m.db, s.Scope, server)
 					}
-					m.mu.Lock()
-					m.credits = "complete"
-					if err != nil {
-						m.credits = "error"
+					if ctx.Err() == nil {
+						m.mu.Lock()
+						m.credits = "complete"
+						if err != nil {
+							m.credits = "error"
+						}
+						m.mu.Unlock()
 					}
-					m.mu.Unlock()
 				}
 			}
 		}()
@@ -143,6 +150,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 		var batch map[string]bool
 		var deadline time.Time
 		retried := false
+		bootBackoff := 5 * time.Second
 		for ctx.Err() == nil {
 			m.mu.Lock()
 			m.state = "running"
@@ -167,6 +175,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 					}
 				}
 				if err == nil {
+					bootBackoff = 5 * time.Second
 					selected, _, e := m.db.Selection(ctx, s.Scope, s.LastServer)
 					err = e
 					if err == nil {
@@ -192,6 +201,9 @@ func (m *syncManager) start(parent context.Context, s session) {
 			if m.player != nil && stats.Lists > 0 {
 				m.player.wakePosters()
 			}
+			if ctx.Err() != nil {
+				return
+			}
 			m.mu.Lock()
 			m.lists, m.items = stats.Lists, stats.Items
 			if err != nil {
@@ -202,6 +214,26 @@ func (m *syncManager) start(parent context.Context, s session) {
 			m.mu.Unlock()
 			if batch == nil {
 				deadline = time.Now().Add(15 * time.Minute)
+			}
+			// Preserve pending deletion hints if a section was still refreshing.
+			if err != nil && batch != nil && strings.Contains(err.Error(), "refreshing") {
+				for sec, del := range batch {
+					if del {
+						events.add(media.LibraryEvent{Section: sec, Deleted: true})
+					}
+				}
+			}
+			// On cold boot before the server is reachable, retry with bounded backoff
+			// instead of sleeping 15 minutes without a WebSocket.
+			if err != nil && srv.ClientIdentifier == "" && !errors.Is(err, media.ErrUnauthorized) {
+				wait := bootBackoff
+				bootBackoff = min(bootBackoff*2, 5*time.Minute)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+					continue
+				}
 			}
 			// A scan can race Plex importing media. Retry this batch once;
 			// further failures wait for new events or the normal schedule.

@@ -82,35 +82,45 @@ func (s *Store) AttachCredits(ctx context.Context, scope, server string, items [
 	for _, i := range items {
 		args = append(args, i.RatingKey)
 	}
-	rows, err := s.read.QueryContext(ctx, `SELECT rating_key,data,details FROM credit_items JOIN credit_sets USING(scope,server,digest)
+	rows, err := s.read.QueryContext(ctx, `SELECT rating_key,digest,data,details FROM credit_items JOIN credit_sets USING(scope,server,digest)
  WHERE scope=? AND server=? AND rating_key IN (?`+strings.Repeat(",?", len(items)-1)+")", args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	// Memoize decoded credit sets by digest so a 50-episode page decodes shared cast once.
+	decoded := map[string]creditSet{}
+	byKey := make(map[string][]int, len(items))
+	for j := range items {
+		byKey[items[j].RatingKey] = append(byKey[items[j].RatingKey], j)
+	}
 	for rows.Next() {
 		var key string
-		var b, extra []byte
-		if err = rows.Scan(&key, &b, &extra); err != nil {
+		var digest, b, extra []byte
+		if err = rows.Scan(&key, &digest, &b, &extra); err != nil {
 			return err
 		}
-		for j := range items {
-			i := &items[j]
-			if i.RatingKey != key {
-				continue
-			}
-			var d details
-			if err = json.Unmarshal(extra, &d); err != nil {
+		idxs := byKey[key]
+		if len(idxs) == 0 {
+			continue
+		}
+		var d details
+		if err = json.Unmarshal(extra, &d); err != nil {
+			return err
+		}
+		c, ok := decoded[string(digest)]
+		if !ok {
+			if err = json.Unmarshal(b, &c); err != nil {
 				return err
 			}
+			decoded[string(digest)] = c
+		}
+		for _, j := range idxs {
+			i := &items[j]
 			i.FullCredits = true
 			i.Ratings, i.RatingImage, i.AudienceRatingImage = d.Ratings, d.RatingImage, d.AudienceRatingImage
 			if len(d.Media) > 0 {
 				i.Media = d.Media
-			}
-			var c creditSet
-			if err = json.Unmarshal(b, &c); err != nil {
-				return err
 			}
 			i.Role, i.GuestStar, i.Director, i.Writer, i.Producer = c.Role, c.GuestStar, c.Director, c.Writer, c.Producer
 		}

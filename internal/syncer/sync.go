@@ -71,7 +71,7 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			marker = fmt.Sprintf("%s/%d/%d/%d", sectionSchema, section.UpdatedAt, section.ScannedAt, section.ContentChangedAt)
 		}
 		forceFull := deleted || allDeleted
-		if delta, ok := src.(changeSource); ok && !forceFull {
+		if delta, ok := src.(media.ChangeSource); ok && !forceFull {
 			checkpoint, fullAt, oldMarker, e := db.DeltaState(ctx, scope, srv.ClientIdentifier, section.Key)
 			if e != nil {
 				return stats, e
@@ -127,7 +127,7 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			if observe != nil {
 				observe(stats)
 			}
-			if bulk, ok := src.(bulkSource); ok && current.kind == "show" && len(children) > 0 {
+			if bulk, ok := src.(media.BulkSource); ok && current.kind == "show" && len(children) > 0 {
 				seasons, e := bulkLists(ctx, bulk, db, scope, srv, section.Key, "season", children, &stats, observe)
 				if e == nil {
 					_, e = bulkLists(ctx, bulk, db, scope, srv, section.Key, "episode", seasons, &stats, observe)
@@ -222,13 +222,9 @@ func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan
 	}
 }
 
-type bulkSource interface {
-	BulkChildren(context.Context, media.Server, string, string, int, int) (media.Page, error)
-}
-
 // bulkLists stages a whole section's children in paged batches. The server's
 // type-specific listing avoids one HTTP request for every show and season.
-func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope string, srv media.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
+func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope string, srv media.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
 	scans := make(map[string]*store.Scan, len(parents))
 	for _, parent := range parents {
 		scan, err := db.Begin(ctx, store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: kind, Key: parent.key, Section: section})
@@ -288,10 +284,12 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 		}
 		start, size = page.Next, page.Size
 	}
+	allScans := make([]*store.Scan, 0, len(scans))
 	for _, scan := range scans {
-		if err := db.Finish(ctx, scan); err != nil {
-			return nil, err
-		}
+		allScans = append(allScans, scan)
+	}
+	if err := db.FinishBatch(ctx, allScans); err != nil {
+		return nil, err
 	}
 	stats.Lists += len(scans)
 	stats.Items += count
@@ -302,13 +300,9 @@ func bulkLists(ctx context.Context, src bulkSource, db *store.Store, scope strin
 	return children, nil
 }
 
-type changeSource interface {
-	Changes(context.Context, media.Server, string, string, int64) ([]media.Change, error)
-}
-
 // Incremental changes refresh only affected lists. A periodic full scan remains
 // necessary because deleted Plex items do not appear in an updated-at query.
-func incremental(ctx context.Context, delta changeSource, src Source, db *store.Store, scope string, srv media.Server, section media.Section, oldMarker, marker string, checkpoint int64, stats *Stats, observe func(Stats)) (bool, error) {
+func incremental(ctx context.Context, delta media.ChangeSource, src Source, db *store.Store, scope string, srv media.Server, section media.Section, oldMarker, marker string, checkpoint int64, stats *Stats, observe func(Stats)) (bool, error) {
 	kinds := []string{"movie"}
 	if section.Type == "show" {
 		kinds = []string{"show", "season", "episode"}

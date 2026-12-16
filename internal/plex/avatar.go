@@ -13,7 +13,7 @@ func avatarURL(u *url.URL) bool {
 
 // Avatar authenticates only the profile lookup. The public image and its
 // CDN redirect use a new request without account or server headers.
-func (a API) Avatar(ctx context.Context, token string) (io.ReadCloser, error) {
+func (a API) Avatar(ctx context.Context, _ Server, token string) (io.ReadCloser, error) {
 	var user struct{ Thumb string }
 	if token == "" {
 		return nil, ErrUnauthorized

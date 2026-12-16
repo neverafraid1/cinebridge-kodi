@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync"
 	"time"
@@ -73,7 +74,7 @@ func (n *notifications) follow(parent context.Context, api media.Watcher, srv me
 		retry := false
 		for ctx.Err() == nil {
 			started := time.Now()
-			api.Watch(ctx, srv, func() {
+			watchErr := api.Watch(ctx, srv, func() {
 				n.mu.Lock()
 				n.connected = true
 				n.mu.Unlock()
@@ -88,7 +89,7 @@ func (n *notifications) follow(parent context.Context, api media.Watcher, srv me
 			n.mu.Lock()
 			n.connected = false
 			n.mu.Unlock()
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(watchErr, media.ErrUnauthorized) {
 				return
 			}
 			if time.Since(started) > time.Minute {

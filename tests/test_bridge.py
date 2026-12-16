@@ -38,7 +38,7 @@ class BridgePaths(unittest.TestCase):
             self.assertEqual(bridge.call("watch_mark")["status"], "ok")
             self.assertEqual(connect.call_count, 2)
             self.assertEqual(bridge.call("watch_mark")["status"], "busy")
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ConnectionResetError):
                 bridge.call("watch_mark")
             self.assertEqual(connect.call_count, 4)
             client.makefile.side_effect = [io.BytesIO(b'{"status":"overloaded"}') for _ in range(2)]

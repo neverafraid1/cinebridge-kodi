@@ -1,7 +1,5 @@
 import json
-import os
 import select
-import subprocess
 import sys
 import time
 from urllib.parse import parse_qs, urlencode
@@ -12,7 +10,6 @@ from i18n import tr
 import xbmcaddon
 import xbmcgui
 import xbmcplugin
-import xbmcvfs
 
 addon = xbmcaddon.Addon()
 title = addon.getAddonInfo("name")
@@ -67,10 +64,13 @@ class RequestError(Exception):
 
 def fetch(action, *args):
     result = bridge.call(action, *args, timeout=20)
-    if result.get("status") == "storage_error":
+    status = result.get("status")
+    if status == "storage_error":
         raise RequestError(tr("本机存储读写失败。"))
-    if result.get("status") == "overloaded":
+    if status == "overloaded":
         raise RequestError(tr("后端繁忙，请稍后重试。"))
+    if status == "reauth":
+        raise RequestError(tr("登录已失效，请重新登录。"))
     return result
 
 
@@ -574,6 +574,18 @@ def queue_play():
 def play():
     query = parse_qs(sys.argv[2].lstrip("?"))
     server, key = query["server"][0], query["key"][0]
+    is_trailer = query.get("trailer", [""])[0] == "1"
+    if is_trailer:
+        result = fetch("play_prepare", server, key)
+        if result.get("status") == "play_details":
+            versions = (result.get("details") or {}).get("versions") or []
+            if not versions:
+                xbmcgui.Dialog().ok(title, tr("该片暂无预告片"))
+                return False
+            result = fetch("play_prepare", server, key, str(versions[0]["id"]))
+        if result.get("status") != "prepared":
+            raise RequestError(tr("准备播放失败。"))
+        return resolve_playback(result, False, server, is_trailer=True)
     if "version" in query:
         from presentation import track_index
         result = fetch("play_prepare", server, key, query["version"][0])
@@ -586,10 +598,10 @@ def play():
             raise RequestError(tr("音轨或字幕已变化"))
         if choices:
             xbmcgui.Window(10000).setProperty("pb.tracks", json.dumps(dict(choices, session=result["id"])))
-        return resolve_playback(result, query.get("position", [""])[0] == "resume")
+        return resolve_playback(result, query.get("position", [""])[0] == "resume", server)
     details = fetch("play_prepare", server, key)
     if details.get("status") == "prepared":
-        return resolve_playback(details, False)
+        return resolve_playback(details, False, server)
     if details.get("status") != "play_details":
         raise RequestError(tr("获取播放信息失败。"))
     details = details["details"]
@@ -599,7 +611,8 @@ def play():
         return False
     chosen = 0
     if len(versions) > 1:
-        labels = [f"{v.get('height', '?')}p  {v.get('container', '')}  {v.get('videoCodec', '')}  {v.get('audioCodec', '')}" for v in versions]
+        from presentation import version_label
+        labels = [version_label(v) for v in versions]
         chosen = xbmcgui.Dialog().select(tr("选择版本"), labels)
         if chosen < 0:
             return False
@@ -614,10 +627,19 @@ def play():
     result = fetch("play_prepare", server, key, str(versions[chosen]["id"]))
     if result.get("status") != "prepared":
         raise RequestError(tr("准备播放失败。"))
-    return resolve_playback(result, resume)
+    return resolve_playback(result, resume, server)
 
 
-def resolve_playback(result, resume):
+def resolve_playback(result, resume, server="", is_trailer=False):
+    sid = result.get("id")
+    if sid and (is_trailer or result.get("markers") or result.get("nextEpisode")):
+        meta = {"session": sid, "server": server, "is_trailer": is_trailer}
+        if not is_trailer:
+            if result.get("markers"):
+                meta["markers"] = result["markers"]
+            if result.get("nextEpisode"):
+                meta["nextEpisode"] = result["nextEpisode"]
+        xbmcgui.Window(10000).setProperty("pb.playback_meta", json.dumps(meta))
     resume_ms = max(0, int(result.get("offset", 0))) if resume else 0
     item = xbmcgui.ListItem(path=result["url"])
     item.setProperty("IsPlayable", "true")
@@ -644,10 +666,14 @@ try:
 except RequestError as error:
     xbmcgui.Dialog().ok(title, str(error))
     success = False
-except (ValueError, KeyError, RuntimeError):
+except (ValueError, KeyError, json.JSONDecodeError) as error:
+    if hasattr(xbmc, "log"):
+        xbmc.log(f"CineBridge default.py protocol error: {error!r}", xbmc.LOGERROR)
     xbmcgui.Dialog().ok(title, tr("插件请求或响应格式异常。"))
     success = False
-except (OSError, subprocess.SubprocessError):
+except OSError as error:
+    if hasattr(xbmc, "log"):
+        xbmc.log(f"CineBridge default.py transport error: {error!r}", xbmc.LOGERROR)
     xbmcgui.Dialog().ok(title, tr("无法启动 CineBridge 或请求超时。"))
     success = False
 if is_play:

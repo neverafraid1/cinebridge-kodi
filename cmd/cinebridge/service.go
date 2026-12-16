@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
 	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 )
@@ -108,8 +110,13 @@ func serve(ctx context.Context, dir string) error {
 			defer func() { <-sockets }()
 			defer conn.Close()
 			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			br := bufio.NewReaderSize(io.LimitReader(conn, 8192), 8192)
+			line, err := br.ReadBytes('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				return
+			}
 			var request serviceRequest
-			if json.NewDecoder(io.LimitReader(conn, 8192)).Decode(&request) != nil {
+			if len(line) == 0 || json.Unmarshal(line, &request) != nil {
 				return
 			}
 			conn.SetReadDeadline(time.Time{})
@@ -122,7 +129,7 @@ func serve(ctx context.Context, dir string) error {
 			defer release()
 			requestCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
+			go func() { _, _ = br.ReadByte(); cancel() }()
 			conn.SetWriteDeadline(time.Now().Add(90 * time.Second))
 			if request.Action == "link" {
 				conn.SetWriteDeadline(time.Time{})
@@ -146,10 +153,17 @@ func serve(ctx context.Context, dir string) error {
 			// Probe a candidate with the old account still usable. Only the local
 			// commit below retires that account's in-flight work.
 			if request.Action == "select" || request.Action == "logout" || request.Action == "reset_session" {
-				previous, _ := readSession(dir)
+				previous, prevErr := readSession(dir)
+				if request.Action == "select" && prevErr != nil && !errors.Is(prevErr, os.ErrNotExist) {
+					enc.Encode(view{Status: "storage_error"})
+					return
+				}
 				var v view
 				if request.Action == "select" {
 					v = browseWithStore(requestCtx, dir, request.Action, request.Args, db, &cache)
+					if current, e := readSession(dir); e == nil && current.Scope != "" {
+						previous = current
+					}
 					if v.Status == "sections" && db.SaveLibraries(requestCtx, previous.Scope, v.Server, v.Name, v.Sections) != nil {
 						enc.Encode(view{Status: "storage_error"})
 						return
@@ -176,7 +190,11 @@ func serve(ctx context.Context, dir string) error {
 							return view{Status: "storage_error"}
 						}
 					} else {
-						previous, _ = readSession(dir)
+						var readErr error
+						previous, readErr = readSession(dir)
+						if request.Action == "logout" && readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+							return view{Status: "storage_error"}
+						}
 						v = browseWithStore(ctx, dir, request.Action, request.Args, db, &cache)
 						if v.Status != "login" {
 							return v
@@ -209,17 +227,34 @@ func serve(ctx context.Context, dir string) error {
 				return
 			case "avatar":
 				s, err := readSession(dir)
-				if err != nil || s.Token == "" || len(request.Args) != 1 || request.Args[0] != s.LastServer {
+				if errors.Is(err, os.ErrNotExist) || (err == nil && s.Token == "") {
+					enc.Encode(view{Status: "login"})
+					return
+				}
+				if err != nil {
+					enc.Encode(view{Status: "storage_error"})
+					return
+				}
+				if len(request.Args) != 1 || request.Args[0] != s.LastServer {
 					enc.Encode(view{Status: "invalid"})
 					return
 				}
-				path := player.posters.Avatar(requestCtx, s.Scope, func(ctx context.Context) (io.ReadCloser, error) {
-					prov, err := openProvider(s)
-					if err != nil {
-						return nil, err
-					}
-					return prov.Avatar(ctx, s.Token)
+				prov, err := openProvider(s)
+				if err != nil {
+					enc.Encode(view{Status: "corrupt_session"})
+					return
+				}
+				path, err := player.posters.Avatar(requestCtx, s.Scope, func(ctx context.Context) (io.ReadCloser, error) {
+					return prov.Avatar(ctx, media.Server{Provider: s.providerKind(), ClientIdentifier: s.LastServer}, s.Token)
 				})
+				if errors.Is(err, media.ErrUnauthorized) {
+					enc.Encode(view{Status: "reauth"})
+					return
+				}
+				if err != nil {
+					enc.Encode(view{Status: "unavailable"})
+					return
+				}
 				enc.Encode(map[string]string{"status": "avatar", "path": path})
 				return
 			case "poster_mode":
@@ -252,31 +287,42 @@ func serve(ctx context.Context, dir string) error {
 				cache.clear()
 			}
 			if v.Status == "sections" {
-				if current, e := readSession(dir); e == nil {
-					manager.ensure(ctx, requestCtx, current, &v)
+				current, e := readSession(dir)
+				if e != nil {
+					enc.Encode(view{Status: "storage_error"})
+					return
 				}
+				manager.ensure(ctx, requestCtx, current, &v)
 			}
-			if v.Page != nil && v.serverRef != nil {
-				if current, e := readSession(dir); e == nil {
-					// Poster grids don't need thousands of individual portraits.
-					if request.Action == "page" && v.Status == "page" {
-						if e = db.AttachCredits(requestCtx, current.Scope, v.Server, v.Page.Items); e != nil {
-							enc.Encode(view{Status: "storage_error"})
-							return
-						}
+			if (v.Page != nil || v.Item != nil) && v.serverRef != nil {
+				current, e := readSession(dir)
+				if e != nil {
+					enc.Encode(view{Status: "storage_error"})
+					return
+				}
+				// Poster grids don't need thousands of individual portraits.
+				if request.Action == "page" && v.Status == "page" && v.Page != nil {
+					if e = db.AttachCredits(requestCtx, current.Scope, v.Server, v.Page.Items); e != nil {
+						enc.Encode(view{Status: "storage_error"})
+						return
 					}
-					prov, err := openProvider(current)
-					if err == nil {
-						var api imageSource = prov
-						if v.serverRef.AccessToken == "" {
-							api = player.artwork(dir, current)
-						}
-						if api != nil {
-							for i := range v.Page.Items {
-								player.decorate(current.Scope, api, *v.serverRef, &v.Page.Items[i])
-							}
-						}
-					}
+				}
+				prov, err := openProvider(current)
+				if err != nil {
+					enc.Encode(view{Status: "corrupt_session"})
+					return
+				}
+				var api imageSource = prov
+				if v.serverRef.AccessToken == "" {
+					api = player.artwork(dir, current, prov)
+				}
+				if v.Page != nil {
+					player.decoratePage(requestCtx, current.Scope, api, *v.serverRef, v.Page)
+				}
+				if v.Item != nil {
+					single := media.Page{Items: []media.Item{*v.Item}}
+					player.decoratePage(requestCtx, current.Scope, api, *v.serverRef, &single)
+					*v.Item = single.Items[0]
 				}
 			}
 			enc.Encode(v)

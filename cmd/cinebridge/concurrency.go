@@ -144,6 +144,9 @@ func (l *cappedListener) Accept() (net.Conn, error) {
 	}
 	return &cappedConn{Conn: c, release: func() { <-l.slots }}, nil
 }
+func (l *cappedListener) busy() bool {
+	return len(l.slots) >= cap(l.slots)-6
+}
 func (l *cappedListener) Close() error {
 	l.once.Do(func() { close(l.done) })
 	return l.Listener.Close()

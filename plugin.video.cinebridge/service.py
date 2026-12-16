@@ -15,6 +15,15 @@ import bridge
 from i18n import tr
 
 
+def _log(msg, level=None):
+    fn = getattr(xbmc, "log", None)
+    if fn is None:
+        return
+    if level is None:
+        level = getattr(xbmc, "LOGWARNING", 3)
+    fn(f"CineBridge: {msg}", level)
+
+
 class PlaybackMonitor(xbmc.Player):
     def __init__(self):
         super().__init__()
@@ -25,6 +34,11 @@ class PlaybackMonitor(xbmc.Player):
         self.duration = 0
         self.state = "stopped"
         self.last_sent = 0
+        self.markers = []
+        self.next_ep = None
+        self.server = ""
+        self.dismissed = set()
+        self.overlay_active = False
 
         self.pending = deque()
         self.ready = threading.Condition(self.lock)
@@ -43,11 +57,17 @@ class PlaybackMonitor(xbmc.Player):
                 session, state, position, sequence = self.pending.popleft()
             try:
                 result = bridge.call("play_event", session, state, position, sequence, timeout=35, cancel=self.abandon)
-                if not self.abandon.is_set() and result.get("status") == "conflict" and notified != session:
-                    xbmc.executebuiltin("Notification(CineBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
-                    notified = session
-            except (OSError, ValueError, RuntimeError):
-                pass
+                status = result.get("status")
+                if not self.abandon.is_set() and notified != session:
+                    if status == "conflict":
+                        xbmc.executebuiltin("Notification(CineBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
+                        notified = session
+                    elif status == "storage_error":
+                        xbmc.executebuiltin("Notification(CineBridge," + tr("本机存储读写失败。") + ")")
+                        notified = session
+            except (OSError, ValueError) as err:
+                if not self.abandon.is_set():
+                    _log(f"play_event failed ({state} #{sequence}): {err}")
 
     def close(self):
         with self.ready:
@@ -59,27 +79,51 @@ class PlaybackMonitor(xbmc.Player):
         # sockets. Never reconnect to a replacement child with old events.
         self.abandon.set()
 
+    def _consume_playback_meta(self, session):
+        import xbmcgui
+        window = xbmcgui.Window(10000)
+        raw = window.getProperty("pb.playback_meta")
+        if not raw:
+            return {}
+        try:
+            meta = json.loads(raw)
+        except ValueError:
+            window.clearProperty("pb.playback_meta")
+            return {}
+        if meta.get("session") == session:
+            window.clearProperty("pb.playback_meta")
+            return meta
+        return {}
+
     def onAVStarted(self):
         try:
             parsed = urlparse(self.getPlayingFile())
-            match = re.fullmatch(r"/play/([0-9a-f]{32})(?:\.[a-z0-9]+)?", parsed.path)
-            if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not match:
+        except RuntimeError:
+            return
+        match = re.fullmatch(r"/play/([0-9a-f]{32})(?:\.[a-z0-9]+)?", parsed.path)
+        if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not match:
+            return
+        sid = match.group(1)
+        meta = self._consume_playback_meta(sid)
+        if meta.get("is_trailer"):
+            return
+        with self.lock:
+            if self.closing or self.session == sid:
                 return
-            with self.lock:
-                if self.closing or self.session == match.group(1):
-                    return
-                if self.session:
-                    self.finish(False)
-                self.session = match.group(1)
-                self.sequence = 0
-                self.position = 0
-                self.duration = 0
-                self.state = "playing"
-                self.last_sent = time.monotonic()
-                self._sample_locked()
-            self.apply_tracks(match.group(1))
-        except (RuntimeError, OSError, ValueError):
-            pass
+            if self.session:
+                self.finish(False)
+            self.session = sid
+            self.sequence = 0
+            self.position = 0
+            self.duration = 0
+            self.state = "playing"
+            self.last_sent = time.monotonic()
+            self.markers = meta.get("markers") or []
+            self.next_ep = meta.get("nextEpisode")
+            self.server = meta.get("server") or ""
+            self.dismissed = set()
+            self._sample_locked()
+        self.apply_tracks(sid)
 
     def apply_tracks(self, session):
         import xbmcgui
@@ -158,6 +202,9 @@ class PlaybackMonitor(xbmc.Player):
             self.emit("stopped", ended)
             self.session = None
             self.state = "stopped"
+            self.markers = []
+            self.next_ep = None
+            self.dismissed = set()
 
     def tick(self):
         with self.lock:
@@ -168,15 +215,80 @@ class PlaybackMonitor(xbmc.Player):
             if due:
                 self.emit("playing")
 
+    def check_overlay(self):
+        with self.lock:
+            if not self.session or self.state != "playing" or self.overlay_active:
+                return
+            markers = list(self.markers)
+            next_ep = self.next_ep
+            server = self.server
+            dismissed = set(self.dismissed)
+        if not markers and not next_ep:
+            return
+        if not self.isPlaying():
+            return
+        if xbmc.getCondVisibility("Window.IsActive(videoosd) | System.HasActiveModalDialog | System.HasVisibleModalDialog"):
+            return
+        try:
+            cur_ms = int(self.getTime() * 1000)
+            dur_ms = int(self.getTotalTime() * 1000)
+        except RuntimeError:
+            return
+        import overlay
+        for m in markers:
+            mtype = m.get("type")
+            mkey = f"{mtype}:{m.get('startMs', 0)}"
+            if mkey in dismissed:
+                continue
+            start_ms, end_ms = int(m.get("startMs") or 0), int(m.get("endMs") or 0)
+            if mtype == "intro" and start_ms <= cur_ms < end_ms - 1500:
+                self._run_overlay(mkey, lambda m=m: overlay.show_skip_prompt(self, m, tr("跳过片头")))
+                return
+            if mtype == "credits" and start_ms <= cur_ms < end_ms - 1000:
+                if next_ep:
+                    self._run_overlay(mkey, lambda: overlay.show_up_next(self, server, next_ep, countdown=12))
+                else:
+                    self._run_overlay(mkey, lambda m=m: overlay.show_skip_prompt(self, m, tr("跳过片尾")))
+                return
+        has_credits = any(m.get("type") == "credits" for m in markers)
+        if next_ep and not has_credits and dur_ms >= 60000 and cur_ms >= dur_ms - 20000 and "upnext" not in dismissed:
+            self._run_overlay("upnext", lambda: overlay.show_up_next(self, server, next_ep, countdown=12))
+
+    def _run_overlay(self, key, fn):
+        with self.lock:
+            if self.overlay_active or not self.session:
+                return
+            self.overlay_active = True
+            self.dismissed.add(key)
+        try:
+            fn()
+        finally:
+            with self.lock:
+                self.overlay_active = False
+
+
+def _log_backend_tail(log_path):
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 2048))
+            tail = fh.read().decode("utf-8", errors="replace").strip()
+        if tail:
+            _log("backend stderr:\n" + tail, getattr(xbmc, "LOGERROR", 4))
+    except OSError:
+        pass
 
 
 def main():
     addon = xbmcaddon.Addon()
     profile = xbmcvfs.translatePath(addon.getAddonInfo("profile"))
     binary = os.path.join(xbmcvfs.translatePath(addon.getAddonInfo("path")), "cinebridge")
+    log_path = os.path.join(profile, "backend.log")
     monitor = xbmc.Monitor()
     player = PlaybackMonitor()
     child = None
+    stderr_fh = None
     last_restart = None
     startup = True
     startup_deadline = time.monotonic() + 45
@@ -189,6 +301,12 @@ def main():
         while not monitor.abortRequested():
             if child is None or child.poll() is not None:
                 if child is not None:
+                    code = child.poll()
+                    if stderr_fh is not None:
+                        stderr_fh.close()
+                        stderr_fh = None
+                    _log(f"backend exited with code {code}", getattr(xbmc, "LOGERROR", 4))
+                    _log_backend_tail(log_path)
                     if last_restart is not None and time.monotonic() - last_restart < 60:
                         xbmc.executebuiltin("Notification(CineBridge," + tr("后端连续退出，已停止自动重启。") + ")")
                         break
@@ -198,9 +316,10 @@ def main():
                 env.setdefault("GOMAXPROCS", str(min(os.cpu_count() or 1, 2)))
                 poster_mode = None
                 poster_error_notified = False
+                stderr_fh = open(log_path, "wb")
                 child = subprocess.Popen([binary, "serve", profile], stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, env=env)
-            if monitor.waitForAbort(1):
+                                         stderr=stderr_fh, env=env)
+            if monitor.waitForAbort(0.5 if player.session else 1):
                 break
             if child.poll() is not None:
                 continue
@@ -219,6 +338,7 @@ def main():
                 if not startup:
                     home.setProperty(flag, "1")
             player.tick()
+            player.check_overlay()
             # Only forward user preference and activity. The backend owns
             # the files, download policy and scheduling.
             mode = None
@@ -232,7 +352,8 @@ def main():
                         raise RuntimeError("poster_mode")
                     poster_mode = mode
                     poster_error_notified = False
-            except (OSError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError) as err:
+                _log(f"poster_mode update failed: {err}")
                 if not poster_error_notified:
                     xbmc.executebuiltin("Notification(CineBridge," + tr("无法更新海报预下载状态。") + ")")
                     poster_error_notified = True
@@ -245,6 +366,8 @@ def main():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        if stderr_fh is not None:
+            stderr_fh.close()
         player.sender.join(timeout=1)
 
 

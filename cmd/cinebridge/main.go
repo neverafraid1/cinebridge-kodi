@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"github.com/neverafraid1/cinebridge-kodi/internal/plex"
 	"io"
@@ -106,7 +107,8 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if os.Args[1] == "serve" {
-		if serve(ctx, os.Args[2]) != nil {
+		if err := serve(ctx, os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "cinebridge serve:", err)
 			os.Exit(1)
 		}
 		return

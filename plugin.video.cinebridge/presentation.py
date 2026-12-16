@@ -149,20 +149,15 @@ def _is_cjk(text):
     return any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
-_CODEC_ONLY_WORDS = {
-    "dolby", "digital", "plus", "atmos", "truehd", "dd", "dd+", "ddp", "eac3", "ac3",
-    "dts", "dts-hd", "hd", "ma", "hra", "dts:x", "dts-x", "aac", "lc", "he-aac",
-    "flac", "opus", "pcm", "lpcm", "mp3", "stereo", "mono", "surround", "audio",
-    "ch", "channels", "7.1", "5.1", "2.0", "1.0", "2.1", "6.1", "7.1ch", "5.1ch",
-}
-
-
-def _is_codec_only_title(text):
-    if not text or _is_cjk(text):
+def _has_audio_codec(text, stream):
+    low = (text or "").lower()
+    if not low:
         return False
-    tokens = [t.strip("()[]·-/+,") for t in text.lower().split()]
-    tokens = [t for t in tokens if t]
-    return bool(tokens) and all(t in _CODEC_ONLY_WORDS for t in tokens)
+    codec = (stream.get("codec") or "").lower()
+    for token in ("atmos", "truehd", "dts", "dca", "eac3", "dd+", "ddp", "ac3", "dolby", "aac", "flac", "opus", "pcm", "lpcm", "mp3"):
+        if token in low:
+            return True
+    return bool(codec and codec in low)
 
 
 def _strip_sub_format(disp):
@@ -210,27 +205,21 @@ def _audio_format(stream):
 
 
 def stream_row(stream, kind):
-    """Return (main_label, right_meta) cleanly formatted for dropdowns and pills."""
+    """Return (main_label, right_meta) for dropdowns and track pills.
+
+    Audio tracks intentionally preserve the original raw track name verbatim
+    (no rewriting, translation, or stripping). Subtitles localize generic
+    English names (Simplified -> 简中) while preserving rich custom names.
+    """
     if not stream:
         return (tr("关闭") if kind == "subtitle" else tr("默认"), "")
     title = (stream.get("title") or "").strip()
     disp = (stream.get("displayTitle") or "").strip()
     lang = (stream.get("language") or "").strip()
     if kind == "audio":
-        fmt = _audio_format(stream)
-        disp_base = _localize_lang(disp.split("(", 1)[0].strip() if disp else "")
-        lang_loc = _localize_lang(lang)
-        title_loc = "" if _is_codec_only_title(title) else _localize_lang(title)
-        # Prefer descriptive title (e.g. 次世代公映国配 / 粤语 / 国语) over generic language
-        if title_loc and (title_loc.lower() != disp_base.lower() or _is_cjk(title_loc)):
-            main = title_loc
-        else:
-            main = disp_base or lang_loc or ""
-        if not main:
-            main = tr("未知语言")
+        main = title or disp or lang or tr("默认")
+        fmt = "" if _has_audio_codec(main, stream) else _audio_format(stream)
         return main, fmt
-    # Subtitle: preserve rich descriptive titles (e.g. 简英特效, 简体特效字幕[画面内]),
-    # while localizing generic English names (Simplified -> 简中, Traditional -> 繁中, English -> 英语).
     disp_clean = _strip_sub_format(disp) if not _is_cjk(disp) else disp
     title_low = title.lower()
     if title_low in _SUB_ALIASES:
@@ -245,7 +234,7 @@ def stream_row(stream, kind):
     codec = (stream.get("codec") or "").upper()
     if codec:
         tags.append(codec)
-    if stream.get("external") or stream.get("key"):
+    if stream.get("external"):
         tags.append(tr("外挂"))
     if stream.get("forced") and tr("强制") not in main and "forced" not in main.lower():
         tags.append(tr("强制"))
@@ -257,11 +246,9 @@ def stream_label(stream, kind):
         return tr("关闭") if kind == "subtitle" else tr("默认")
     main, meta = stream_row(stream, kind)
     if kind == "audio":
-        if main == tr("未知语言") and meta:
-            return meta
-        return f"{main} · {meta}" if meta and meta.lower() not in main.lower() else main
+        return f"{main} · {meta}" if meta else main
     tags = []
-    if stream.get("external") or stream.get("key"):
+    if stream.get("external"):
         tags.append(tr("外挂"))
     if stream.get("forced") and tr("强制") not in main and "forced" not in main.lower():
         tags.append(tr("强制"))
@@ -279,21 +266,152 @@ def track_index(streams, kind, selected):
             return index
     raise ValueError("stream changed")
 
+
+def _char_units(ch):
+    return 2.0 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
+
+
 def visual_width(text):
-    return sum(2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
-               for ch in text)
+    return sum(_char_units(ch) for ch in text)
+
+
+_NO_LINE_START = set("，。、！？；：）》】」』”’,.!?;:)]}%~·…")
+
+
+def _tokenize_plot(text):
+    """Split text into atomic visual tokens so ASCII words/numbers never split mid-token."""
+    tokens = []
+    buf = ""
+    for ch in text:
+        if ch.isascii() and (ch.isalnum() or ch in ("'", "-", ".", "+", ":")):
+            buf += ch
+        else:
+            if buf:
+                tokens.append(buf)
+                buf = ""
+            tokens.append(ch)
+    if buf:
+        tokens.append(buf)
+    return tokens
 
 
 def short_plot(text, max_units=56, max_lines=3):
-    # Explicit line breaks prevent Kodi from orphaning Latin words in CJK text.
-    lines, line, width = [], "", 0
-    for ch in text:
-        units = 2 if unicodedata.east_asian_width(ch) in ("F", "W") else (1.35 if ch.isupper() else 1.05)
-        if width + units > max_units:
+    """Wrap plot text with CJK kinsoku and atomic ASCII tokens to prevent orphans."""
+    text = " ".join((text or "").split())
+    if not text:
+        return "", False
+    lines, line, width = [], "", 0.0
+    for token in _tokenize_plot(text):
+        units = visual_width(token)
+        # Allow a single closing/kinsoku punctuation mark to hang slightly on the current line.
+        is_kinsoku = len(token) == 1 and token in _NO_LINE_START
+        if line and width + units > max_units and not (is_kinsoku and width + units <= max_units + 2.2):
             if len(lines) == max_lines - 1:
-                return "[CR]".join(lines + [line.rstrip() + " …"]), True
+                out = line.rstrip(" ，、,;:·-")
+                return "[CR]".join(lines + [out + " …"]), True
             lines.append(line.rstrip())
-            line, width = "", 0
-        line += ch
+            line, width = "", 0.0
+            if token == " ":
+                continue
+        if not line and token == " ":
+            continue
+        line += token
         width += units
     return "[CR]".join(lines + [line.rstrip()]), False
+
+
+def remaining_text(row):
+    offset = int((row or {}).get("viewOffset") or 0)
+    duration = int((row or {}).get("duration") or 0)
+    if offset <= 0 or duration <= offset:
+        return ""
+    mins = max(1, round((duration - offset) / 60000))
+    return tr("剩 {n} 分钟").format(n=mins)
+
+
+def version_label(v):
+    if not v:
+        return ""
+    parts = []
+    width, height = v.get("width") or 0, v.get("height") or 0
+    if width >= 3800 or height >= 2160:
+        parts.append("4K")
+    elif width >= 1920 or height >= 1080:
+        parts.append("1080p")
+    elif width >= 1280 or height >= 720:
+        parts.append("720p")
+    elif height:
+        parts.append(f"{height}p")
+    dr = v.get("dynamicRange") or ""
+    if dr:
+        parts.append("DV" if dr == "Dolby Vision" else dr)
+    bitrate = int(v.get("bitrate") or 0)
+    if bitrate >= 1000:
+        parts.append(f"{bitrate / 1000:.1f} Mbps")
+    elif bitrate > 0:
+        parts.append(f"{bitrate} kbps")
+    vc = (v.get("videoCodec") or "").lower()
+    if vc:
+        parts.append({"hevc": "HEVC", "h265": "HEVC", "h264": "H.264", "avc": "H.264", "av1": "AV1", "vp9": "VP9"}.get(vc, vc.upper()))
+    cont = (v.get("container") or "").upper()
+    if cont:
+        parts.append(cont)
+    return "  ·  ".join(parts) if parts else f"#{v.get('id', '')}"
+
+
+def media_info_sheet(row, versions=None):
+    """Compose a concise multi-line technical specification sheet for the info modal."""
+    lines = []
+    vs = list(versions or row.get("Media") or [])
+    if vs:
+        v = vs[0]
+        vparts = []
+        if v.get("width") and v.get("height"):
+            vparts.append(f"{v['width']} × {v['height']}")
+        if v.get("dynamicRange"):
+            vparts.append(v["dynamicRange"])
+        vc = (v.get("videoCodec") or "").upper()
+        if vc:
+            vparts.append({"H265": "HEVC", "H264": "H.264"}.get(vc, vc))
+        br = int(v.get("bitrate") or 0)
+        if br >= 1000:
+            vparts.append(f"{br / 1000:.1f} Mbps")
+        elif br > 0:
+            vparts.append(f"{br} kbps")
+        if v.get("container"):
+            vparts.append(v["container"].upper())
+        if vparts:
+            lines.append(tr("视频") + "   " + "  ·  ".join(vparts))
+        streams = v.get("streams") or []
+        audios = [s for s in streams if s.get("streamType") == 2]
+        subs = [s for s in streams if s.get("streamType") == 3]
+        if audios:
+            names = [stream_label(s, "audio") for s in audios[:6]]
+            if len(audios) > 6:
+                names.append(f"+{len(audios) - 6}")
+            lines.append(tr("音轨") + "   " + "  /  ".join(names))
+        if subs:
+            names = []
+            for s in subs[:8]:
+                m, meta = stream_row(s, "subtitle")
+                names.append(f"{m} ({meta})" if meta else m)
+            if len(subs) > 8:
+                names.append(f"+{len(subs) - 8}")
+            lines.append(tr("字幕") + "   " + "  /  ".join(names))
+        if len(vs) > 1:
+            lines.append(tr("选择版本") + f"   {len(vs)} × " + " / ".join(version_label(x) for x in vs[:3]))
+    if row.get("studio"):
+        lines.append(row["studio"])
+    return "\n\n".join(lines) if lines else tr("暂无内容")
+
+
+def person_initials(name):
+    s = (name or "").strip()
+    if not s:
+        return "?"
+    if _is_cjk(s):
+        return s[0]
+    parts = [p for p in s.split() if p]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[-1][0]).upper()
+    return s[:2].upper()

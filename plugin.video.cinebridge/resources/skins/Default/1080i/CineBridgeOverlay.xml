@@ -1,0 +1,203 @@
+<window type="dialog">
+  <defaultcontrol always="true">501</defaultcontrol>
+  <controls>
+    <!-- =================================================================== -->
+    <!-- MODE 1: SKIP INTRO / SKIP CREDITS FLOATING PILL (id=501)            -->
+    <!-- =================================================================== -->
+    <control type="group">
+      <visible>String.IsEqual(Window.Property(pb.ov_mode),skip)</visible>
+      <animation effect="fade" start="0" end="100" time="180">WindowOpen</animation>
+      <animation effect="slide" start="36,0" end="0,0" time="200" tween="cubic" easing="out">WindowOpen</animation>
+      <animation effect="fade" start="100" end="0" time="150">WindowClose</animation>
+
+      <control type="image">
+        <left>1592</left>
+        <top>934</top>
+        <width>260</width>
+        <height>88</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="32">pb-shadow.png</texture>
+      </control>
+      <control type="button" id="501">
+        <left>1608</left>
+        <top>944</top>
+        <width>228</width>
+        <height>60</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>noop</onup>
+        <ondown>noop</ondown>
+        <font>font25_title</font>
+        <label>$INFO[Window.Property(pb.ov_label)]</label>
+        <textcolor>FFF5F7FA</textcolor>
+        <focusedcolor>FF090A0F</focusedcolor>
+        <align>center</align>
+        <aligny>center</aligny>
+        <texturefocus border="30">pb-pill.png</texturefocus>
+        <texturenofocus border="30">pb-glass-pill.png</texturenofocus>
+      </control>
+    </control>
+
+    <!-- =================================================================== -->
+    <!-- MODE 2: APPLE TV+ STYLE UP NEXT FLOATING CARD (id=502)              -->
+    <!-- =================================================================== -->
+    <control type="group">
+      <visible>String.IsEqual(Window.Property(pb.ov_mode),next)</visible>
+      <animation effect="fade" start="0" end="100" time="200">WindowOpen</animation>
+      <animation effect="slide" start="0,28" end="0,0" time="220" tween="cubic" easing="out">WindowOpen</animation>
+      <animation effect="fade" start="100" end="0" time="160">WindowClose</animation>
+
+      <control type="image">
+        <left>1332</left>
+        <top>842</top>
+        <width>528</width>
+        <height>184</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="32">pb-shadow.png</texture>
+      </control>
+      <control type="image">
+        <left>1356</left>
+        <top>858</top>
+        <width>480</width>
+        <height>148</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="26">pb-glass-popover.png</texture>
+      </control>
+      <!-- Invisible full-card interactive focus target -->
+      <control type="button" id="502">
+        <left>1356</left>
+        <top>858</top>
+        <width>480</width>
+        <height>148</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>noop</onup>
+        <ondown>noop</ondown>
+        <font>font13</font>
+        <label>$INFO[Window.Property(pb.ov_cta)]</label>
+        <textcolor>00FFFFFF</textcolor>
+        <focusedcolor>00FFFFFF</focusedcolor>
+        <texturefocus border="32">pb-focus-frame.png</texturefocus>
+        <texturenofocus>-</texturenofocus>
+      </control>
+      <!-- Episode 16:9 Thumbnail -->
+      <control type="image">
+        <left>1374</left>
+        <top>876</top>
+        <width>196</width>
+        <height>110</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-mask-wide.png</texture>
+        <colordiffuse>FF171A23</colordiffuse>
+      </control>
+      <control type="image">
+        <left>1374</left>
+        <top>876</top>
+        <width>196</width>
+        <height>110</height>
+        <aspectratio>scale</aspectratio>
+        <texture diffuse="pb-mask-wide.png">$INFO[Window.Property(pb.ov_thumb)]</texture>
+      </control>
+      <control type="image">
+        <left>1374</left>
+        <top>876</top>
+        <width>196</width>
+        <height>110</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="24">pb-card-border.png</texture>
+      </control>
+      <!-- Text Metadata Column -->
+      <control type="label">
+        <left>1586</left>
+        <top>878</top>
+        <width>232</width>
+        <height>24</height>
+        <font>font10</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF5C518</textcolor>
+        <label>$INFO[Window.Property(pb.ov_eyebrow)]</label>
+      </control>
+      <control type="label">
+        <left>1586</left>
+        <top>906</top>
+        <width>232</width>
+        <height>34</height>
+        <font>font20_title</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF5F7FA</textcolor>
+        <label>$INFO[Window.Property(pb.ov_title)]</label>
+        <scroll>true</scroll>
+      </control>
+      <!-- CTA + Countdown -->
+      <control type="image">
+        <left>1586</left>
+        <top>948</top>
+        <width>134</width>
+        <height>36</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="18">pb-pill.png</texture>
+        <colordiffuse>FFFFFFFF</colordiffuse>
+        <visible>Control.HasFocus(502)</visible>
+      </control>
+      <control type="image">
+        <left>1586</left>
+        <top>948</top>
+        <width>134</width>
+        <height>36</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="18">pb-glass-pill.png</texture>
+        <visible>!Control.HasFocus(502)</visible>
+      </control>
+      <control type="label">
+        <left>1586</left>
+        <top>948</top>
+        <width>134</width>
+        <height>36</height>
+        <font>font12</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <textcolor>FF090A0F</textcolor>
+        <label>$INFO[Window.Property(pb.ov_cta)]</label>
+        <visible>Control.HasFocus(502)</visible>
+      </control>
+      <control type="label">
+        <left>1586</left>
+        <top>948</top>
+        <width>134</width>
+        <height>36</height>
+        <font>font12</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <textcolor>FFF5F7FA</textcolor>
+        <label>$INFO[Window.Property(pb.ov_cta)]</label>
+        <visible>!Control.HasFocus(502)</visible>
+      </control>
+      <control type="label">
+        <left>1730</left>
+        <top>948</top>
+        <width>88</width>
+        <height>36</height>
+        <font>font12</font>
+        <align>right</align>
+        <aligny>center</aligny>
+        <textcolor>C8D4E0EE</textcolor>
+        <label>$INFO[Window.Property(pb.ov_count)]</label>
+      </control>
+      <!-- Countdown Progress Bar -->
+      <control type="progress">
+        <left>1374</left>
+        <top>996</top>
+        <width>444</width>
+        <height>4</height>
+        <info>Window.Property(pb.ov_pct)</info>
+        <texturebg colordiffuse="38FFFFFF">pb-solid.png</texturebg>
+        <midtexture colordiffuse="FFF5F7FA">pb-solid.png</midtexture>
+        <lefttexture>-</lefttexture>
+        <righttexture>-</righttexture>
+        <overlaytexture>-</overlaytexture>
+      </control>
+    </control>
+  </controls>
+</window>

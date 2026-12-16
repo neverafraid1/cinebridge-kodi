@@ -33,7 +33,7 @@ func TestAvatarCredentials(t *testing.T) {
 			}
 			return resp, nil
 		})
-		body, err := (API{http: client}).Avatar(context.Background(), "account")
+		body, err := (API{http: client}).Avatar(context.Background(), Server{}, "account")
 		if body != nil {
 			body.Close()
 		}

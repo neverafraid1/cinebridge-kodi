@@ -3,7 +3,6 @@ package plex
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	plexapi "github.com/cplieger/plexapi/v3"
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
 
@@ -33,11 +31,11 @@ func (m *rawVersion) UnmarshalJSON(b []byte) error {
 	type plain rawVersion
 	var wire struct {
 		*plain
-		ID            plexapi.FlexInt64 `json:"id"`
-		Width         plexapi.FlexInt   `json:"width"`
-		Height        plexapi.FlexInt   `json:"height"`
-		Bitrate       plexapi.FlexInt   `json:"bitrate"`
-		AudioChannels plexapi.FlexInt   `json:"audioChannels"`
+		ID            media.FlexInt64 `json:"id"`
+		Width         media.FlexInt   `json:"width"`
+		Height        media.FlexInt   `json:"height"`
+		Bitrate       media.FlexInt   `json:"bitrate"`
+		AudioChannels media.FlexInt   `json:"audioChannels"`
 	}
 	wire.plain = (*plain)(m)
 	if err := json.Unmarshal(b, &wire); err != nil {
@@ -51,9 +49,26 @@ func (m *rawVersion) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+type rawMarker struct {
+	Type            string          `json:"type"`
+	StartTimeOffset media.FlexInt64 `json:"startTimeOffset"`
+	EndTimeOffset   media.FlexInt64 `json:"endTimeOffset"`
+}
+
+type rawExtra struct {
+	RatingKey string       `json:"ratingKey"`
+	Title     string       `json:"title"`
+	Subtype   string       `json:"subtype"`
+	Media     []rawVersion `json:"Media"`
+}
+
 type rawDetails struct {
 	Item
-	Media []rawVersion
+	Media  []rawVersion
+	Marker []rawMarker
+	Extras struct {
+		Metadata []rawExtra `json:"Metadata"`
+	}
 }
 
 func (r *rawDetails) UnmarshalJSON(b []byte) error {
@@ -62,12 +77,18 @@ func (r *rawDetails) UnmarshalJSON(b []byte) error {
 	}
 	r.Item.Media = nil
 	var wire struct {
-		Media []rawVersion `json:"Media"`
+		Media  []rawVersion `json:"Media"`
+		Marker []rawMarker  `json:"Marker"`
+		Extras struct {
+			Metadata []rawExtra `json:"Metadata"`
+		} `json:"Extras"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return err
 	}
 	r.Media = wire.Media
+	r.Marker = wire.Marker
+	r.Extras = wire.Extras
 	return nil
 }
 
@@ -75,34 +96,54 @@ func (a API) identifyServer(ctx context.Context, base string, s Server) bool {
 	if s.ClientIdentifier == "" {
 		return false
 	}
+	if a.verified.get(s.ClientIdentifier) == base {
+		return true
+	}
 	attempt, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
 	var v struct {
 		MediaContainer struct{ MachineIdentifier string }
 	}
 	_, err := a.get(attempt, base+"/identity", "", &v, nil)
-	return err == nil && v.MediaContainer.MachineIdentifier == s.ClientIdentifier
+	if err == nil && v.MediaContainer.MachineIdentifier == s.ClientIdentifier {
+		a.verified.set(s.ClientIdentifier, base)
+		return true
+	}
+	return false
 }
 
-func (a API) details(ctx context.Context, s Server, key string) (rawDetails, error) {
-	if !validKey(key) || s.AccessToken == "" || s.ClientIdentifier == "" {
+func (a API) details(ctx context.Context, s Server, key string, extraQuery string) (rawDetails, error) {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return rawDetails{}, ErrUnauthorized
+	}
+	if !validKey(key) {
 		return rawDetails{}, ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
 		var v struct {
 			MediaContainer *struct{ Metadata []rawDetails }
 		}
-		_, err := a.get(ctx, base+"/library/metadata/"+key, s.AccessToken, &v, nil)
+		_, err := a.get(ctx, base+"/library/metadata/"+key+extraQuery, s.AccessToken, &v, nil)
+		if err == ErrUnauthorized || err == errNotFound {
+			if err == ErrUnauthorized {
+				a.verified.drop(s.ClientIdentifier, base)
+			}
+			return rawDetails{}, err
+		}
 		if err != nil || v.MediaContainer == nil || len(v.MediaContainer.Metadata) != 1 {
+			a.verified.drop(s.ClientIdentifier, base)
 			continue
 		}
 		item := v.MediaContainer.Metadata[0]
-		if item.RatingKey != key || (item.Type != "movie" && item.Type != "episode" && item.Type != "show" && item.Type != "season") {
+		if item.RatingKey != key || (item.Type != "movie" && item.Type != "episode" && item.Type != "show" && item.Type != "season" && item.Type != "clip") {
 			return rawDetails{}, ErrUnavailable
 		}
 		return item, nil
@@ -111,17 +152,32 @@ func (a API) details(ctx context.Context, s Server, key string) (rawDetails, err
 }
 
 func (a API) PlaybackDetails(ctx context.Context, s Server, key string) (PlaybackDetails, error) {
-	d, err := a.details(ctx, s, key)
+	d, err := a.details(ctx, s, key, "?includeMarkers=1&includeExtras=1")
 	if err != nil {
 		return PlaybackDetails{}, err
 	}
 	return playbackDetails(d)
 }
+
 func playbackDetails(d rawDetails) (PlaybackDetails, error) {
-	if d.Type != "movie" && d.Type != "episode" {
-		return PlaybackDetails{}, ErrUnavailable
+	if d.Type != "movie" && d.Type != "episode" && d.Type != "clip" {
+		return PlaybackDetails{}, media.ErrUnsupported
 	}
-	result := PlaybackDetails{RatingKey: d.RatingKey, GrandparentRatingKey: d.GrandparentRatingKey, Type: d.Type, Title: d.Title, ClearLogo: d.ClearLogo, Duration: d.Duration, ViewOffset: d.ViewOffset, ViewCount: d.ViewCount, LastViewedAt: d.LastViewedAt, Versions: []Version{}}
+	result := PlaybackDetails{
+		RatingKey:            d.RatingKey,
+		ParentRatingKey:      d.ParentRatingKey,
+		GrandparentRatingKey: d.GrandparentRatingKey,
+		ParentIndex:          d.ParentIndex,
+		Index:                d.Index,
+		Type:                 d.Type,
+		Title:                d.Title,
+		ClearLogo:            d.ClearLogo,
+		Duration:             d.Duration,
+		ViewOffset:           d.ViewOffset,
+		ViewCount:            d.ViewCount,
+		LastViewedAt:         d.LastViewedAt,
+		Versions:             []Version{},
+	}
 	for _, m := range d.Media {
 		if m.ID <= 0 || len(m.Part) != 1 || !partPath.MatchString(m.Part[0].Key) || strings.Contains(m.Part[0].Key, "..") {
 			continue
@@ -141,34 +197,62 @@ func playbackDetails(d rawDetails) (PlaybackDetails, error) {
 			}
 			streams[i].Key = ""
 		}
-		result.Versions = append(result.Versions, Version{ID: m.ID, Container: m.Container, VideoCodec: m.VideoCodec, AudioCodec: m.AudioCodec, Width: m.Width, Height: m.Height, Bitrate: m.Bitrate, Streams: streams})
+		result.Versions = append(result.Versions, Version{
+			ID:         strconv.FormatInt(m.ID, 10),
+			Container:  m.Container,
+			VideoCodec: m.VideoCodec,
+			AudioCodec: m.AudioCodec,
+			Width:      m.Width,
+			Height:     m.Height,
+			Bitrate:    m.Bitrate,
+			Streams:    streams,
+		})
 	}
-	return result, nil
-}
-
-func (a API) Part(ctx context.Context, s Server, key string, id int64) (string, error) {
-	d, err := a.details(ctx, s, key)
-	if err != nil {
-		return "", err
-	}
-	if d.Type != "movie" && d.Type != "episode" {
-		return "", ErrUnavailable
-	}
-	for _, m := range d.Media {
-		if m.ID == id && len(m.Part) == 1 && partPath.MatchString(m.Part[0].Key) && !strings.Contains(m.Part[0].Key, "..") {
-			return m.Part[0].Key, nil
+	for _, mk := range d.Marker {
+		kind := strings.ToLower(strings.TrimSpace(mk.Type))
+		if (kind == "intro" || kind == "credits") && mk.EndTimeOffset > mk.StartTimeOffset {
+			result.Markers = append(result.Markers, media.Marker{
+				Type:    kind,
+				StartMs: int64(mk.StartTimeOffset),
+				EndMs:   int64(mk.EndTimeOffset),
+			})
 		}
 	}
-	return "", errors.New("unsupported media version")
+	for _, ex := range d.Extras.Metadata {
+		if !validKey(ex.RatingKey) || ex.Title == "" {
+			continue
+		}
+		playable := false
+		for _, m := range ex.Media {
+			if m.ID > 0 && len(m.Part) == 1 && partPath.MatchString(m.Part[0].Key) && !strings.Contains(m.Part[0].Key, "..") {
+				playable = true
+				break
+			}
+		}
+		if playable {
+			result.Extras = append(result.Extras, media.Extra{
+				RatingKey: ex.RatingKey,
+				Title:     ex.Title,
+				Subtype:   strings.ToLower(ex.Subtype),
+			})
+		}
+	}
+	return result, nil
 }
 
 // OpenPart verifies identity before sending the server token. Only a part key
 // previously selected from metadata is accepted; redirects are never followed.
 func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange string) (*http.Response, error) {
-	if s.AccessToken == "" || s.ClientIdentifier == "" || !partPath.MatchString(part) || strings.Contains(part, "..") || (method != "GET" && method != "HEAD") {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return nil, ErrUnauthorized
+	}
+	if !partPath.MatchString(part) || strings.Contains(part, "..") || (method != "GET" && method != "HEAD") {
 		return nil, ErrUnavailable
 	}
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
@@ -185,12 +269,21 @@ func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange str
 		client.Timeout = 0
 		res, err := client.Do(req)
 		if err != nil {
+			a.verified.drop(s.ClientIdentifier, base)
 			continue
 		}
 		if res.StatusCode == 200 || res.StatusCode == 206 || res.StatusCode == 416 {
 			return res, nil
 		}
 		res.Body.Close()
+		if res.StatusCode == 401 || res.StatusCode == 403 {
+			a.verified.drop(s.ClientIdentifier, base)
+			return nil, ErrUnauthorized
+		}
+		if res.StatusCode == http.StatusNotFound {
+			return nil, errNotFound
+		}
+		a.verified.drop(s.ClientIdentifier, base)
 	}
 	return nil, ErrUnavailable
 }
@@ -205,7 +298,7 @@ func (a API) Timeline(ctx context.Context, s Server, key, state string, offset, 
 }
 
 func (a API) ItemDetails(ctx context.Context, s Server, key string) (Item, error) {
-	d, err := a.details(ctx, s, key)
+	d, err := a.details(ctx, s, key, "")
 	for _, m := range d.Media {
 		info := MediaInfo{
 			ID: media.FlexInt64(m.ID), Container: m.Container, VideoCodec: m.VideoCodec,
@@ -234,10 +327,12 @@ func ValidImagePath(p string) bool {
 	u, err := url.Parse(p)
 	return err == nil && u.Scheme == "https" && u.Host == "metadata-static.plex.tv" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && len(p) <= 2048 && !strings.Contains(u.Path, "..") && cdnImagePath.MatchString(u.Path)
 }
+
 func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*http.Response, error) {
-	if s.AccessToken == "" || !ValidImagePath(image) || (method != "GET" && method != "HEAD") {
+	if !ValidImagePath(image) || (method != "GET" && method != "HEAD") {
 		return nil, ErrUnavailable
 	}
+	// Public metadata CDN assets never require or receive server credentials.
 	if strings.HasPrefix(image, "https://") {
 		req, err := http.NewRequestWithContext(ctx, method, image, nil)
 		if err != nil {
@@ -254,7 +349,13 @@ func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*ht
 		res.Body.Close()
 		return nil, ErrUnavailable
 	}
-	for _, base := range endpoints(s) {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return nil, ErrUnauthorized
+	}
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
@@ -266,6 +367,7 @@ func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*ht
 		req.Header.Set("X-Plex-Token", s.AccessToken)
 		res, err := a.http.Do(req)
 		if err != nil {
+			a.verified.drop(s.ClientIdentifier, base)
 			continue
 		}
 		if res.StatusCode == 200 {
@@ -276,42 +378,27 @@ func (a API) OpenImage(ctx context.Context, s Server, image, method string) (*ht
 			return nil, errNotFound
 		}
 		if res.StatusCode == 401 || res.StatusCode == 403 {
+			a.verified.drop(s.ClientIdentifier, base)
 			return nil, ErrUnauthorized
 		}
+		a.verified.drop(s.ClientIdentifier, base)
 	}
 	return nil, ErrUnavailable
 }
 
 var subtitlePath = regexp.MustCompile(`^/library/streams/[0-9]+(?:\.[A-Za-z0-9]+)?$`)
 
-func (a API) Subtitles(ctx context.Context, s Server, key string, id int64) ([]Subtitle, error) {
-	d, err := a.details(ctx, s, key)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range d.Media {
-		if m.ID == id && len(m.Part) == 1 {
-			var result []Subtitle
-			for _, track := range m.Part[0].Stream {
-				ext := strings.ToLower(track.Codec)
-				if track.StreamType != 3 || !subtitlePath.MatchString(track.Key) {
-					continue
-				}
-				switch ext {
-				case "srt", "ass", "ssa", "vtt":
-					result = append(result, Subtitle{Path: track.Key, Extension: ext, Language: track.LanguageCode, Forced: track.Forced})
-				}
-			}
-			return result, nil
-		}
-	}
-	return nil, ErrUnavailable
-}
 func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string) (*http.Response, error) {
-	if s.AccessToken == "" || s.ClientIdentifier == "" || !subtitlePath.MatchString(subtitle) || (method != "GET" && method != "HEAD") {
+	if s.AccessToken == "" || s.ClientIdentifier == "" {
+		return nil, ErrUnauthorized
+	}
+	if !subtitlePath.MatchString(subtitle) || (method != "GET" && method != "HEAD") {
 		return nil, ErrUnavailable
 	}
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
@@ -323,20 +410,29 @@ func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string
 		req.Header.Set("X-Plex-Token", s.AccessToken)
 		res, err := a.http.Do(req)
 		if err != nil {
+			a.verified.drop(s.ClientIdentifier, base)
 			continue
 		}
 		if res.StatusCode == 200 {
 			return res, nil
 		}
 		res.Body.Close()
+		if res.StatusCode == 401 || res.StatusCode == 403 {
+			a.verified.drop(s.ClientIdentifier, base)
+			return nil, ErrUnauthorized
+		}
+		if res.StatusCode == http.StatusNotFound {
+			return nil, errNotFound
+		}
+		a.verified.drop(s.ClientIdentifier, base)
 	}
 	return nil, ErrUnavailable
 }
 
 // SelectPlayback resolves a version and its subtitles from one metadata response.
-// ID zero prepares playback only when no version or resume prompt is needed.
-func (a API) SelectPlayback(ctx context.Context, s Server, key string, id int64) (PlaybackDetails, string, []Subtitle, error) {
-	d, err := a.details(ctx, s, key)
+// Empty version prepares playback only when no version or resume prompt is needed.
+func (a API) SelectPlayback(ctx context.Context, s Server, key, version string) (PlaybackDetails, string, []Subtitle, error) {
+	d, err := a.details(ctx, s, key, "?includeMarkers=1")
 	if err != nil {
 		return PlaybackDetails{}, "", nil, err
 	}
@@ -344,11 +440,15 @@ func (a API) SelectPlayback(ctx context.Context, s Server, key string, id int64)
 	if err != nil {
 		return info, "", nil, err
 	}
-	if id == 0 {
+	if version == "" {
 		if len(info.Versions) != 1 || info.ViewOffset > 0 {
 			return info, "", nil, nil
 		}
-		id = info.Versions[0].ID
+		version = info.Versions[0].ID
+	}
+	id, err := strconv.ParseInt(version, 10, 64)
+	if err != nil || id <= 0 {
+		return info, "", nil, media.ErrUnsupported
 	}
 	for _, m := range d.Media {
 		if m.ID == id && len(m.Part) == 1 && partPath.MatchString(m.Part[0].Key) && !strings.Contains(m.Part[0].Key, "..") {
@@ -366,12 +466,12 @@ func (a API) SelectPlayback(ctx context.Context, s Server, key string, id int64)
 			return info, m.Part[0].Key, subtitles, nil
 		}
 	}
-	return info, "", nil, ErrUnavailable
+	return info, "", nil, media.ErrUnsupported
 }
 
 // MarkWatched updates Plex only after validating the server's identity.
 func (a API) MarkWatched(ctx context.Context, s Server, key string, watched bool) error {
-	if !validKey(key) || s.AccessToken == "" || s.ClientIdentifier == "" {
+	if !validKey(key) {
 		return ErrUnavailable
 	}
 	action := "unscrobble"
@@ -384,7 +484,7 @@ func (a API) MarkWatched(ctx context.Context, s Server, key string, watched bool
 
 // SetRating changes a user's Plex rating. -1 clears it, otherwise Plex uses 0–10.
 func (a API) SetRating(ctx context.Context, s Server, key string, rating int) error {
-	if !validKey(key) || s.AccessToken == "" || s.ClientIdentifier == "" || rating < -1 || rating > 10 {
+	if !validKey(key) || rating < -1 || rating > 10 {
 		return ErrUnavailable
 	}
 	q := url.Values{"key": {key}, "identifier": {"com.plexapp.plugins.library"}, "rating": {strconv.Itoa(rating)}}
@@ -397,7 +497,10 @@ func (a API) writeAction(ctx context.Context, s Server, method, action string, q
 	if s.AccessToken == "" || s.ClientIdentifier == "" {
 		return ErrUnauthorized
 	}
-	for _, base := range endpoints(s) {
+	for _, base := range a.orderedEndpoints(s) {
+		if ctx.Err() != nil {
+			break
+		}
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
@@ -409,11 +512,16 @@ func (a API) writeAction(ctx context.Context, s Server, method, action string, q
 		req.Header.Set("X-Plex-Token", s.AccessToken)
 		res, err := a.http.Do(req)
 		if err != nil {
+			a.verified.drop(s.ClientIdentifier, base)
 			return ErrUnavailable
 		}
 		res.Body.Close()
 		if res.StatusCode/100 == 2 {
 			return nil
+		}
+		if res.StatusCode == 401 || res.StatusCode == 403 {
+			a.verified.drop(s.ClientIdentifier, base)
+			return ErrUnauthorized
 		}
 		return ErrUnavailable
 	}

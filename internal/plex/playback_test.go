@@ -56,7 +56,7 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 	if err != nil || len(item.Media) != 2 || item.Media[0].Width != 1920 || item.Media[0].AudioChannels != 2 || item.ClearLogo != "/library/metadata/5/clearLogo/99" {
 		t.Fatal("missing sanitized media information", item, err)
 	}
-	selected, selectedPart, subs, err := a.SelectPlayback(context.Background(), s, "5", 7)
+	selected, selectedPart, subs, err := a.SelectPlayback(context.Background(), s, "5", "7")
 	if err != nil || len(subs) != 1 || selectedPart == "" || len(selected.Versions) != 1 || selected.Versions[0].Streams[1].Key != "" {
 		t.Fatal("subtitle selection", selected, subs, err)
 	}
@@ -77,10 +77,7 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 	if _, err = a.OpenImage(context.Background(), s, "https://bad.example/image", "GET"); err == nil {
 		t.Fatal("external image accepted")
 	}
-	part, err := a.Part(context.Background(), s, "5", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
+	part := selectedPart
 	res, err := a.OpenPart(context.Background(), s, part, "GET", "bytes=0-2")
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +90,7 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 	if _, err = a.OpenPart(context.Background(), s, "/library/parts/4/1/../../secret", "GET", ""); err == nil {
 		t.Fatal("invalid part accepted")
 	}
-	if _, err = a.Part(context.Background(), s, "5", 8); err == nil {
+	if _, _, _, err = a.SelectPlayback(context.Background(), s, "5", "8"); err == nil {
 		t.Fatal("unsafe media accepted")
 	}
 	s.ClientIdentifier = "wrong"
@@ -235,7 +232,7 @@ func TestPreparePlaybackUsesOneMetadataRead(t *testing.T) {
 			defer ts.Close()
 			a := API{id: "test", http: ts.Client()}
 			s := Server{ClientIdentifier: "id", AccessToken: "test", Connections: []Connection{{URI: ts.URL}}}
-			_, part, subs, err := a.SelectPlayback(context.Background(), s, "5", 0)
+			_, part, subs, err := a.SelectPlayback(context.Background(), s, "5", "")
 			if err != nil || reads != 1 || (part != "") != tc.ready || (len(subs) == 1) != tc.ready {
 				t.Fatal(err, reads, part, subs)
 			}

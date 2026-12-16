@@ -21,7 +21,19 @@ const (
 var (
 	ErrUnauthorized = errors.New("not authorized")
 	ErrUnavailable  = errors.New("unavailable")
+	ErrUnsupported  = errors.New("unsupported media")
 	ErrExpired      = errors.New("link code expired")
+)
+
+// ImageKind identifies the semantic role of an artwork path for cache routing.
+type ImageKind uint8
+
+const (
+	ImageOther ImageKind = iota
+	ImagePoster
+	ImageLogo
+	ImageBackdrop
+	ImageCast
 )
 
 var (
@@ -110,7 +122,7 @@ func (q Query) Valid() bool {
 		return false
 	}
 	switch q.Filter {
-	case "", "unwatched", "watched", "progress":
+	case "", "unwatched", "watched", "progress", "uhd":
 	default:
 		return false
 	}
@@ -275,6 +287,7 @@ type Item struct {
 	GUIDs                 []GUID      `json:"Guid,omitempty"`
 	Genre                 []Tag       `json:"Genre,omitempty"`
 	Country               []Tag       `json:"Country,omitempty"`
+	Collection            []Tag       `json:"Collection,omitempty"`
 	Director              []Person    `json:"Director,omitempty"`
 	Writer                []Person    `json:"Writer,omitempty"`
 	Producer              []Person    `json:"Producer,omitempty"`
@@ -322,13 +335,14 @@ type JumpLetter struct {
 }
 
 type Page struct {
-	FocusKey string `json:"focusKey,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Items    []Item `json:"items"`
-	Start    int    `json:"start"`
-	Size     int    `json:"size"`
-	Total    *int   `json:"total,omitempty"`
-	Next     int    `json:"next,omitempty"`
+	FocusKey string   `json:"focusKey,omitempty"`
+	Title    string   `json:"title,omitempty"`
+	Items    []Item   `json:"items"`
+	People   []Person `json:"people,omitempty"`
+	Start    int      `json:"start"`
+	Size     int      `json:"size"`
+	Total    *int     `json:"total,omitempty"`
+	Next     int      `json:"next,omitempty"`
 }
 
 type Stream struct {
@@ -372,8 +386,20 @@ func (s *Stream) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+type Marker struct {
+	Type    string `json:"type"`
+	StartMs int64  `json:"startMs"`
+	EndMs   int64  `json:"endMs"`
+}
+
+type Extra struct {
+	RatingKey string `json:"ratingKey"`
+	Title     string `json:"title"`
+	Subtype   string `json:"subtype,omitempty"`
+}
+
 type Version struct {
-	ID         int64    `json:"id"`
+	ID         string   `json:"id"`
 	Container  string   `json:"container,omitempty"`
 	VideoCodec string   `json:"videoCodec,omitempty"`
 	AudioCodec string   `json:"audioCodec,omitempty"`
@@ -385,7 +411,10 @@ type Version struct {
 
 type PlaybackDetails struct {
 	RatingKey            string    `json:"ratingKey"`
+	ParentRatingKey      string    `json:"parentRatingKey,omitempty"`
 	GrandparentRatingKey string    `json:"grandparentRatingKey,omitempty"`
+	ParentIndex          *int      `json:"parentIndex,omitempty"`
+	Index                *int      `json:"index,omitempty"`
 	Type                 string    `json:"type"`
 	Title                string    `json:"title"`
 	ClearLogo            string    `json:"clearLogo,omitempty"`
@@ -394,6 +423,8 @@ type PlaybackDetails struct {
 	ViewCount            int       `json:"viewCount,omitempty"`
 	LastViewedAt         int64     `json:"lastViewedAt,omitempty"`
 	Versions             []Version `json:"versions"`
+	Markers              []Marker  `json:"markers,omitempty"`
+	Extras               []Extra   `json:"extras,omitempty"`
 }
 
 type Subtitle struct {

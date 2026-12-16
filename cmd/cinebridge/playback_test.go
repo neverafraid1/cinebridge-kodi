@@ -26,6 +26,9 @@ func (f *proxyFake) OpenPart(_ context.Context, _ media.Server, _ string, _ stri
 func (f *proxyFake) OpenImage(context.Context, media.Server, string, string) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/png"}}, Body: io.NopCloser(strings.NewReader("image"))}, nil
 }
+func (f *proxyFake) ValidImagePath(p string) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, "https://")
+}
 func (f *proxyFake) OpenSubtitle(context.Context, media.Server, string, string) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("subtitle"))}, nil
 }

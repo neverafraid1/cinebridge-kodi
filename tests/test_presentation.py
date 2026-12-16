@@ -36,12 +36,13 @@ class Presentation(unittest.TestCase):
                          ("pb-v-hevc.png", "pb-a-dtshdma.png", "pb-ch-51.png"))
         self.assertEqual(ui.media_badges({"videoCodec": "h264", "audioCodec": "truehd", "audioProfile": "atmos", "audioChannels": 8}),
                          ("pb-v-h264.png", "pb-a-atmos.png", "pb-ch-71.png"))
+        # Audio tracks preserve original raw track names verbatim (no rewriting/translation).
         self.assertEqual(ui.stream_label({"displayTitle": "粤语 (DCA 5.1)", "codec": "dca", "channels": 6}, "audio"),
-                         "粤语 · DTS 5.1")
+                         "粤语 (DCA 5.1)")
         self.assertEqual(ui.stream_label({"displayTitle": "Unknown (EAC3 5.1)", "codec": "eac3", "channels": 6}, "audio"),
-                         "DD+ 5.1")
+                         "Unknown (EAC3 5.1)")
         self.assertEqual(ui.stream_row({"displayTitle": "Unknown (EAC3 5.1)", "codec": "eac3", "channels": 6}, "audio"),
-                         ("未知语言", "DD+ 5.1"))
+                         ("Unknown (EAC3 5.1)", ""))
         self.assertEqual(ui.stream_row({"title": "次世代公映国配", "displayTitle": "国语 (DCA 5.1)", "codec": "dca", "channels": 6}, "audio"),
                          ("次世代公映国配", "DTS 5.1"))
         self.assertEqual(ui.stream_label({"title": "Simplified", "displayTitle": "简中", "codec": "srt"}, "subtitle"),
@@ -83,14 +84,14 @@ class Presentation(unittest.TestCase):
         # Plain DTS in German/Mandarin must NOT false-positive as DTS-HD MA ("ma" substring)
         german_dts = {"codec": "dca", "profile": "dts", "channels": 6, "displayTitle": "German (DTS 5.1)", "language": "German"}
         self.assertEqual(ui.media_badges({}, german_dts), ("", "pb-a-dts.png", "pb-ch-51.png"))
-        self.assertEqual(ui.stream_row(german_dts, "audio"), ("德语", "DTS 5.1"))
-        # Codec-only audio title must not erase language
+        self.assertEqual(ui.stream_row(german_dts, "audio"), ("German (DTS 5.1)", ""))
+        # Raw audio track title is shown verbatim without rewriting or codec duplication
         atmos = {"codec": "truehd", "profile": "atmos", "channels": 8, "title": "TrueHD 7.1 Atmos", "displayTitle": "English (TRUEHD 7.1)", "language": "English"}
-        self.assertEqual(ui.stream_label(atmos, "audio"), "英语 · Atmos 7.1")
-        # Placeholder 'def' audio title falls back cleanly
+        self.assertEqual(ui.stream_label(atmos, "audio"), "TrueHD 7.1 Atmos")
+        # Short raw title 'def' keeps exact original name and appends technical format on the right
         def_track = {"codec": "eac3", "channels": 6, "title": "def", "displayTitle": "Unknown (EAC3 5.1)"}
-        self.assertEqual(ui.stream_label(def_track, "audio"), "DD+ 5.1")
-        self.assertEqual(ui.stream_row(def_track, "audio"), ("未知语言", "DD+ 5.1"))
+        self.assertEqual(ui.stream_row(def_track, "audio"), ("def", "DD+ 5.1"))
+        self.assertEqual(ui.stream_label(def_track, "audio"), "def · DD+ 5.1")
         # Subtitle displayTitle with parenthetical script + trailing format
         sub = {"codec": "srt", "external": True, "displayTitle": "Chinese (Simplified) (SRT External)", "language": "Chinese"}
         self.assertEqual(ui.stream_row(sub, "subtitle"), ("简中", "SRT · 外挂"))
@@ -98,3 +99,19 @@ class Presentation(unittest.TestCase):
         series_row = {"rating": 8.2, "ratingImage": "imdb://image.rating"}
         ep_badges = ui.badges({"title": "Ep 1"}, series_row)
         self.assertTrue(ep_badges and ep_badges[0]["series"])
+
+    def test_cinema_helpers(self):
+        # CJK kinsoku: never start a new line with a comma/period, never split ASCII words/numbers
+        sample = "在1997年的香港，特工007与Judi Dench共同化解了一场危机，彻底扭转了局势。"
+        wrapped, _ = ui.short_plot(sample, max_units=20, max_lines=5)
+        for line in wrapped.split("[CR]"):
+            self.assertFalse(line.startswith(("，", "。", ",", ".")), wrapped)
+        self.assertIn("1997", wrapped)
+        self.assertIn("Judi", wrapped)
+        # Remaining time, version labels, monogram initials
+        self.assertEqual(ui.remaining_text({"viewOffset": 1800000, "duration": 4320000}), "剩 42 分钟")
+        self.assertEqual(ui.remaining_text({"viewOffset": 0, "duration": 4320000}), "")
+        self.assertEqual(ui.version_label({"width": 3840, "height": 2160, "dynamicRange": "Dolby Vision", "bitrate": 62400, "videoCodec": "hevc", "container": "mkv"}),
+                         "4K  ·  DV  ·  62.4 Mbps  ·  HEVC  ·  MKV")
+        self.assertEqual(ui.person_initials("Tom Cruise"), "TC")
+        self.assertEqual(ui.person_initials("梁朝伟"), "梁")

@@ -61,10 +61,5 @@ func (API) IsPosterPath(p string) bool {
 	return strings.HasPrefix(p, "/library/metadata/") && strings.Contains(p, "/thumb/")
 }
 
-// IsLogoPath reports whether an image path is a cacheable Plex ClearLogo.
-func (API) IsLogoPath(p string) bool {
-	return strings.Contains(p, "/clearLogo/")
-}
-
 // Extension returns a sanitized lowercase file extension from a part path.
 func Extension(part string) string { return media.Extension(part) }

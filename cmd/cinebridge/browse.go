@@ -27,13 +27,14 @@ type view struct {
 	ChooseSync bool `json:"chooseSync,omitempty"`
 	Stale      bool `json:"stale,omitempty"`
 	serverRef  *media.Server
-	Server     string         `json:"server,omitempty"`
-	Page       *media.Page     `json:"page,omitempty"`
-	Status     string         `json:"status"`
-	Last       string         `json:"last,omitempty"`
-	Servers    []choice       `json:"servers,omitempty"`
+	Server     string            `json:"server,omitempty"`
+	Page       *media.Page       `json:"page,omitempty"`
+	Item       *media.Item       `json:"item,omitempty"`
+	Status     string            `json:"status"`
+	Last       string            `json:"last,omitempty"`
+	Servers    []choice          `json:"servers,omitempty"`
 	Name       string            `json:"name,omitempty"`
-	Sections   []media.Section    `json:"sections,omitempty"`
+	Sections   []media.Section   `json:"sections,omitempty"`
 	Letters    []media.JumpLetter `json:"letters,omitempty"`
 	Total      *int              `json:"total,omitempty"`
 }
@@ -81,7 +82,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 	}
 	prov, err := openProvider(s)
 	if err != nil {
-		return view{Status: "unavailable"}
+		return view{Status: "corrupt_session"}
 	}
 	api := browseAPI{Provider: prov, cache: cache, scope: s.Scope, fresh: action == "servers" || action == "select"}
 	if action == "page" {
@@ -166,7 +167,10 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 				return view{Status: "storage_error"}
 			}
 		}
-		if q.LocalGenre != "" || (q.Sort != "" && q.Sort != "title") {
+		if q.LocalGenre != "" {
+			return view{Status: "invalid"}
+		}
+		if q.Sort != "" && q.Sort != "title" {
 			return view{Status: "letters", Server: args[0], Letters: []media.JumpLetter{}}
 		}
 		servers, err := api.Servers(ctx, s.Token)
@@ -178,13 +182,17 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		}
 		for _, srv := range servers {
 			if srv.ClientIdentifier == args[0] {
-				if letters, total, err := api.FirstCharacters(ctx, srv, q); err == nil {
-					return view{Status: "letters", Server: args[0], Letters: letters, Total: &total}
+				letters, total, err := api.FirstCharacters(ctx, srv, q)
+				if err == media.ErrUnauthorized {
+					return view{Status: "reauth"}
 				}
-				break
+				if err != nil {
+					return view{Status: "unavailable"}
+				}
+				return view{Status: "letters", Server: args[0], Letters: letters, Total: &total}
 			}
 		}
-		return view{Status: "letters", Server: args[0], Letters: []media.JumpLetter{}}
+		return view{Status: "unavailable"}
 	}
 	if action == "related" {
 		if len(args) != 2 || args[0] == "" || args[0] != s.LastServer || !media.ValidKey(args[1]) {
@@ -199,24 +207,61 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 				return view{Status: "storage_error"}
 			}
 		}
-		servers, err := api.Servers(ctx, s.Token)
-		if err == media.ErrUnauthorized {
-			return view{Status: "reauth"}
+		return openServerRows(ctx, api, s, args[0], "related", func(srv media.Server) (media.Page, error) {
+			return api.Related(ctx, srv, args[1], limit)
+		})
+	}
+	if action == "collection_items" {
+		if db == nil || len(args) != 4 || args[0] == "" || args[0] != s.LastServer || (args[1] != "movie" && args[1] != "show") || args[2] == "" {
+			return view{Status: "invalid"}
 		}
-		if err != nil {
-			return view{Status: "network_error"}
+		page, e := db.CollectionItems(ctx, s.Scope, args[0], args[1], args[2], args[3], 20)
+		if e != nil && e != store.ErrMissing {
+			return view{Status: "storage_error"}
 		}
-		for _, srv := range servers {
-			if srv.ClientIdentifier == args[0] {
-				if page, err := api.Related(ctx, srv, args[1], limit); err == nil {
-					srvCopy := srv
-					return view{Status: "related", Server: args[0], Page: &page, serverRef: &srvCopy}
-				}
-				break
+		srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
+		return view{Status: "collection_items", Server: args[0], Page: &page, serverRef: &srv}
+	}
+	if action == "random" {
+		if db == nil || len(args) != 6 || args[0] == "" || args[0] != s.LastServer {
+			return view{Status: "invalid"}
+		}
+		q := media.Query{Kind: args[1], Key: args[2], Start: 0, Size: 1, Search: args[3], Filter: args[4]}
+		if label, ok := strings.CutPrefix(args[5], "local:"); ok {
+			if label == "" {
+				return view{Status: "invalid"}
 			}
+			q.LocalGenre = label
+		} else {
+			q.Genre = args[5]
 		}
-		empty := media.Page{Items: []media.Item{}, Size: limit}
-		return view{Status: "related", Server: args[0], Page: &empty}
+		if !q.Valid() || (q.Kind != "movie" && q.Kind != "show") {
+			return view{Status: "invalid"}
+		}
+		l := store.List{Scope: s.Scope, Server: args[0], Kind: q.Kind, Key: q.Key}
+		item, e := db.RandomItem(ctx, l, q)
+		if e == store.ErrMissing {
+			return view{Status: "empty"}
+		}
+		if e != nil {
+			return view{Status: "storage_error"}
+		}
+		srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
+		return view{Status: "random", Server: args[0], Item: &item, serverRef: &srv}
+	}
+	if action == "next_up" {
+		if db == nil || len(args) != 2 || args[0] == "" || args[0] != s.LastServer || !media.ValidKey(args[1]) {
+			return view{Status: "invalid"}
+		}
+		item, e := db.NextUpForShow(ctx, s.Scope, args[0], args[1])
+		if e == store.ErrMissing {
+			return view{Status: "empty"}
+		}
+		if e != nil {
+			return view{Status: "storage_error"}
+		}
+		srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
+		return view{Status: "next_up", Server: args[0], Item: &item, serverRef: &srv}
 	}
 	if action == "hub" {
 		if (len(args) != 4 && len(args) != 5 && !(len(args) == 6 && args[1] == "actor")) || args[0] == "" || args[0] != s.LastServer {
@@ -228,8 +273,20 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		}
 		start, e1 := strconv.Atoi(args[2])
 		size, e2 := strconv.Atoi(args[3])
-		if e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > media.PageSize || (args[1] != "continue" && args[1] != "recent" && args[1] != "search" && args[1] != "actor") {
+		if e1 != nil || e2 != nil || start < 0 || start > 1<<31-1 || size < 1 || size > media.PageSize || (args[1] != "continue" && args[1] != "recent" && args[1] != "search" && args[1] != "actor" && args[1] != "top_unwatched") {
 			return view{Status: "invalid"}
+		}
+		if args[1] == "top_unwatched" {
+			if db == nil {
+				return view{Status: "invalid"}
+			}
+			y, m, d := time.Now().Date()
+			seed := int64(y*10000 + int(m)*100 + d)
+			page, e := db.CuratedHub(ctx, s.Scope, args[0], "top_unwatched", seed, start, size)
+			if e != nil && e != store.ErrMissing {
+				return view{Status: "storage_error"}
+			}
+			return view{Status: "hub", Server: args[0], Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}}
 		}
 		if args[1] == "search" && db != nil {
 			if strings.TrimSpace(search) == "" || len(search) > 300 {
@@ -243,6 +300,13 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 				page, e := db.SearchTitles(ctx, s.Scope, args[0], search, start, size)
 				if e != nil {
 					return view{Status: "storage_error"}
+				}
+				if start == 0 {
+					people, pe := db.SearchPeople(ctx, s.Scope, args[0], search, 12)
+					if pe != nil {
+						return view{Status: "storage_error"}
+					}
+					page.People = people
 				}
 				return view{Status: "hub", Server: args[0], Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}}
 			}
@@ -259,7 +323,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			if err != nil {
 				return view{Status: "storage_error"}
 			}
-			return view{Status: "hub", Server: args[0], Page: &page, serverRef: &media.Server{ClientIdentifier: args[0]}}
+			return view{Status: "hub", Server: args[0], Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}}
 		}
 		return openHub(ctx, api, s, args[0], args[1], search, start, size)
 	}
@@ -391,6 +455,9 @@ func openServerRows(ctx context.Context, api library, s session, id, status stri
 			if err == nil {
 				return view{Status: status, Server: id, Page: &page, serverRef: &srv}
 			}
+			if err == media.ErrUnauthorized {
+				return view{Status: "reauth"}
+			}
 			break
 		}
 	}
@@ -451,7 +518,7 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 			var page media.Page
 			page, e = db.QueryPage(ctx, l, q)
 			if e == nil {
-				return view{Status: "page", Server: id, Page: &page, serverRef: &media.Server{ClientIdentifier: id}}
+				return view{Status: "page", Server: id, Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: id}}
 			}
 		}
 		if e != store.ErrMissing {
@@ -473,6 +540,9 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 			p, err := api.Page(ctx, srv, q)
 			if err == nil {
 				return view{Status: "page", Server: id, Page: &p, serverRef: &srv}
+			}
+			if err == media.ErrUnauthorized {
+				return view{Status: "reauth"}
 			}
 			break
 		}
