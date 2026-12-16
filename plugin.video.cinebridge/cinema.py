@@ -1,8 +1,8 @@
 """Full-screen remote UI. Kodi owns focus and rendering, Go owns the catalogue."""
 from concurrent.futures import ThreadPoolExecutor
+import sys
 import threading
 import time
-from urllib.parse import urlencode
 
 import xbmc
 import xbmcaddon
@@ -10,6 +10,7 @@ import xbmcgui
 import xbmcvfs
 
 import bridge
+import playback
 import prefs
 from presentation import (
     badges,
@@ -30,7 +31,6 @@ from presentation import (
 from i18n import tr
 
 
-ROOT = "plugin://plugin.video.cinebridge/"
 LIBRARIES, MODAL, MODAL_SCROLL, CONTINUE, RECENT, TOP_UNWATCHED = 100, 102, 104, 110, 120, 130
 WALL, JUMP, SCRUB, WALL_MODES, PEOPLE = 200, 204, 205, 206, 208
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
@@ -516,6 +516,8 @@ class Cinema(xbmcgui.WindowXML):
         self.bind(LIBRARIES, sections)
         self.focus_on(LIBRARIES if self.rows[LIBRARIES] else 101)
         self.load_home(initial=True)
+        if self.home.get("chooseSync"):
+            self.open_sync_settings()
 
     def _check_play_sync(self):
         if not self.play_sync_until:
@@ -567,6 +569,10 @@ class Cinema(xbmcgui.WindowXML):
         for control, future, done in ready:
             try:
                 result = future.result()
+            except playback.RequestError as err:
+                xbmc.log(f"CineBridge job {control!r} failed: {err!r}", xbmc.LOGWARNING)
+                self.toast(str(err))
+                continue
             except (OSError, bridge.BackendError) as err:
                 status = err.status if isinstance(err, bridge.BackendError) else "network_error"
                 xbmc.log(f"CineBridge job {control!r} failed: {err!r}", xbmc.LOGWARNING)
@@ -2044,6 +2050,7 @@ class Cinema(xbmcgui.WindowXML):
             {"label": tr("同步状态")},
             {"label": tr("切换服务器")},
             {"label": tr("插件设置")},
+            {"label": tr("退出登录")},
         ]
         def picked(choice):
             if choice == 0:
@@ -2054,6 +2061,14 @@ class Cinema(xbmcgui.WindowXML):
                 self.switch_server(keep_focus=True)
             elif choice == 3:
                 self.open_plugin_settings(keep_focus=True)
+            elif choice == 4:
+                self.close_modal()
+                if not xbmcgui.Dialog().yesno("CineBridge", tr("清除本机授权、服务器选择、媒体缓存和待发送的观看进度？")):
+                    return
+                def logged_out(_reply):
+                    self.alive = False
+                    self.close()
+                self.submit("logout", lambda: read("logout", allowed=("login",)), logged_out)
         self.open_modal(self.home.get("name") or "CineBridge", items, picked, anchor="top")
 
     def open_plugin_settings(self, keep_focus=False):
@@ -2341,34 +2356,123 @@ class Cinema(xbmcgui.WindowXML):
                 self.extend(control, -1)
 
     def play(self, row, resume=True):
-        args = dict(action="play", server=self.server, key=row["ratingKey"],
-                    position="resume" if resume else "start")
         series_key = row.get("grandparentRatingKey") or ((self.series or {}).get("ratingKey") if row.get("type") == "episode" else "")
-        if series_key:
-            args["series"] = series_key
+        version = None
+        tracks = None
         if self.screen == "detail" and row["ratingKey"] == self.track_key:
             ver = self.version or self.default_version
             if ver:
                 merged = dict(self.default_tracks)
                 merged.update(self.tracks)
-                args.update(version=ver, **merged)
-        path = ROOT + "?" + urlencode(args)
-        item = xbmcgui.ListItem(label=title(row), path=path)
-        item.setProperty("IsPlayable", "true")
-        item.setProperty("ForceResolvePlugin", "true")
-        self.refresh_after_play = True
-        xbmc.Player().play(path, item)
+                version = ver
+                tracks = merged
+        server = self.server
+
+        def work():
+            return playback.prepare_playback(
+                server,
+                row["ratingKey"],
+                row=row,
+                resume=resume,
+                version=version,
+                tracks=tracks,
+                series_key=series_key,
+            )
+
+        def done(prepared):
+            if not prepared:
+                return
+            result, should_resume, explicit_tracks, resolved_series = prepared
+            self.refresh_after_play = True
+            try:
+                playback.play_prepared(
+                    result,
+                    server,
+                    row=row,
+                    resume=should_resume,
+                    explicit_tracks=explicit_tracks,
+                    series_key=resolved_series,
+                )
+            except playback.RequestError as err:
+                self.refresh_after_play = False
+                self.toast(str(err))
+
+        self.submit("play", work, done)
 
     def play_trailer(self):
         if not self.trailer or not self.trailer.get("ratingKey"):
             self.toast(tr("该片暂无预告片"))
             return
-        args = dict(action="play", server=self.server, key=self.trailer["ratingKey"], trailer="1")
-        path = ROOT + "?" + urlencode(args)
-        item = xbmcgui.ListItem(label=self.trailer.get("title") or tr("预告片"), path=path)
-        item.setProperty("IsPlayable", "true")
-        item.setProperty("ForceResolvePlugin", "true")
-        xbmc.Player().play(path, item)
+        trailer = dict(self.trailer)
+        server = self.server
+
+        def work():
+            return playback.prepare_playback(
+                server,
+                trailer["ratingKey"],
+                row=trailer,
+                resume=False,
+                is_trailer=True,
+            )
+
+        def done(prepared):
+            if not prepared:
+                return
+            result, _, _, _ = prepared
+            try:
+                playback.play_prepared(result, server, row=trailer, resume=False, is_trailer=True)
+            except playback.RequestError as err:
+                self.toast(str(err))
+
+        self.submit("play", work, done)
+
+    def start_season_queue(self):
+        if not self.current or EPISODES not in self.sources:
+            return
+        server = self.server
+        season_key = self.sources[EPISODES]["key"]
+        first_key = self.current["ratingKey"]
+        series_key = (self.series or {}).get("ratingKey") or self.current.get("grandparentRatingKey") or ""
+
+        def work():
+            rows = playback.collect_season_queue(server, season_key, first_key=first_key)
+            if not rows:
+                return None
+            first = rows[0]
+            prepared = playback.prepare_playback(
+                server,
+                first["ratingKey"],
+                row=first,
+                resume=True,
+                series_key=series_key or first.get("grandparentRatingKey") or "",
+                queued=True,
+            )
+            if not prepared:
+                return None
+            return rows, prepared
+
+        def done(payload):
+            if not payload:
+                return
+            rows, (result, should_resume, explicit_tracks, resolved_series) = payload
+            playback.set_play_queue(server, rows[1:], series_key=resolved_series)
+            self.refresh_after_play = True
+            try:
+                playback.play_prepared(
+                    result,
+                    server,
+                    row=rows[0],
+                    resume=should_resume,
+                    explicit_tracks=explicit_tracks,
+                    series_key=resolved_series,
+                    clear_queue=False,
+                )
+            except playback.RequestError as err:
+                self.refresh_after_play = False
+                playback.clear_play_queue()
+                self.toast(str(err))
+
+        self.submit("play", work, done)
 
     def onClick(self, control):
         if self.entering_detail:
@@ -2415,10 +2519,7 @@ class Cinema(xbmcgui.WindowXML):
             body = self.current.get("summary") or (self.series or {}).get("summary") or facts(self.current)
             self.open_text_modal(title(self.current), body, subtitle=facts(self.current))
         elif control == 303:
-            self.refresh_after_play = True
-            url = ROOT + "?" + urlencode(dict(action="queue_play", server=self.server, source="season",
-                                              key=self.sources[EPISODES]["key"], first=self.current["ratingKey"]))
-            xbmc.executebuiltin("RunPlugin(" + url + ")")
+            self.start_season_queue()
         elif control == 308 and self.current and self.current.get("ratingKey"):
             watched = bool(self.current.get("viewCount"))
             self.toggle_watched(self.current, "unwatched" if watched else "watched", EPISODES if self.series else 301)
@@ -2469,16 +2570,100 @@ class Cinema(xbmcgui.WindowXML):
                 self.detail(row)
 
 
+def _pick_server(home):
+    if home.get("status") == "unavailable":
+        xbmcgui.Dialog().notification("CineBridge", tr("无法连接所选服务器，请重新选择。"))
+    servers = home.get("servers") or []
+    labels = []
+    for srv in servers:
+        label = srv["name"]
+        if sum(1 for other in servers if other["name"] == srv["name"]) > 1:
+            label += "  ·  " + srv["id"][-6:]
+        if srv["id"] == home.get("last"):
+            label += tr("  ·  上次使用")
+        if srv.get("offline"):
+            label += tr("  ·  离线")
+        labels.append(label)
+    labels.append(tr("刷新服务器列表"))
+    choice = xbmcgui.Dialog().select(tr("选择 Plex 服务器"), labels)
+    if choice < 0:
+        return None
+    if choice == len(servers):
+        return bridge.call("servers", timeout=20)
+    return bridge.call("select", servers[choice]["id"], timeout=20)
+
+
+def _ensure_ready():
+    """Resolve login, session reset, or server selection before opening Cinema."""
+    home = bridge.call("home", timeout=15)
+    for _ in range(12):
+        status = home.get("status")
+        if status == "sections":
+            return home
+        if status == "login":
+            result = playback.link_plex("CineBridge")
+            if result in ("linked", "saved"):
+                home = bridge.call("home", timeout=15)
+                continue
+            if result:
+                xbmcgui.Dialog().ok(
+                    "CineBridge",
+                    {
+                        "expired": tr("授权码已过期，请重试。"),
+                        "storage_error": tr("无法保存授权。"),
+                    }.get(result, tr("授权失败，请检查网络。")),
+                )
+            return None
+        if status == "corrupt_session":
+            if not xbmcgui.Dialog().yesno("CineBridge", tr("重置损坏的授权文件并重新登录？")):
+                return None
+            home = bridge.call("reset_session", timeout=15)
+            if home.get("status") != "login":
+                xbmcgui.Dialog().ok("CineBridge", tr("本机存储读写失败。"))
+                return None
+            continue
+        if status == "reauth":
+            if not xbmcgui.Dialog().yesno("CineBridge", tr("授权已失效，请退出后重新登录。")):
+                return None
+            home = bridge.call("logout", timeout=15)
+            if home.get("status") != "login":
+                xbmcgui.Dialog().ok("CineBridge", tr("本机存储读写失败。"))
+                return None
+            continue
+        if status in ("servers", "unavailable") and home.get("servers"):
+            nxt = _pick_server(home)
+            if nxt is None:
+                return None
+            home = nxt
+            continue
+        if status == "storage_error":
+            xbmcgui.Dialog().ok("CineBridge", tr("本机存储读写失败。"))
+        elif status == "overloaded":
+            xbmcgui.Dialog().ok("CineBridge", tr("后端繁忙，请稍后重试。"))
+        else:
+            xbmcgui.Dialog().ok("CineBridge", tr("无法连接 Plex，请检查网络。"))
+        return None
+    return None
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "sync_settings":
+        try:
+            playback.run_sync_settings_dialog("CineBridge")
+        except playback.RequestError as err:
+            xbmcgui.Dialog().ok("CineBridge", str(err))
+        except (OSError, ValueError) as err:
+            xbmc.log(f"CineBridge sync_settings failed: {err!r}", xbmc.LOGERROR)
+            xbmcgui.Dialog().ok("CineBridge", tr("无法启动 CineBridge 或请求超时。"))
+        return
     addon = xbmcaddon.Addon()
     try:
-        home = bridge.call("home", timeout=15)
+        home = _ensure_ready()
     except (OSError, ValueError) as err:
         xbmc.log(f"CineBridge startup home call failed: {err!r}", xbmc.LOGERROR)
         xbmcgui.Dialog().notification("CineBridge", tr("读取失败，请重试。"))
         return
-    if home.get("status") != "sections":
-        xbmc.executebuiltin("ActivateWindow(Videos," + ROOT + ",return)")
+    if not home:
         return
     window = Cinema("CineBridge.xml", xbmcvfs.translatePath(addon.getAddonInfo("path")), "Default", "1080i")
     window.start(home)

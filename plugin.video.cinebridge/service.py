@@ -40,6 +40,7 @@ class PlaybackMonitor(xbmc.Player):
         self.dismissed = set()
         self.overlay_active = False
         self.ended_session = None
+        self._advancing_until = 0.0
 
         self.pending = deque()
         self.ready = threading.Condition(self.lock)
@@ -130,6 +131,7 @@ class PlaybackMonitor(xbmc.Player):
             self.server = meta.get("server") or ""
             self.dismissed = set()
             self.ended_session = None
+            self._advancing_until = 0.0
             self._sample_locked()
         self.apply_tracks(sid)
 
@@ -203,7 +205,13 @@ class PlaybackMonitor(xbmc.Player):
     def onPlayBackEnded(self): self.finish(True)
     def onPlayBackError(self): self.finish(False)
 
+    def mark_queue_advance(self, ttl=5.0):
+        with self.lock:
+            self._advancing_until = time.monotonic() + ttl
+
     def finish(self, ended):
+        should_advance = False
+        should_clear = False
         with self.lock:
             if not self.session:
                 return
@@ -211,11 +219,53 @@ class PlaybackMonitor(xbmc.Player):
             self.emit("stopped", ended)
             if ended:
                 self.ended_session = sid
+            advancing = time.monotonic() < self._advancing_until
+            if ended and not self.overlay_active and not advancing and not self.closing:
+                should_advance = True
+            elif not ended and not advancing:
+                should_clear = True
             self.session = None
             self.state = "stopped"
             self.markers = []
             self.next_ep = None
             self.dismissed = set()
+        if should_clear:
+            try:
+                import playback
+                playback.clear_play_queue()
+            except Exception:
+                pass
+        elif should_advance:
+            self._advance_play_queue()
+
+    def _advance_play_queue(self):
+        try:
+            import playback
+            nxt = playback.pop_play_queue()
+        except Exception as err:
+            _log(f"play_queue pop failed: {err!r}")
+            return
+        if not nxt:
+            return
+        server, series_key, entry = nxt
+        self.mark_queue_advance()
+
+        def worker():
+            try:
+                playback.play_item(
+                    server,
+                    entry["ratingKey"],
+                    row=entry,
+                    resume=False,
+                    series_key=entry.get("grandparentRatingKey") or series_key,
+                    queued=True,
+                    player=self,
+                    clear_queue=False,
+                )
+            except Exception as err:
+                _log(f"play_queue advance failed: {err!r}")
+
+        threading.Thread(target=worker, name="CineBridge queue", daemon=True).start()
 
     def was_ended(self, sid):
         with self.lock:

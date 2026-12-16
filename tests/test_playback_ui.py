@@ -1,9 +1,13 @@
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import types
 import unittest
 from unittest.mock import Mock, patch
+
+
+ADDON_ROOT = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge"
 
 
 class Item:
@@ -15,11 +19,19 @@ class Item:
     def setInfo(self, kind, values): self.info = values
     def setArt(self, art): self.art = art
     def getVideoInfoTag(self): return self.tag
+
+
 class Tag:
-    def __init__(self): self.cast, self.ids, self.resume, self.rating, self.video, self.audio = [], {}, None, None, [], []
+    def __init__(self):
+        self.cast, self.ids, self.resume, self.rating, self.video, self.audio = [], {}, None, None, [], []
+        self.title, self.plot, self.media_type, self.duration = "", "", "", 0
     def __getattr__(self, name):
         if name.startswith("set"): return lambda *args: None
         raise AttributeError(name)
+    def setTitle(self, v): self.title = v
+    def setPlot(self, v): self.plot = v
+    def setMediaType(self, v): self.media_type = v
+    def setDuration(self, v): self.duration = v
     def setCast(self, cast): self.cast = cast
     def setUniqueIDs(self, ids): self.ids = ids
     def setRating(self, *args): self.rating = args
@@ -27,107 +39,165 @@ class Tag:
     def setResumePoint(self, *args): self.resume = args
     def addVideoStream(self, stream): self.video.append(stream)
     def addAudioStream(self, stream): self.audio.append(stream)
+
+
 class Addon:
     def getAddonInfo(self, key): return {"name": "test", "path": "/tmp", "profile": "/tmp"}[key]
+
+
 class Dialog:
     def yesno(self, *args): return True
     def select(self, *args): return 0
     def ok(self, *args): pass
+    def notification(self, *args): pass
+
+
+def _load_playback(modules):
+    spec = importlib.util.spec_from_file_location("playback_under_test", ADDON_ROOT / "playback.py")
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, modules):
+        spec.loader.exec_module(module)
+    return module
 
 
 class PlaybackUI(unittest.TestCase):
-    def test_rating_choices_only_send_explicit_action(self):
-        for selection, expected in ((7, "7"), (0, "-1"), (-1, None)):
-            calls, builtins = [], []
-            class RatingDialog(Dialog):
-                def select(self, *args): return selection
-                def notification(self, *args): pass
-            modules = {"xbmc": types.SimpleNamespace(executebuiltin=lambda action: builtins.append(action)),
-                       "i18n": types.SimpleNamespace(tr=lambda text: text),
-                       "bridge": types.SimpleNamespace(call=lambda *args, **kwargs: calls.append(args) or {"status": "ok"}),
-                       "xbmcaddon": types.SimpleNamespace(Addon=Addon),
-                       "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=RatingDialog),
-                       "xbmcvfs": types.SimpleNamespace(), "xbmcplugin": types.SimpleNamespace()}
-            script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
-            with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=rate&server=a&key=1"]):
-                spec = importlib.util.spec_from_file_location("rating_ui", script)
-                spec.loader.exec_module(importlib.util.module_from_spec(spec))
-            self.assertEqual(calls, [] if expected is None else [("rating_set", "a", "1", expected)])
-            self.assertEqual(builtins, [] if expected is None else ["Container.Refresh"])
-
     def test_single_version_no_resume_needs_one_request(self):
-        modules = {name: Mock() for name in
-                   ("xbmc", "xbmcgui", "xbmcaddon", "xbmcplugin", "xbmcvfs", "bridge", "i18n")}
-        call = modules["bridge"].call
-        call.return_value = {"status": "prepared", "url": "http://127.0.0.1/x"}
-        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
-        with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
-            spec = importlib.util.spec_from_file_location("single_playback", script)
-            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        played = []
+        props = {}
+        window = types.SimpleNamespace(
+            getProperty=lambda k: props.get(k, ""),
+            setProperty=lambda k, v: props.__setitem__(k, v),
+            clearProperty=lambda k: props.pop(k, None),
+        )
+        call = Mock(return_value={"status": "prepared", "id": "a" * 32, "url": "http://127.0.0.1/x"})
+        player = types.SimpleNamespace(play=lambda url, item: played.append((url, item)))
+        modules = {
+            "xbmc": types.SimpleNamespace(Player=lambda: player),
+            "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=Mock(return_value=Dialog()), Window=lambda _: window),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "bridge": types.SimpleNamespace(call=call),
+            "i18n": types.SimpleNamespace(tr=lambda text: text),
+        }
+        with patch.dict(sys.modules, modules):
+            mod = _load_playback(modules)
+            ok = mod.play_item("a", "1", resume=False)
+        self.assertTrue(ok)
         call.assert_called_once_with("play_prepare", "a", "1", timeout=20)
         modules["xbmcgui"].Dialog.assert_not_called()
-        self.assertTrue(modules["xbmcplugin"].setResolvedUrl.call_args.args[1])
+        self.assertEqual(len(played), 1)
+        self.assertEqual(played[0][0], "http://127.0.0.1/x")
+        self.assertEqual(played[0][1].properties["StartOffset"], "0")
 
     def test_cancel_resume_does_not_start_playback(self):
-        actions, resolved = [], []
+        actions, played = [], []
         def call(action, *args, **kwargs):
             actions.append(action)
             return {"status": "play_details", "details": {"viewOffset": 90000, "versions": [{"id": 8}]}}
         class CancelDialog(Dialog):
             def select(self, *args): return -1
-        modules = {"xbmc": types.SimpleNamespace(), "i18n": types.SimpleNamespace(tr=lambda text: text),
-                   "bridge": types.SimpleNamespace(call=call), "xbmcaddon": types.SimpleNamespace(Addon=Addon),
-                   "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=CancelDialog),
-                   "xbmcvfs": types.SimpleNamespace(),
-                   "xbmcplugin": types.SimpleNamespace(setResolvedUrl=lambda *args: resolved.append(args))}
-        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
-        with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
-            spec = importlib.util.spec_from_file_location("cancel_resume_ui", script)
-            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        player = types.SimpleNamespace(play=lambda url, item: played.append((url, item)))
+        modules = {
+            "xbmc": types.SimpleNamespace(Player=lambda: player),
+            "i18n": types.SimpleNamespace(tr=lambda text: text),
+            "bridge": types.SimpleNamespace(call=call),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=CancelDialog, Window=lambda _: Mock()),
+        }
+        with patch.dict(sys.modules, modules):
+            mod = _load_playback(modules)
+            ok = mod.play_item("a", "1", resume="ask")
+        self.assertFalse(ok)
         self.assertEqual(actions, ["play_prepare"])
-        self.assertFalse(resolved[0][1])
+        self.assertEqual(played, [])
 
-    def test_resolved_url_latest_resume_and_subtitles(self):
-        events = []
+    def test_direct_play_sets_start_offset_resume_subtitles_and_metadata(self):
+        played = []
+        props = {}
+        window = types.SimpleNamespace(
+            getProperty=lambda k: props.get(k, ""),
+            setProperty=lambda k, v: props.__setitem__(k, v),
+            clearProperty=lambda k: props.pop(k, None),
+        )
         def call(action, *args, **kwargs):
             if len(args) == 2:
                 return {"status": "play_details", "details": {"viewOffset": 1000, "versions": [{"id": 8}]}}
-            return {"status": "prepared", "url": "http://127.0.0.1/x", "offset": 3000, "duration": 60000,
-                    "subtitles": ["http://127.0.0.1/sub.srt"]}
-        modules = {"xbmc": types.SimpleNamespace(Actor=lambda *args: args, VideoStreamDetail=lambda **kwargs: kwargs, AudioStreamDetail=lambda **kwargs: kwargs),
-                   "i18n": types.SimpleNamespace(tr=lambda text: text),
-                   "bridge": types.SimpleNamespace(call=call),
-                   "xbmcaddon": types.SimpleNamespace(Addon=Addon),
-                   "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=Dialog),
-                   "xbmcvfs": types.SimpleNamespace(),
-                   "xbmcplugin": types.SimpleNamespace(setResolvedUrl=lambda *args: events.append(args),
-                                                         endOfDirectory=lambda *a, **k: self.fail("play ended directory"))}
-        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "default.py"
-        with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["plugin://test", "1", "?action=play&server=a&key=1"]):
-            spec = importlib.util.spec_from_file_location("playback_ui", script)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            item = events[0][2]
-            self.assertTrue(events[0][1])
-            self.assertEqual(item.tag.resume, (3.0, 60.0))
-            self.assertEqual(item.path, "http://127.0.0.1/x")
-            self.assertEqual(item.subtitles, ["http://127.0.0.1/sub.srt"])
-            info = module.media_item({"type": "movie", "title": "Sample", "rating": 8.0,
-                "thumb": "poster", "art": "background", "Guid": [{"id": "imdb://tt1"}],
-                "Role": [{"tag": "Actor", "role": "Role"}], "viewOffset": 2000, "duration": 10000,
-                "Media": [{"width": 3840, "height": 2160, "videoCodec": "hevc", "audioCodec": "truehd", "audioChannels": 8}]}, "movie")
-            self.assertEqual(info.tag.rating, (8.0, 0, "default", True))
-            self.assertEqual(info.art["poster"], "poster")
-            self.assertEqual(info.tag.ids, {"imdb": "tt1"})
-            self.assertEqual(info.tag.resume, (2.0, 10.0))
-            self.assertEqual(len(info.tag.cast), 1)
-            self.assertEqual(info.tag.video[0]["width"], 3840)
-            self.assertEqual(info.tag.audio[0]["channels"], 8)
-            series = module.media_item({"type": "show", "title": "Series", "leafCount": 20,
-                                        "viewedLeafCount": 7, "childCount": 2}, "show")
-            self.assertEqual(series.properties["TotalEpisodes"], "20")
-            self.assertEqual(series.properties["WatchedEpisodes"], "7")
-            self.assertEqual(series.properties["UnWatchedEpisodes"], "13")
-            self.assertEqual(series.properties["TotalSeasons"], "2")
+            return {
+                "status": "prepared",
+                "id": "b" * 32,
+                "url": "http://127.0.0.1/x",
+                "offset": 3000,
+                "duration": 60000,
+                "subtitles": ["http://127.0.0.1/sub.srt"],
+                "markers": [{"type": "intro", "startMs": 1000, "endMs": 5000}],
+            }
+        player = types.SimpleNamespace(play=lambda url, item: played.append((url, item)))
+        modules = {
+            "xbmc": types.SimpleNamespace(Player=lambda: player),
+            "i18n": types.SimpleNamespace(tr=lambda text: text),
+            "bridge": types.SimpleNamespace(call=call),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=Dialog, Window=lambda _: window),
+        }
+        row = {
+            "type": "movie",
+            "title": "Sample",
+            "summary": "Plot",
+            "rating": 8.0,
+            "duration": 60000,
+            "thumb": "poster",
+            "art": "background",
+        }
+        with patch.dict(sys.modules, modules):
+            mod = _load_playback(modules)
+            ok = mod.play_item("a", "1", row=row, resume="ask")
+        self.assertTrue(ok)
+        url, item = played[0]
+        self.assertEqual(url, "http://127.0.0.1/x")
+        self.assertEqual(item.path, "http://127.0.0.1/x")
+        self.assertEqual(item.properties["StartOffset"], "3.000")
+        self.assertEqual(item.tag.resume, (3.0, 60.0))
+        self.assertEqual(item.subtitles, ["http://127.0.0.1/sub.srt"])
+        self.assertEqual(item.tag.title, "Sample")
+        self.assertEqual(item.tag.plot, "Plot")
+        self.assertEqual(item.art["poster"], "poster")
+        self.assertEqual(item.art["fanart"], "background")
+        meta = json.loads(props["pb.playback_meta"])
+        self.assertEqual(meta["session"], "b" * 32)
+        self.assertEqual(meta["markers"][0]["type"], "intro")
 
-if __name__ == "__main__": unittest.main()
+    def test_explicit_tracks_stage_pb_tracks(self):
+        played = []
+        props = {}
+        window = types.SimpleNamespace(
+            getProperty=lambda k: props.get(k, ""),
+            setProperty=lambda k, v: props.__setitem__(k, v),
+            clearProperty=lambda k: props.pop(k, None),
+        )
+        call = Mock(return_value={
+            "status": "prepared",
+            "id": "c" * 32,
+            "url": "http://127.0.0.1/y",
+            "streams": [
+                {"id": "10", "streamType": 2},
+                {"id": "11", "streamType": 2},
+                {"id": "20", "streamType": 3},
+            ],
+        })
+        player = types.SimpleNamespace(play=lambda url, item: played.append((url, item)))
+        sys_path = str(ADDON_ROOT)
+        modules = {
+            "xbmc": types.SimpleNamespace(Player=lambda: player),
+            "i18n": types.SimpleNamespace(tr=lambda text: text),
+            "bridge": types.SimpleNamespace(call=call),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=Dialog, Window=lambda _: window),
+        }
+        with patch.dict(sys.modules, modules), patch.object(sys, "path", [sys_path] + sys.path):
+            mod = _load_playback(modules)
+            ok = mod.play_item("a", "1", version="99", tracks={"audio": "11", "subtitle": "off"}, resume=False)
+        self.assertTrue(ok)
+        self.assertEqual(json.loads(props["pb.tracks"]), {"audio": 1, "subtitle": -1, "session": "c" * 32})
+
+
+if __name__ == "__main__":
+    unittest.main()

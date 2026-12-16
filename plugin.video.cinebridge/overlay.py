@@ -1,6 +1,5 @@
 """Transparent playback overlay for Skip Intro / Credits and Apple TV+ Up Next."""
 import time
-from urllib.parse import urlencode
 
 import xbmc
 import xbmcaddon
@@ -8,8 +7,8 @@ import xbmcgui
 import xbmcvfs
 
 from i18n import tr
+import playback
 
-ROOT = "plugin://plugin.video.cinebridge/"
 BTN_SKIP = 501
 BTN_NEXT = 502
 PROGRESS_BAR = 503
@@ -166,13 +165,23 @@ def show_up_next(player, server, next_ep, countdown=12, session_id=""):
     finally:
         dlg.close()
     if dlg.action_taken == "play_next" or auto_fire:
-        args = dict(action="play", server=server, key=next_ep["ratingKey"], position="start", queued="1")
-        if next_ep.get("grandparentRatingKey"):
-            args["series"] = next_ep["grandparentRatingKey"]
-        path = ROOT + "?" + urlencode(args)
-        item = xbmcgui.ListItem(label=next_ep.get("title") or "", path=path)
-        item.setProperty("IsPlayable", "true")
-        item.setProperty("ForceResolvePlugin", "true")
-        player.play(path, item)
-        return "played"
+        playback.pop_play_queue(expected_key=next_ep["ratingKey"])
+        if hasattr(player, "mark_queue_advance"):
+            player.mark_queue_advance()
+        try:
+            played = playback.play_item(
+                server,
+                next_ep["ratingKey"],
+                row=next_ep,
+                resume=False,
+                series_key=next_ep.get("grandparentRatingKey") or "",
+                queued=True,
+                player=player,
+                clear_queue=False,
+            )
+            return "played" if played else "dismissed"
+        except (playback.RequestError, OSError, ValueError) as err:
+            xbmc.log(f"CineBridge Up Next play failed: {err!r}", xbmc.LOGWARNING)
+            xbmcgui.Dialog().notification("CineBridge", tr("准备播放失败。"))
+            return "dismissed"
     return "dismissed"

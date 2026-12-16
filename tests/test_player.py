@@ -95,6 +95,69 @@ class TestPlayer(unittest.TestCase):
             self.assertEqual([c[4] for c in calls], ["1", "1002", "1003"])
             self.assertEqual(calls[-1][2], "stopped")
 
+    def test_play_queue_advances_on_end_and_clears_on_manual_stop(self):
+        advanced = threading.Event()
+        played_items = []
+        cleared = []
+
+        class Player:
+            def getPlayingFile(self): return "http://127.0.0.1:1234/play/" + "b" * 32 + ".mkv"
+            def isPlaying(self): return True
+            def getTime(self): return 88.0
+            def getTotalTime(self): return 90.0
+
+        queue = [("srv", "series1", {"ratingKey": "202", "title": "Next Ep"})]
+
+        def fake_pop():
+            return queue.pop(0) if queue else None
+
+        def fake_play_item(*args, **kwargs):
+            played_items.append((args, kwargs))
+            advanced.set()
+            return True
+
+        fake_playback = types.SimpleNamespace(
+            pop_play_queue=fake_pop,
+            clear_play_queue=lambda: cleared.append(True),
+            play_item=fake_play_item,
+        )
+        window = types.SimpleNamespace(getProperty=lambda _: "", clearProperty=lambda _: None)
+        modules = {
+            "xbmcgui": types.SimpleNamespace(Window=lambda _: window),
+            "xbmc": types.SimpleNamespace(Player=Player, executebuiltin=lambda *args: None),
+            "xbmcaddon": types.SimpleNamespace(),
+            "xbmcvfs": types.SimpleNamespace(),
+            "i18n": types.SimpleNamespace(tr=str),
+            "bridge": types.SimpleNamespace(call=lambda *a, **kw: {"status": "ok"}),
+            "playback": fake_playback,
+        }
+        with patch.dict(sys.modules, modules):
+            path = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "service.py"
+            spec = importlib.util.spec_from_file_location("queue_advance_service", path)
+            service = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(service)
+            player = service.PlaybackMonitor()
+            try:
+                # 1. Natural EOF pops queue and launches next episode.
+                player.onAVStarted()
+                player.onPlayBackEnded()
+                self.assertTrue(advanced.wait(1))
+                self.assertEqual(played_items[0][0][:2], ("srv", "202"))
+                self.assertFalse(cleared)
+
+                # 2. Stop while advancing (e.g. Up Next clicked) does NOT clear queue.
+                player.onAVStarted()
+                player.mark_queue_advance()
+                player.onPlayBackStopped()
+                self.assertFalse(cleared)
+
+                # 3. Manual stop clears queue.
+                player.onAVStarted()
+                player.onPlayBackStopped()
+                self.assertEqual(len(cleared), 1)
+            finally:
+                player.close()
+
 
 class TestServiceEnvironment(unittest.TestCase):
     def test_removed_godebug_is_not_in_child_environment(self):

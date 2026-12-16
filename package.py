@@ -9,7 +9,7 @@ import zipfile
 root = Path(__file__).resolve().parent
 addon = root / "plugin.video.cinebridge"
 assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
-sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "cinema.py", "presentation.py", "bridge.py", "i18n.py", "prefs.py", "overlay.py")]
+sources = [addon / name for name in ("addon.xml", "playback.py", "service.py", "cinema.py", "presentation.py", "bridge.py", "i18n.py", "prefs.py", "overlay.py")]
 for path in sources[1:]:
     ast.parse(path.read_text(encoding="utf-8"))
 ET.parse(addon / "resources/settings.xml")

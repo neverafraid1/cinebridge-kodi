@@ -5,7 +5,7 @@
       <group id="1">
         <setting id="sync_settings" type="action" label="32001" help="32002">
           <level>0</level>
-          <data>RunPlugin(plugin://plugin.video.cinebridge/?action=sync_settings)</data>
+          <data>RunScript(plugin.video.cinebridge, sync_settings)</data>
           <control type="button" format="action"><close>true</close></control>
         </setting>
         <setting id="prefetch_posters" type="boolean" label="32003" help="32004">
