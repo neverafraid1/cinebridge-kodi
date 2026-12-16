@@ -14,7 +14,7 @@ Kodi 后台服务会启动并维持 Go 进程，前台插件通过本机 Unix �
 
 ## 插件仓库
 
-仓库预期地址为 `https://neverafraid1.github.io/plexbridge-kodi/`。在 Kodi 文件管理器添加此地址后，进入「插件 → 从 ZIP 文件安装」，选择 `repository.plexbridge-1.0.0.zip`，再通过「从仓库安装 → PlexBridge Repository」安装 PlexBridge。首次安装第三方仓库需要按 Kodi 提示允许未知来源。仓库目前处于预览阶段，仅提供 Linux ARM64 包；Kodi 的 Linux 平台标签不能区分所有 CPU 架构，其他设备不要安装此包。
+仓库地址为 `https://neverafraid1.github.io/plexbridge-kodi/`。在 Kodi 文件管理器添加此地址后，进入「插件 → 从 ZIP 文件安装」，选择 `repository.plexbridge-1.0.0.zip`，再通过「从仓库安装 → PlexBridge Repository」安装 PlexBridge。首次安装第三方仓库需要按 Kodi 提示允许未知来源。仓库目前处于预览阶段，仅提供 Linux ARM64 包；Kodi 的 Linux 平台标签不能区分所有 CPU 架构，其他设备不要安装此包。
 
 正式发布前提高插件版本并提交源码，然后运行 `python3 publish_repository.py`：脚本构建插件和仓库，将发布文件推送到 `gh-pages` 分支，由 GitHub Pages 提供下载。普通代码推送不会发布调试版。Kodi 会按仓库设置检查更新；版本不变时不会发布新的插件包。
 
