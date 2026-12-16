@@ -79,12 +79,19 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 	}
 	api := browseAPI{API: plex.NewAPI(s.ClientID), cache: cache, scope: s.Scope, fresh: action == "servers" || action == "select"}
 	if action == "page" {
-		if (len(args) != 5 && len(args) != 8 && len(args) != 9) || args[0] == "" || args[0] != s.LastServer {
+		if (len(args) != 5 && len(args) != 6 && len(args) != 8 && len(args) != 9) || args[0] == "" || args[0] != s.LastServer {
 			return view{Status: "invalid"}
 		}
 		start, e1 := strconv.Atoi(args[3])
 		size, e2 := strconv.Atoi(args[4])
 		q := plex.Query{Kind: args[1], Key: args[2], Start: start, Size: size}
+		if len(args) == 6 {
+			n, err := strconv.ParseUint(args[5], 10, 63)
+			if start != 0 || (q.Kind != "season" && q.Kind != "episode") || (args[5] != "auto" && (err != nil || n == 0)) {
+				return view{Status: "invalid"}
+			}
+			q.FocusKey = args[5]
+		}
 		if len(args) >= 8 {
 			q.Search, q.Sort, q.Filter = args[5], args[6], args[7]
 		}

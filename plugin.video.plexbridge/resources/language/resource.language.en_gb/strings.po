@@ -21,3 +21,15 @@ msgstr ""
 msgctxt "#32004"
 msgid "PlexBridge saves small posters for synced libraries while idle (512 MiB maximum). Pauses during playback or below 1 GiB free. Existing posters remain when disabled."
 msgstr ""
+
+msgctxt "#32005"
+msgid "Cinema"
+msgstr ""
+
+msgctxt "#32006"
+msgid "Open Cinema when Kodi starts"
+msgstr ""
+
+msgctxt "#32007"
+msgid "Open PlexBridge once the home screen is ready. Playback will not be interrupted."
+msgstr ""

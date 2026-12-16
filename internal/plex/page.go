@@ -18,6 +18,7 @@ type Query struct {
 	Kind, Key            string
 	Search, Sort, Filter string
 	Genre                string
+	FocusKey             string // Local initial selection, never sent to PMS.
 	LocalGenre           string // SQLite label only. Never send this as a PMS genre ID.
 	Start, Size          int
 }
@@ -188,12 +189,13 @@ type Item struct {
 }
 
 type Page struct {
-	Title string `json:"title,omitempty"`
-	Items []Item `json:"items"`
-	Start int    `json:"start"`
-	Size  int    `json:"size"`
-	Total *int   `json:"total,omitempty"`
-	Next  int    `json:"next,omitempty"`
+	FocusKey string `json:"focusKey,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Items    []Item `json:"items"`
+	Start    int    `json:"start"`
+	Size     int    `json:"size"`
+	Total    *int   `json:"total,omitempty"`
+	Next     int    `json:"next,omitempty"`
 }
 
 func (a API) Page(ctx context.Context, s Server, q Query) (Page, error) {

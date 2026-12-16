@@ -143,6 +143,8 @@ def main():
     player = PlaybackMonitor()
     child = None
     last_restart = None
+    startup = True
+    startup_deadline = time.monotonic() + 45
     poster_mode = None
     try:
         os.makedirs(profile, mode=0o700, exist_ok=True)
@@ -165,6 +167,20 @@ def main():
                 break
             if child.poll() is not None:
                 continue
+            if startup:
+                # A service restart must not reopen the UI later in the same Kodi session.
+                import xbmcgui
+                home = xbmcgui.Window(10000)
+                flag = "PlexBridge.StartupHandled"
+                if home.getProperty(flag) or not addon.getSettingBool("cinema_startup") or player.isPlaying() or time.monotonic() > startup_deadline:
+                    startup = False
+                elif xbmc.getCondVisibility("Window.IsActive(home) + !System.HasActiveModalDialog + !System.HasVisibleModalDialog"):
+                    startup = False
+                    xbmc.executebuiltin("RunScript(plugin.video.plexbridge)")
+                elif not xbmc.getCondVisibility("Window.IsActive(startup) | Window.IsActive(home) | Window.IsActive(loginscreen)"):
+                    startup = False
+                if not startup:
+                    home.setProperty(flag, "1")
             player.tick()
             # Only forward user preference and activity. The backend owns
             # the files, download policy and scheduling.

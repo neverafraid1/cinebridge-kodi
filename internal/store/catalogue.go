@@ -90,7 +90,7 @@ func (s *Store) QueryPage(ctx context.Context, l List, q plex.Query) (plex.Page,
 		return plex.Page{}, ErrMissing
 	}
 	if q.Sort == "" && q.Search == "" && q.Filter == "" && q.LocalGenre == "" {
-		return s.Page(ctx, l, q.Start, q.Size)
+		return s.page(ctx, l, q.Start, q.Size, q.FocusKey)
 	}
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

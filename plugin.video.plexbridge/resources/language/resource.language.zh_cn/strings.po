@@ -21,3 +21,15 @@ msgstr "预下载电影和电视剧海报"
 msgctxt "#32004"
 msgid "PlexBridge saves small posters for synced libraries while idle (512 MiB maximum). Pauses during playback or below 1 GiB free. Existing posters remain when disabled."
 msgstr "空闲时将已同步库的海报缩略图保存到 PlexBridge 目录，最多 512 MiB。播放时或剩余空间不足 1 GiB 时暂停。关闭后停止预下载，保留已有图片。"
+
+msgctxt "#32005"
+msgid "Cinema"
+msgstr "影院"
+
+msgctxt "#32006"
+msgid "Open Cinema when Kodi starts"
+msgstr "Kodi 启动后进入影院"
+
+msgctxt "#32007"
+msgid "Open PlexBridge once the home screen is ready. Playback will not be interrupted."
+msgstr "首页就绪后自动打开 PlexBridge，不打断播放。"

@@ -9,10 +9,14 @@ import zipfile
 root = Path(__file__).resolve().parent
 addon = root / "plugin.video.plexbridge"
 assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
-sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "bridge.py", "i18n.py")]
+sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "cinema.py", "bridge.py", "i18n.py")]
 for path in sources[1:]:
     ast.parse(path.read_text(encoding="utf-8"))
 sources.extend([addon / "icon.png", addon / "resources/settings.xml"])
+skin = addon / "resources/skins/Default"
+layout = skin / "1080i/PlexBridge.xml"
+ET.parse(layout)
+sources.extend([layout, *sorted((skin / "media").glob("*.png"))])
 for locale in ("en_gb", "zh_cn"):
     sources.append(addon / "resources/language" / ("resource.language." + locale) / "strings.po")
 out = root / "dist"

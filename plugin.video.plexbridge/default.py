@@ -343,6 +343,7 @@ def show():
         if data.get("chooseSync"):
             sync_settings()
         xbmcplugin.setPluginCategory(handle, data["name"])
+        add_command(tr("进入影院"), "cinema")
         add(tr("继续观看"), "hub", server=data["server"], hub="continue", start=0, size=50)
         add(tr("最近新增"), "hub", server=data["server"], hub="recent", start=0, size=50)
         add(tr("搜索所有媒体库"), "search_all", server=data["server"])
@@ -589,8 +590,9 @@ def play():
         if chosen < 0:
             return False
     offset = details.get("viewOffset", 0)
-    resume = False
-    if offset > 0:
+    position = query.get("position", ["ask"])[0]
+    resume = offset > 0 and position == "resume"
+    if offset > 0 and position not in ("resume", "start"):
         choice = xbmcgui.Dialog().select(tr("选择播放位置"), [tr("从上次位置继续播放"), tr("从头播放")])
         if choice < 0:
             return False
@@ -614,10 +616,15 @@ def resolve_playback(result, resume):
     return True
 
 
+def open_cinema():
+    xbmc.executebuiltin("RunScript(plugin.video.plexbridge)")
+    return True
+
+
 route = parse_qs(sys.argv[2].lstrip("?")).get("action", [""])[0]
 is_play = route == "play"
 try:
-    actions = {"details": show_details, "mark": mark_watched, "rate": rate,
+    actions = {"cinema": open_cinema, "details": show_details, "mark": mark_watched, "rate": rate,
                "queue_play": queue_play, "sync_settings": sync_settings}
     success = play() if is_play else actions.get(route, show)()
 except RequestError as error:

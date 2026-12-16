@@ -185,6 +185,10 @@ func (s *Store) Abort(ctx context.Context, scan *Scan) error {
 	return err
 }
 func (s *Store) Page(ctx context.Context, l List, start, size int) (plex.Page, error) {
+	return s.page(ctx, l, start, size, "")
+}
+
+func (s *Store) page(ctx context.Context, l List, start, size int, focus string) (plex.Page, error) {
 	if !valid(l) || start < 0 || size < 1 || size > plex.PageSize {
 		return plex.Page{}, errors.New("invalid page")
 	}
@@ -201,12 +205,32 @@ func (s *Store) Page(ctx context.Context, l List, start, size int) (plex.Page, e
 		}
 		return plex.Page{}, err
 	}
+	// Resolve the target and read the surrounding page in the same snapshot.
+	if focus != "" && count > 0 && (l.Kind == "episode" || l.Kind == "season") {
+		var position int
+		err = tx.QueryRowContext(ctx, `SELECT position,rating_key FROM items
+        WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?
+        ORDER BY CASE
+          WHEN rating_key=? THEN 0
+          WHEN kind='season' AND json_extract(data,'$.index')=0 THEN 5
+          WHEN json_extract(data,'$.viewOffset')>0 THEN 1
+          WHEN kind='season' AND json_extract(data,'$.viewedLeafCount') BETWEEN 1 AND json_extract(data,'$.leafCount')-1 THEN 2
+          WHEN kind='season' AND COALESCE(json_extract(data,'$.viewedLeafCount'),0)<COALESCE(json_extract(data,'$.leafCount'),1) THEN 3
+          WHEN kind='episode' AND COALESCE(json_extract(data,'$.viewCount'),0)=0 THEN 3
+          ELSE 4 END,
+          CASE WHEN json_extract(data,'$.viewOffset')>0 THEN json_extract(data,'$.lastViewedAt') END DESC,
+          position LIMIT 1`, l.Scope, l.Server, l.Kind, l.Key, gen, focus).Scan(&position, &focus)
+		if err != nil {
+			return plex.Page{}, err
+		}
+		start = max(0, min(count-size, position-size/2))
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT data FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=? AND position>=? ORDER BY position LIMIT ?`, l.Scope, l.Server, l.Kind, l.Key, gen, start, size)
 	if err != nil {
 		return plex.Page{}, err
 	}
 	defer rows.Close()
-	p := plex.Page{Items: []plex.Item{}, Start: start, Size: size, Total: &count}
+	p := plex.Page{Items: []plex.Item{}, Start: start, Size: size, Total: &count, FocusKey: focus}
 	for rows.Next() {
 		var raw []byte
 		var item plex.Item

@@ -2,6 +2,24 @@
 import xbmc
 
 _EN = {
+    "进入影院": "Open Cinema",
+    "搜索": "Search",
+    "刷新": "Refresh",
+    "详情": "Details",
+    "演职人员": "Cast",
+    "载入中…": "Loading…",
+    "暂时无法加载": "Unavailable",
+    "读取失败，请重试。": "Could not load. Please retry.",
+    "暂无内容": "No titles yet",
+    "播放": "Play",
+    "{n} 分钟": "{n} min",
+    "影评人": "Critics",
+    "观众": "Audience",
+    "我的评分": "My rating",
+    "整剧": "Series",
+    "清除搜索": "Clear search",
+    "连播": "Play from here",
+
     "本机存储读写失败。": "Local storage error.",
     "后端连续退出，已停止自动重启。": "Backend exited repeatedly. Automatic restart stopped.",
     "无法更新海报预下载状态。": "Could not update poster preloading.",

@@ -15,5 +15,14 @@
         </setting>
       </group>
     </category>
+    <category id="cinema" label="32005">
+      <group id="1">
+        <setting id="cinema_startup" type="boolean" label="32006" help="32007">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
   </section>
 </settings>

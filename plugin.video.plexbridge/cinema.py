@@ -1,0 +1,535 @@
+"""Full-screen remote UI. Kodi owns focus and rendering, Go owns the catalogue."""
+from concurrent.futures import ThreadPoolExecutor
+import time
+from urllib.parse import urlencode
+
+import xbmc
+import xbmcaddon
+import xbmcgui
+import xbmcvfs
+
+import bridge
+from i18n import tr
+
+
+ROOT = "plugin://plugin.video.plexbridge/"
+LIBRARIES, CONTINUE, RECENT = 100, 110, 120
+WALL, SEASONS, EPISODES, CAST = 200, 310, 320, 330
+BATCH = {WALL: 42, EPISODES: 24, SEASONS: 30}
+MARGIN = {WALL: 14, EPISODES: 5, SEASONS: 7}
+
+
+def title(row):
+    if row.get("type") == "episode":
+        return "S%02dE%02d   %s" % (row.get("parentIndex", 0), row.get("index", 0), row["title"])
+    return row.get("title", "")
+
+
+def facts(row):
+    values = []
+    if row.get("year"):
+        values.append(str(row["year"]))
+    if row.get("duration"):
+        values.append(tr("{n} 分钟").format(n=round(row["duration"] / 60000)))
+    if row.get("contentRating"):
+        values.append(row["contentRating"])
+    media = row.get("Media") or []
+    if len(media) == 1:
+        version = media[0]
+        if version.get("height"):
+            values.append(str(version["height"]) + "p")
+        for key in ("videoCodec", "audioCodec"):
+            if version.get(key):
+                values.append(version[key].upper())
+    return "    ·    ".join(values)
+
+
+def ratings(row, show):
+    def scores(entry):
+        values = {v.get("type"): v.get("value") for v in entry.get("Rating", [])}
+        return (entry.get("rating") or values.get("critic"),
+                entry.get("audienceRating") or values.get("audience"), entry.get("userRating"))
+
+    result = []
+    own = scores(row)
+    for name, score in zip(("影评人", "观众", "我的评分"), own):
+        if score:
+            result.append("%s  %.1f" % (tr(name), score))
+    if row["type"] == "episode" and not any(own[:2]) and show.get("type") == "show":
+        critic, audience, _ = scores(show)
+        if audience or critic:
+            result.insert(0, "%s · %s  %.1f" % (tr("整剧"), tr("观众" if audience else "影评人"), audience or critic))
+    return "      ".join(result)
+
+
+def card(row, control):
+    label = title(row)
+    extra = str(row.get("year", ""))
+    if control == LIBRARIES:
+        extra = tr("电影") if row["type"] == "movie" else tr("剧集")
+    elif control == CAST:
+        label, extra = row.get("tag", ""), row.get("role", "")
+    elif control == CONTINUE:
+        label = row.get("grandparentTitle") or label
+        extra = title(row) if row["type"] == "episode" else facts(row)
+    elif control == EPISODES:
+        label = "%02d   %s" % (row.get("index", 0), row["title"])
+        extra = tr("{n} 分钟").format(n=round(row["duration"] / 60000)) if row.get("duration") else ""
+    elif row.get("type") == "episode":
+        label = row.get("grandparentTitle") or label
+    item = xbmcgui.ListItem(label=label, label2=extra, offscreen=True)
+    poster = row.get("thumb") or row.get("parentThumb") or row.get("grandparentThumb")
+    if control in (WALL, RECENT) and row.get("type") == "episode":
+        poster = row.get("grandparentThumb") or row.get("parentThumb") or poster
+    if control == CONTINUE and row.get("type") == "movie":
+        poster = row.get("art") or poster
+    if poster:
+        item.setArt({"thumb": poster})
+    if row.get("viewOffset") and row.get("duration"):
+        percent = max(1, min(99, int(100 * row["viewOffset"] / row["duration"])))
+        item.setProperty("progress", str(percent))
+    elif row.get("viewCount"):
+        item.setProperty("watched", "1")
+    return item
+
+
+def read(action, *args):
+    reply = bridge.call(action, *args, timeout=15)
+    if reply.get("status") != action:
+        raise ValueError(reply.get("status"))
+    return reply
+
+
+class Cinema(xbmcgui.WindowXML):
+    def start(self, home):
+        self.server = home["server"]
+        self.home = home
+        self.screen = "home"
+        self.stack = []
+        self.rows = {}
+        self.positions = {}
+        self.sources = {}
+        self.jobs = {}
+        self.focus = LIBRARIES
+        self.focus_request = None
+        self.busy_since = 0
+        self.alive = True
+        self.ready = False
+        self.initialized = False
+        self.pending_art = None
+        self.current = None
+        self.series = None
+        self.resume_hint = {}
+        self.refresh_after_play = False
+        monitor = xbmc.Monitor()
+        # Only socket reads run in workers. Window changes stay on this thread.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="PlexBridge browse") as pool:
+            self.pool = pool
+            self.show()
+            try:
+                while self.alive and not monitor.waitForAbort(0.08):
+                    if not self.ready:
+                        continue
+                    if xbmcgui.getCurrentWindowId() != self.window_id:
+                        if not xbmc.Player().isPlaying() and xbmc.getCondVisibility("Window.IsActive(home)"):
+                            break
+                        continue
+                    if self.focus_request:
+                        self.setFocusId(self.focus_request)
+                        self.focus_request = None
+                    self.drain()
+                    if self.pending_art and time.monotonic() >= self.pending_art[0]:
+                        self.setProperty("pb.art", self.pending_art[1])
+                        self.pending_art = None
+            finally:
+                self.alive = False
+                for future, _ in self.jobs.values():
+                    future.cancel()
+                if self.ready and xbmcgui.getCurrentWindowId() == self.window_id:
+                    self.close()
+
+    def focus_on(self, control):
+        # Set focus after Kodi has processed visibility changes and list binding.
+        self.focus_request = control
+
+    def text(self, key, value):
+        self.setProperty("pb." + key, str(value or ""))
+
+    def onInit(self):
+        self.window_id = xbmcgui.getCurrentWindowId()
+        self.ready = True
+        if self.initialized:
+            for control, rows in self.rows.items():
+                self.bind(control, rows, self.positions.get(control, 0))
+            self.text("screen", self.screen)
+            self.focus_on(self.focus)
+            if self.refresh_after_play:
+                self.refresh_after_play = False
+                self.load_home()
+                if self.screen == "detail" and self.current:
+                    self.refresh_title(self.current["ratingKey"])
+            return
+        self.initialized = True
+        for key, label in (("search", "搜索"), ("refresh", "刷新"), ("sort", "排序"),
+                           ("filter", "筛选"), ("info", "详情"), ("cast", "演职人员"),
+                           ("continue", "继续观看"), ("recent", "最近添加"), ("queue", "连播")):
+            self.text(key, tr(label))
+        self.text("server", self.home.get("name"))
+        self.text("screen", "home")
+        self.bind(LIBRARIES, self.home.get("sections", []))
+        self.focus_on(LIBRARIES if self.rows[LIBRARIES] else 101)
+        self.load_home()
+
+    def submit(self, control, fn, done):
+        if control in self.jobs:
+            self.jobs.pop(control)[0].cancel()
+        if not self.jobs:
+            self.busy_since = time.monotonic()
+        self.jobs[control] = (self.pool.submit(fn), done)
+
+    def drain(self):
+        for control, (future, done) in list(self.jobs.items()):
+            if not future.done() or self.jobs.get(control, (None,))[0] is not future:
+                continue
+            del self.jobs[control]
+            try:
+                result = future.result()
+            except (OSError, ValueError, KeyError, RuntimeError):
+                if control in (CONTINUE, RECENT):
+                    self.text(str(control), tr("暂时无法加载"))
+                else:
+                    xbmcgui.Dialog().notification("PlexBridge", tr("读取失败，请重试。"))
+                continue
+            done(result)
+        if self.busy_since and not self.jobs:
+            self.busy_since = 0
+            self.text("busy", "")
+        elif self.busy_since > 0 and time.monotonic() - self.busy_since > 0.6:
+            self.busy_since = -1
+            self.text("busy", tr("载入中…"))
+
+    def bind(self, control, rows, pos=0):
+        self.rows[control] = rows
+        view = self.getControl(control)
+        view.reset()
+        self.text("has" + str(control), "yes" if rows else "")
+        if rows:
+            pos = min(max(0, pos), len(rows) - 1)
+            view.addItems([card(r, control) for r in rows])
+            view.selectItem(pos)
+        self.positions[control] = pos
+
+    def selected(self, control):
+        pos = self.getControl(control).getSelectedPosition()
+        rows = self.rows.get(control, [])
+        if 0 <= pos < len(rows):
+            self.positions[control] = pos
+            return rows[pos]
+        return None
+
+    def load_home(self):
+        for control, kind in ((CONTINUE, "continue"), (RECENT, "recent")):
+            self.text(str(control), "")
+            self.submit(control, lambda k=kind: read("hub", self.server, k, "0", "24", "")["page"],
+                        lambda page, c=control: self.fill_shelf(c, page))
+
+    def fill_shelf(self, control, page):
+        rows = page.get("items") or []
+        self.bind(control, rows, self.positions.get(control, 0))
+        self.text(str(control), "" if rows else tr("暂无内容"))
+        if control == CONTINUE:
+            self.resume_hint = {r["grandparentRatingKey"]: r for r in reversed(rows)
+                                if r.get("grandparentRatingKey") and r["type"] == "episode"}
+
+    def navigate(self, screen):
+        self.stack.append((self.screen, self.getFocusId()))
+        self.screen = screen
+        self.text("screen", screen)
+
+    def back(self):
+        if not self.stack:
+            self.alive = False
+            return
+        controls = (SEASONS, EPISODES, CAST, 301) if self.screen == "detail" else (WALL,)
+        self.screen, self.focus = self.stack.pop()
+        self.text("screen", self.screen)
+        for control in controls:
+            if control in self.jobs:
+                self.jobs.pop(control)[0].cancel()
+            self.sources.pop(control, None)
+            if control in self.rows:
+                self.bind(control, [])
+        self.pending_art = None
+        self.text("art", "")
+        self.text("empty", "")
+        self.focus_on(self.focus)
+
+    def open_wall(self, section=None, search=""):
+        self.section = section
+        self.search, self.sort, self.filter = search, "", ""
+        self.navigate("wall")
+        self.reload_wall()
+
+    def reload_wall(self):
+        self.text("empty", "")
+        self.text("heading", self.section["title"] if self.section else self.search)
+        self.text("local", "yes" if self.section else "")
+        self.text("wallsearch", tr("清除搜索") if self.section and self.search else tr("搜索"))
+        self.text("query", "   ·   ".join(x for x in (
+            self.search if self.section else "", tr({"title": "标题", "recent": "最近添加",
+            "rating": "评分", "year": "年份"}.get(self.sort, "")),
+            tr({"watched": "已观看", "unwatched": "未观看", "progress": "继续观看"}.get(self.filter, ""))) if x))
+        self.focus_on(203)
+        self.pages(WALL, self.section["type"] if self.section else "search",
+                   self.section["key"] if self.section else "")
+
+    def pages(self, control, kind, key, target=None):
+        self.bind(control, [])
+        source = dict(kind=kind, key=key, start=0, next=0, target=target or {})
+        self.sources[control] = source
+        self.extend(control, 0)
+
+    def extend(self, control, direction):
+        src = self.sources[control]
+        size = BATCH[control]
+        start = src["next"] if direction > 0 else max(0, src["start"] - size)
+        if direction < 0:
+            size = src["start"] - start
+        if src["kind"] == "search":
+            args = ("hub", self.server, "search", str(start), str(size), self.search)
+        else:
+            filters = (self.search, self.sort, self.filter, "") if control == WALL else ()
+            if not direction and control in (SEASONS, EPISODES):
+                field = "parentRatingKey" if control == SEASONS else "ratingKey"
+                filters = (src["target"].get(field) or "auto",)
+            args = ("page", self.server, src["kind"], src["key"], str(start), str(size), *filters)
+        self.submit(control, lambda: read(*args)["page"],
+                    lambda page: self.merge(control, page, direction))
+
+    def merge(self, control, page, direction):
+        src = self.sources[control]
+        fresh = page.get("items") or []
+        rows = self.rows[control]
+        limit = BATCH[control] * 3
+        pos = self.positions.get(control, 0)
+        if direction:
+            self.selected(control)
+            pos = self.positions.get(control, pos)
+        if direction < 0:
+            # Ignore a late load if a reversal would evict the selected card.
+            if pos + len(fresh) >= limit:
+                return
+            rows = fresh + rows
+            pos += len(fresh)
+            src["start"] = page["start"]
+            if len(rows) > limit:
+                rows = rows[:limit]
+                src["next"] = src["start"] + len(rows)
+        else:
+            if pos < len(rows) + len(fresh) - limit:
+                return
+            src["next"] = page.get("next", 0)
+            rows = rows + fresh
+            if len(rows) > limit:
+                trim = len(rows) - limit
+                src["start"] += trim
+                rows = rows[trim:]
+                pos -= trim
+        if not rows:
+            if control != WALL or self.screen == "wall":
+                self.text("empty", tr("暂无内容"))
+            if control == EPISODES:
+                self.focus_on(SEASONS)
+            return
+        if not direction and control != WALL:
+            src["start"] = page["start"]
+            target = src["target"]
+            field = "parentRatingKey" if control == SEASONS else "ratingKey"
+            match = next((i for i, r in enumerate(rows) if r["ratingKey"] == (page.get("focusKey") or target.get(field))), None)
+            if match is None:
+                if control == SEASONS:
+                    match = next((i for i, r in enumerate(rows) if r.get("index") != 0 and
+                                  (r.get("viewedLeafCount") or 0) < (r.get("leafCount") or 1)), 0)
+                else:
+                    match = next((i for i, r in enumerate(rows) if r.get("viewOffset")), None)
+                    if match is None:
+                        match = next((i for i, r in enumerate(rows) if not r.get("viewCount")), 0)
+            pos = match
+        if control != WALL or self.screen == "wall":
+            self.text("empty", "")
+        self.bind(control, rows, pos)
+        if not direction:
+            if control == SEASONS:
+                self.season(rows[pos], src["target"])
+            elif control == EPISODES:
+                self.describe(rows[pos])
+                self.focus_on(EPISODES)
+            elif self.screen == "wall":
+                self.focus_on(WALL)
+
+    def season(self, row, target=None):
+        self.text("season", row["title"])
+        self.text("empty", "")
+        self.focus_on(SEASONS)
+        self.describe(self.series)
+        self.pages(EPISODES, "episode", row["ratingKey"], target)
+
+    def detail(self, row):
+        self.navigate("detail")
+        self.text("empty", "")
+        # Recent/search results can be individual episodes. Open their
+        # series at the exact episode without walking all preceding pages.
+        target = None
+        if row["type"] == "episode" and row.get("grandparentRatingKey") and row.get("parentRatingKey"):
+            target = row
+            row = {"type": "show", "ratingKey": target["grandparentRatingKey"],
+                   "title": target.get("grandparentTitle") or target["title"],
+                   "art": target.get("grandparentArt"), "thumb": target.get("grandparentThumb")}
+        self.series = row if row["type"] in ("show", "season") else None
+        self.text("series", "yes" if self.series else "")
+        self.text("season", "")
+        self.text("art", "")
+        self.describe(row)
+        self.focus_on(302)
+        if row["type"] == "show":
+            self.pages(SEASONS, "season", row["ratingKey"], target or self.resume_hint.get(row["ratingKey"]))
+        elif row["type"] == "season":
+            self.bind(SEASONS, [row])
+            self.season(row)
+        elif row["type"] in ("movie", "episode"):
+            self.focus_on(301)
+            self.refresh_title(row["ratingKey"])
+
+    def refresh_title(self, key):
+        def update(item):
+            if self.screen != "detail" or not self.current or self.current.get("ratingKey") != key:
+                return
+            # Omitted numeric fields mean zero after completing an episode.
+            for field in ("viewOffset", "viewCount", "userRating"):
+                self.current.pop(field, None)
+            self.current.update(item)
+            self.describe(self.current)
+        self.submit(301, lambda: read("item_details", self.server, key)["item"], update)
+
+    def describe(self, row):
+        self.current = row
+        show = self.series or {}
+        self.text("title", title(row))
+        heading = row.get("grandparentTitle") or show.get("title") or row.get("originalTitle")
+        self.text("eyebrow", heading if heading != row["title"] else "")
+        self.text("facts", facts(row))
+        self.text("ratings", ratings(row, show))
+        self.text("plot", " ".join((row.get("summary") or show.get("summary") or "").split()))
+        self.text("play", tr("继续观看") if row.get("viewOffset") else tr("播放"))
+        self.text("restart", tr("从头播放") if row["type"] in ("episode", "movie") and row.get("viewOffset") else "")
+        self.text("playable", "yes" if row["type"] in ("episode", "movie") else "")
+        self.text("poster", show.get("thumb") or row.get("thumb"))
+        art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art")
+        self.pending_art = (time.monotonic() + 0.2, art or "")
+        cast = (row.get("Role") or show.get("Role") or [])[:24]
+        if cast != self.rows.get(CAST):
+            self.bind(CAST, cast)
+
+    def onFocus(self, control):
+        self.focus = control
+
+    def onAction(self, action):
+        key = action.getId()
+        if key in (9, 10, 92, 110):
+            self.back()
+            return
+        if self.focus_request or key not in (1, 2, 3, 4, 5, 6, 104, 105, 107):
+            return
+        control = self.getFocusId()
+        if control not in self.rows:
+            return
+        row = self.selected(control)
+        if not row:
+            return
+        if control == EPISODES and self.current != row:
+            self.describe(row)
+        if control in self.sources and control not in self.jobs:
+            src, pos = self.sources[control], self.positions[control]
+            if pos >= len(self.rows[control]) - MARGIN[control] and src["next"]:
+                self.extend(control, 1)
+            elif pos < MARGIN[control] and src["start"]:
+                self.extend(control, -1)
+
+    def play(self, row, resume=True):
+        path = ROOT + "?" + urlencode(dict(action="play", server=self.server, key=row["ratingKey"],
+                                           position="resume" if resume else "start"))
+        item = xbmcgui.ListItem(label=title(row), path=path)
+        item.setProperty("IsPlayable", "true")
+        item.setProperty("ForceResolvePlugin", "true")
+        self.refresh_after_play = True
+        xbmc.Player().play(path, item)
+
+    def onClick(self, control):
+        if control == 101 or control == 203:
+            if control == 203 and self.section and self.search:
+                self.search = ""
+                self.reload_wall()
+                return
+            term = xbmcgui.Dialog().input(tr("搜索标题"), self.search if control == 203 else "")
+            if term.strip():
+                if control == 203:
+                    self.search = term.strip()
+                    self.reload_wall()
+                else:
+                    self.open_wall(search=term.strip())
+        elif control == 102:
+            self.load_home()
+        elif control in (201, 202):
+            options = (("", "默认"), ("title", "标题"), ("year", "年份"), ("recent", "最近添加"), ("rating", "评分")) if control == 201 else (
+                ("", "全部"), ("unwatched", "未观看"), ("watched", "已观看"), ("progress", "继续观看"))
+            choice = xbmcgui.Dialog().select(tr("排序" if control == 201 else "筛选"), [tr(x[1]) for x in options])
+            if choice >= 0:
+                if control == 201:
+                    self.sort = options[choice][0]
+                else:
+                    self.filter = options[choice][0]
+                self.reload_wall()
+        elif control in (301, 305):
+            self.play(self.current, control == 301)
+        elif control == 304:
+            xbmcgui.Dialog().select(tr("演职人员"), [r["tag"] + ("  ·  " + r["role"] if r.get("role") else "")
+                                                   for r in self.rows[CAST] if r.get("tag")])
+        elif control == 302:
+            xbmcgui.Dialog().textviewer(title(self.current), self.current.get("summary") or facts(self.current))
+        elif control == 303:
+            self.refresh_after_play = True
+            url = ROOT + "?" + urlencode(dict(action="queue_play", server=self.server, source="season",
+                         key=self.sources[EPISODES]["key"], first=self.current["ratingKey"]))
+            xbmc.executebuiltin("RunPlugin(" + url + ")")
+        elif control in self.rows:
+            row = self.selected(control)
+            if not row:
+                return
+            if control == LIBRARIES:
+                self.open_wall(row)
+            elif control == SEASONS:
+                self.season(row)
+            elif control in (CONTINUE, EPISODES) and row["type"] in ("episode", "movie"):
+                self.play(row)
+            elif control == CAST:
+                xbmcgui.Dialog().ok(row.get("tag", ""), row.get("role", ""))
+            else:
+                self.detail(row)
+
+
+def main():
+    addon = xbmcaddon.Addon()
+    try:
+        home = bridge.call("home", timeout=15)
+    except (OSError, ValueError):
+        xbmcgui.Dialog().notification("PlexBridge", tr("读取失败，请重试。"))
+        return
+    if home.get("status") != "sections":
+        xbmc.executebuiltin("ActivateWindow(Videos," + ROOT + ",return)")
+        return
+    window = Cinema("PlexBridge.xml", xbmcvfs.translatePath(addon.getAddonInfo("path")), "Default", "1080i")
+    window.start(home)
+
+
+if __name__ == "__main__":
+    main()

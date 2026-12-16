@@ -1,0 +1,1492 @@
+<?xml version='1.0' encoding='utf-8'?>
+<window>
+  <defaultcontrol always="true">101</defaultcontrol>
+  <backgroundcolor>FF0A111D</backgroundcolor>
+  <controls>
+    <control type="image">
+      <left>0</left>
+      <top>0</top>
+      <width>1920</width>
+      <height>1080</height>
+      <aspectratio>stretch</aspectratio>
+      <texture>pb-solid.png</texture>
+      <colordiffuse>FF0A111D</colordiffuse>
+    </control>
+    <control type="image">
+      <left>0</left>
+      <top>0</top>
+      <width>1920</width>
+      <height>1080</height>
+      <aspectratio>stretch</aspectratio>
+      <texture>pb-glow.png</texture>
+      <colordiffuse>A5355577</colordiffuse>
+    </control>
+    <control type="group">
+      <visible>String.IsEqual(Window.Property(pb.screen),home)</visible>
+      <animation effect="fade" start="0" end="100" time="145">Visible</animation>
+      <control type="label">
+        <left>89</left>
+        <top>35</top>
+        <width>550</width>
+        <height>85</height>
+        <font>font32</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>[B]PlexBridge[/B]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="label">
+        <left>638</left>
+        <top>51</top>
+        <width>747</width>
+        <height>54</height>
+        <font>font13</font>
+        <align>right</align>
+        <aligny>center</aligny>
+        <textcolor>FFB8C7DC</textcolor>
+        <label>$INFO[Window.Property(pb.server)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="button" id="101">
+        <left>1430</left>
+        <top>46</top>
+        <width>190</width>
+        <height>68</height>
+        <onleft>noop</onleft>
+        <onright>102</onright>
+        <onup>noop</onup>
+        <ondown>100</ondown>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.search)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="button" id="102">
+        <left>1638</left>
+        <top>46</top>
+        <width>190</width>
+        <height>68</height>
+        <onleft>101</onleft>
+        <onright>noop</onright>
+        <onup>noop</onup>
+        <ondown>100</ondown>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.refresh)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="list" id="100">
+        <left>75</left>
+        <top>143</top>
+        <width>1770</width>
+        <height>92</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>101</onup>
+        <ondown condition="!String.IsEmpty(Window.Property(pb.has110))">110</ondown>
+        <ondown condition="![!String.IsEmpty(Window.Property(pb.has110))]">120</ondown>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="295" height="92">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>265</width>
+            <height>76</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>AA26384F</colordiffuse>
+          </control>
+          <control type="label">
+            <left>27</left>
+            <top>9</top>
+            <width>241</width>
+            <height>74</height>
+            <font>font13</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="295" height="92">
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>277</width>
+            <height>76</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FFF7FAFF</colordiffuse>
+          </control>
+          <control type="label">
+            <left>21</left>
+            <top>9</top>
+            <width>253</width>
+            <height>74</height>
+            <font>font13</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>268</top>
+        <width>930</width>
+        <height>52</height>
+        <font>font27</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>$INFO[Window.Property(pb.continue)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>348</top>
+        <width>960</width>
+        <height>50</height>
+        <font>font13</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFB8C7DC</textcolor>
+        <label>$INFO[Window.Property(pb.110)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="list" id="110">
+        <left>75</left>
+        <top>330</top>
+        <width>1770</width>
+        <height>297</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>100</onup>
+        <ondown>120</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.has110))</visible>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="442" height="297">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>412</width>
+            <height>220</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>412</width>
+            <height>220</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>377</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>377</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>22</left>
+            <top>215</top>
+            <width>398</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>231</top>
+            <width>412</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>266</top>
+            <width>412</width>
+            <height>29</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label2]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="442" height="297">
+          <control type="image">
+            <left>5</left>
+            <top>4</top>
+            <width>432</width>
+            <height>228</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>424</width>
+            <height>220</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>424</width>
+            <height>220</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>383</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>383</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>16</left>
+            <top>215</top>
+            <width>410</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>231</top>
+            <width>424</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>266</top>
+            <width>424</width>
+            <height>29</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label2]</label>
+            <scroll>false</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>626</top>
+        <width>930</width>
+        <height>52</height>
+        <font>font27</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>$INFO[Window.Property(pb.recent)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>706</top>
+        <width>960</width>
+        <height>50</height>
+        <font>font13</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFB8C7DC</textcolor>
+        <label>$INFO[Window.Property(pb.120)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="list" id="120">
+        <left>75</left>
+        <top>688</top>
+        <width>1770</width>
+        <height>383</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup condition="!String.IsEmpty(Window.Property(pb.has110))">110</onup>
+        <onup condition="![!String.IsEmpty(Window.Property(pb.has110))]">100</onup>
+        <ondown>noop</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.has120))</visible>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="252" height="383">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>222</width>
+            <height>327</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>222</width>
+            <height>327</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>187</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>187</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>22</left>
+            <top>322</top>
+            <width>208</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>338</top>
+            <width>222</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="252" height="383">
+          <control type="image">
+            <left>5</left>
+            <top>4</top>
+            <width>242</width>
+            <height>335</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>234</width>
+            <height>327</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>234</width>
+            <height>327</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>193</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>193</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>16</left>
+            <top>322</top>
+            <width>220</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>338</top>
+            <width>234</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+    </control>
+    <control type="group">
+      <visible>String.IsEqual(Window.Property(pb.screen),wall)</visible>
+      <animation effect="fade" start="0" end="100" time="145">Visible</animation>
+      <control type="label">
+        <left>88</left>
+        <top>24</top>
+        <width>1040</width>
+        <height>84</height>
+        <font>font32</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>$INFO[Window.Property(pb.heading)]</label>
+        <scroll>true</scroll>
+      </control>
+      <control type="label">
+        <left>91</left>
+        <top>106</top>
+        <width>1150</width>
+        <height>44</height>
+        <font>font12</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FF82E2DB</textcolor>
+        <label>$INFO[Window.Property(pb.query)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="button" id="201">
+        <left>1222</left>
+        <top>53</top>
+        <width>190</width>
+        <height>68</height>
+        <onleft>noop</onleft>
+        <onright>202</onright>
+        <onup>noop</onup>
+        <ondown>200</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.local))</visible>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.sort)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="button" id="202">
+        <left>1430</left>
+        <top>53</top>
+        <width>190</width>
+        <height>68</height>
+        <onleft>201</onleft>
+        <onright>203</onright>
+        <onup>noop</onup>
+        <ondown>200</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.local))</visible>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.filter)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="button" id="203">
+        <left>1638</left>
+        <top>53</top>
+        <width>190</width>
+        <height>68</height>
+        <onleft condition="!String.IsEmpty(Window.Property(pb.local))">202</onleft>
+        <onleft condition="![!String.IsEmpty(Window.Property(pb.local))]">noop</onleft>
+        <onright>noop</onright>
+        <onup>noop</onup>
+        <ondown>200</ondown>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.wallsearch)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="panel" id="200">
+        <left>75</left>
+        <top>175</top>
+        <width>1770</width>
+        <height>848</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>203</onup>
+        <ondown>noop</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.has200))</visible>
+        <orientation>vertical</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="252" height="424">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>222</width>
+            <height>368</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>222</width>
+            <height>368</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>187</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>187</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>22</left>
+            <top>363</top>
+            <width>208</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>379</top>
+            <width>222</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="252" height="424">
+          <control type="image">
+            <left>5</left>
+            <top>4</top>
+            <width>242</width>
+            <height>376</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>234</width>
+            <height>368</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>234</width>
+            <height>368</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>193</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>193</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>16</left>
+            <top>363</top>
+            <width>220</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>379</top>
+            <width>234</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="label">
+        <left>85</left>
+        <top>411</top>
+        <width>1750</width>
+        <height>120</height>
+        <font>font27</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <textcolor>FFB8C7DC</textcolor>
+        <label>$INFO[Window.Property(pb.empty)]</label>
+        <scroll>false</scroll>
+      </control>
+    </control>
+    <control type="group">
+      <visible>String.IsEqual(Window.Property(pb.screen),detail)</visible>
+      <animation effect="fade" start="0" end="100" time="145">Visible</animation>
+      <control type="image">
+        <left>500</left>
+        <top>0</top>
+        <width>1420</width>
+        <height>810</height>
+        <aspectratio>scale</aspectratio>
+        <texture>$INFO[Window.Property(pb.art)]</texture>
+        <colordiffuse>FFFFFFFF</colordiffuse>
+      </control>
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>820</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-shade.png</texture>
+        <colordiffuse>FF0A111D</colordiffuse>
+      </control>
+      <control type="image">
+        <left>0</left>
+        <top>0</top>
+        <width>1920</width>
+        <height>820</height>
+        <aspectratio>stretch</aspectratio>
+        <texture>pb-fade.png</texture>
+        <colordiffuse>FF0A111D</colordiffuse>
+      </control>
+      <control type="image">
+        <left>90</left>
+        <top>69</top>
+        <width>290</width>
+        <height>435</height>
+        <aspectratio>stretch</aspectratio>
+        <texture border="18">pb-round.png</texture>
+        <colordiffuse>FF25324A</colordiffuse>
+      </control>
+      <control type="image">
+        <left>90</left>
+        <top>69</top>
+        <width>290</width>
+        <height>435</height>
+        <aspectratio>keep</aspectratio>
+        <texture>$INFO[Window.Property(pb.poster)]</texture>
+        <colordiffuse>FFFFFFFF</colordiffuse>
+      </control>
+      <control type="label">
+        <left>430</left>
+        <top>57</top>
+        <width>1280</width>
+        <height>48</height>
+        <font>font14</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FF82E2DB</textcolor>
+        <label>$INFO[Window.Property(pb.eyebrow)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="label">
+        <left>427</left>
+        <top>105</top>
+        <width>1390</width>
+        <height>81</height>
+        <font>font32</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>$INFO[Window.Property(pb.title)]</label>
+        <scroll>true</scroll>
+      </control>
+      <control type="label">
+        <left>430</left>
+        <top>193</top>
+        <width>1360</width>
+        <height>44</height>
+        <font>font13</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>$INFO[Window.Property(pb.facts)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="label">
+        <left>430</left>
+        <top>238</top>
+        <width>1350</width>
+        <height>44</height>
+        <font>font13</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFFFD38D</textcolor>
+        <label>$INFO[Window.Property(pb.ratings)]</label>
+        <scroll>false</scroll>
+      </control>
+      <control type="textbox">
+        <left>430</left>
+        <top>293</top>
+        <width>1210</width>
+        <height>125</height>
+        <font>font13</font>
+        <textcolor>FFE3EAF4</textcolor>
+        <label>$INFO[Window.Property(pb.plot)]</label>
+      </control>
+      <control type="button" id="301">
+        <left>430</left>
+        <top>435</top>
+        <width>230</width>
+        <height>68</height>
+        <onleft>noop</onleft>
+        <onright>302</onright>
+        <onup>noop</onup>
+        <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
+        <ondown condition="![!String.IsEmpty(Window.Property(pb.has310))]">330</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.play)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="button" id="302">
+        <left>675</left>
+        <top>435</top>
+        <width>180</width>
+        <height>68</height>
+        <onleft>301</onleft>
+        <onright condition="!String.IsEmpty(Window.Property(pb.restart))">305</onright>
+        <onright condition="![!String.IsEmpty(Window.Property(pb.restart))]">303</onright>
+        <onup>noop</onup>
+        <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
+        <ondown condition="![!String.IsEmpty(Window.Property(pb.has310))]">330</ondown>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.info)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="button" id="305">
+        <left>870</left>
+        <top>435</top>
+        <width>225</width>
+        <height>68</height>
+        <onleft>302</onleft>
+        <onright>303</onright>
+        <onup>noop</onup>
+        <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
+        <ondown condition="![!String.IsEmpty(Window.Property(pb.has310))]">330</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.restart))</visible>
+        <font>font13</font>
+        <align>center</align>
+        <aligny>center</aligny>
+        <label>$INFO[Window.Property(pb.restart)]</label>
+        <textcolor>FFF7FAFF</textcolor>
+        <focusedcolor>FF0A111D</focusedcolor>
+        <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+        <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+        <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+      </control>
+      <control type="group">
+        <animation effect="slide" end="-240,0" time="0" condition="![!String.IsEmpty(Window.Property(pb.restart))]">Conditional</animation>
+        <control type="button" id="303">
+          <left>1110</left>
+          <top>435</top>
+          <width>225</width>
+          <height>68</height>
+          <onleft condition="!String.IsEmpty(Window.Property(pb.restart))">305</onleft>
+          <onleft condition="![!String.IsEmpty(Window.Property(pb.restart))]">302</onleft>
+          <onright>304</onright>
+          <onup>noop</onup>
+          <ondown>310</ondown>
+          <visible>!String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.playable))</visible>
+          <font>font13</font>
+          <align>center</align>
+          <aligny>center</aligny>
+          <label>$INFO[Window.Property(pb.queue)]</label>
+          <textcolor>FFF7FAFF</textcolor>
+          <focusedcolor>FF0A111D</focusedcolor>
+          <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+          <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+          <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+        </control>
+        <control type="button" id="304">
+          <left>1350</left>
+          <top>435</top>
+          <width>210</width>
+          <height>68</height>
+          <onleft condition="!String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.playable))">303</onleft>
+          <onleft condition="![!String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.playable))]">302</onleft>
+          <onright>noop</onright>
+          <onup>310</onup>
+          <visible>!String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.has330))</visible>
+          <font>font13</font>
+          <align>center</align>
+          <aligny>center</aligny>
+          <label>$INFO[Window.Property(pb.cast)]</label>
+          <textcolor>FFF7FAFF</textcolor>
+          <focusedcolor>FF0A111D</focusedcolor>
+          <texturefocus border="18" colordiffuse="FFF7FAFF">pb-round.png</texturefocus>
+          <texturenofocus border="18" colordiffuse="443D5B7D">pb-round.png</texturenofocus>
+          <animation effect="zoom" start="97" end="100" center="auto" time="110">Focus</animation>
+        </control>
+      </control>
+      <control type="list" id="310">
+        <left>75</left>
+        <top>528</top>
+        <width>1770</width>
+        <height>82</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup condition="!String.IsEmpty(Window.Property(pb.playable))">301</onup>
+        <onup condition="![!String.IsEmpty(Window.Property(pb.playable))]">302</onup>
+        <ondown>320</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.has310))</visible>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="221" height="82">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>191</width>
+            <height>66</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>AA26384F</colordiffuse>
+          </control>
+          <control type="label">
+            <left>27</left>
+            <top>9</top>
+            <width>167</width>
+            <height>64</height>
+            <font>font13</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="221" height="82">
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>203</width>
+            <height>66</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FFF7FAFF</colordiffuse>
+          </control>
+          <control type="label">
+            <left>21</left>
+            <top>9</top>
+            <width>179</width>
+            <height>64</height>
+            <font>font13</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>625</top>
+        <width>1590</width>
+        <height>54</height>
+        <font>font14</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FF82E2DB</textcolor>
+        <label>$INFO[Window.Property(pb.season)]</label>
+        <scroll>false</scroll>
+        <visible>!String.IsEmpty(Window.Property(pb.series))</visible>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>705</top>
+        <width>1580</width>
+        <height>50</height>
+        <font>font13</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFB8C7DC</textcolor>
+        <label>$INFO[Window.Property(pb.empty)]</label>
+        <scroll>false</scroll>
+        <visible>!String.IsEmpty(Window.Property(pb.series))</visible>
+      </control>
+      <control type="list" id="320">
+        <left>75</left>
+        <top>685</top>
+        <width>1770</width>
+        <height>310</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>310</onup>
+        <ondown>noop</ondown>
+        <visible>!String.IsEmpty(Window.Property(pb.has320))</visible>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="442" height="310">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>412</width>
+            <height>233</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>412</width>
+            <height>233</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>377</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>377</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>22</left>
+            <top>228</top>
+            <width>398</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>244</top>
+            <width>412</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>279</top>
+            <width>412</width>
+            <height>29</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label2]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="442" height="310">
+          <control type="image">
+            <left>5</left>
+            <top>4</top>
+            <width>432</width>
+            <height>241</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>424</width>
+            <height>233</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>424</width>
+            <height>233</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>383</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>383</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>16</left>
+            <top>228</top>
+            <width>410</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>244</top>
+            <width>424</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>279</top>
+            <width>424</width>
+            <height>29</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label2]</label>
+            <scroll>false</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>568</top>
+        <width>1260</width>
+        <height>55</height>
+        <font>font27</font>
+        <align>left</align>
+        <aligny>center</aligny>
+        <textcolor>FFF7FAFF</textcolor>
+        <label>$INFO[Window.Property(pb.cast)]</label>
+        <scroll>false</scroll>
+        <visible>![!String.IsEmpty(Window.Property(pb.series))] + !String.IsEmpty(Window.Property(pb.has330))</visible>
+      </control>
+      <control type="list" id="330">
+        <left>75</left>
+        <top>645</top>
+        <width>1770</width>
+        <height>346</height>
+        <onleft>noop</onleft>
+        <onright>noop</onright>
+        <onup>301</onup>
+        <ondown>noop</ondown>
+        <visible>![!String.IsEmpty(Window.Property(pb.series))] + !String.IsEmpty(Window.Property(pb.has330))</visible>
+        <orientation>horizontal</orientation>
+        <scrolltime tween="sine" easing="out">150</scrolltime>
+        <preloaditems>2</preloaditems>
+        <itemlayout width="221" height="346">
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>191</width>
+            <height>269</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>15</left>
+            <top>8</top>
+            <width>191</width>
+            <height>269</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>156</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>156</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>22</left>
+            <top>264</top>
+            <width>177</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>280</top>
+            <width>191</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>false</scroll>
+          </control>
+          <control type="label">
+            <left>15</left>
+            <top>315</top>
+            <width>191</width>
+            <height>29</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label2]</label>
+            <scroll>false</scroll>
+          </control>
+        </itemlayout>
+        <focusedlayout width="221" height="346">
+          <control type="image">
+            <left>5</left>
+            <top>4</top>
+            <width>211</width>
+            <height>277</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>203</width>
+            <height>269</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF233249</colordiffuse>
+          </control>
+          <control type="image">
+            <left>9</left>
+            <top>8</top>
+            <width>203</width>
+            <height>269</height>
+            <aspectratio>scale</aspectratio>
+            <texture>$INFO[ListItem.Art(thumb)]</texture>
+            <colordiffuse>FFFFFFFF</colordiffuse>
+          </control>
+          <control type="image">
+            <left>162</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="18">pb-round.png</texture>
+            <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="label">
+            <left>162</left>
+            <top>18</top>
+            <width>40</width>
+            <height>40</height>
+            <font>font12</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FF0A111D</textcolor>
+            <label>✓</label>
+            <scroll>false</scroll>
+            <visible>!String.IsEmpty(ListItem.Property(watched))</visible>
+          </control>
+          <control type="progress">
+            <left>16</left>
+            <top>264</top>
+            <width>189</width>
+            <height>7</height>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="99000000">pb-solid.png</texturebg>
+            <midtexture colordiffuse="FF82E2DB">pb-solid.png</midtexture>
+            <lefttexture>-</lefttexture>
+            <righttexture>-</righttexture>
+            <overlaytexture>-</overlaytexture>
+            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>280</top>
+            <width>203</width>
+            <height>37</height>
+            <font>font12</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFF7FAFF</textcolor>
+            <label>$INFO[ListItem.Label]</label>
+            <scroll>true</scroll>
+          </control>
+          <control type="label">
+            <left>9</left>
+            <top>315</top>
+            <width>203</width>
+            <height>29</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFB8C7DC</textcolor>
+            <label>$INFO[ListItem.Label2]</label>
+            <scroll>false</scroll>
+          </control>
+        </focusedlayout>
+      </control>
+    </control>
+    <control type="label">
+      <left>82</left>
+      <top>1025</top>
+      <width>1746</width>
+      <height>41</height>
+      <font>font12</font>
+      <align>right</align>
+      <aligny>center</aligny>
+      <textcolor>FF82E2DB</textcolor>
+      <label>$INFO[Window.Property(pb.busy)]</label>
+      <scroll>false</scroll>
+    </control>
+  </controls>
+</window>
