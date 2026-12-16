@@ -2,6 +2,15 @@
 import xbmc
 
 _EN = {
+    "请先登录并选择服务器。": "Sign in and choose a server first.",
+    "无法读取同步设置，请检查连接。": "Cannot load sync settings. Check your connection.",
+    "全部媒体库（包括以后新增的库）": "All libraries, including future additions",
+    "指定媒体库": "Selected libraries", "仅在线浏览": "Browse online only",
+    "电影": "Movies", "剧集": "TV shows", "同步范围": "Library sync",
+    "选择要同步的媒体库": "Select libraries to sync",
+    "请至少选择一个库，或使用仅在线浏览。": "Select a library or choose online browsing only.",
+    "未保存，请重新打开同步设置。": "Changes not saved. Reopen library sync settings.",
+    "同步范围已保存。": "Library sync settings saved.",
     "进度已变化或正在播放，请稍后重新选择。": "Progress changed or playback is active. Review it again later.",
     "重置损坏的授权文件并重新登录？": "Reset the damaged sign-in file and sign in again?",
     "重置损坏的授权文件": "Reset damaged sign-in file",

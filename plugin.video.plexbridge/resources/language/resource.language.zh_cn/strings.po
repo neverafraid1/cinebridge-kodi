@@ -1,0 +1,15 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "#32000"
+msgid "Media libraries"
+msgstr "媒体库"
+
+msgctxt "#32001"
+msgid "Library sync"
+msgstr "同步范围"
+
+msgctxt "#32002"
+msgid "Choose which libraries to sync on the current server. Other libraries remain available online."
+msgstr "选择当前服务器上要同步的媒体库。其他库仍可在线浏览。"

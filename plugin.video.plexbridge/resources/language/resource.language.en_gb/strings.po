@@ -1,0 +1,15 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "#32000"
+msgid "Media libraries"
+msgstr ""
+
+msgctxt "#32001"
+msgid "Library sync"
+msgstr ""
+
+msgctxt "#32002"
+msgid "Choose which libraries to sync on the current server. Other libraries remain available online."
+msgstr ""

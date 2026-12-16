@@ -25,13 +25,17 @@ func Run(ctx context.Context, src Source, db *store.Store, scope string, srv ple
 }
 func RunProgress(ctx context.Context, src Source, db *store.Store, scope string, srv plex.Server, observe func(Stats)) (Stats, error) {
 	var stats Stats
+	selected, _, err := db.Selection(ctx, scope, srv.ClientIdentifier)
+	if err != nil || selected != nil && len(selected) == 0 {
+		return stats, err
+	}
 	sections, err := src.Sections(ctx, srv)
 	if err != nil {
 		return stats, err
 	}
 	refreshing := false
 	for _, section := range sections {
-		if section.Type != "movie" && section.Type != "show" {
+		if !selected.Includes(section.Key) || section.Type != "movie" && section.Type != "show" {
 			continue
 		}
 		if section.Refreshing {

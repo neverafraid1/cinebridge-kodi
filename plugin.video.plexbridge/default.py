@@ -201,6 +201,44 @@ def add_pagination(action, query, page, **params):
             history=encode(history + [(current_start, current_size)]), **params)
 
 
+def sync_settings():
+    dialog = xbmcgui.Dialog()
+    options = fetch("sync_options")
+    if options.get("status") == "login":
+        dialog.ok(title, tr("请先登录并选择服务器。"))
+        return False
+    if options.get("status") != "sync_options":
+        dialog.ok(title, tr("无法读取同步设置，请检查连接。"))
+        return False
+    libraries = options.get("sections") or []
+    selected = options["selected"]
+    current = 0 if selected is None else (1 if selected else 2)
+    modes = [tr("全部媒体库（包括以后新增的库）"), tr("指定媒体库"), tr("仅在线浏览")]
+    choice = dialog.select(options["name"] + " · " + tr("同步范围"), modes, preselect=current)
+    if choice < 0:
+        return False
+    keys = []
+    if choice == 1:
+        labels = [lib["title"] + " · " + (tr("电影") if lib["type"] == "movie" else tr("剧集"))
+                  for lib in libraries]
+        labels = [label + " #" + lib["key"] if labels.count(label) > 1 else label
+                  for label, lib in zip(labels, libraries)]
+        initial = [i for i, lib in enumerate(libraries) if selected is None or lib["key"] in selected]
+        result = dialog.multiselect(tr("选择要同步的媒体库"), labels, preselect=initial)
+        if result is None:
+            return False
+        if not result:
+            dialog.ok(title, tr("请至少选择一个库，或使用仅在线浏览。"))
+            return False
+        keys = [libraries[i]["key"] for i in result]
+    status = fetch("sync_save", options["revision"], ("all", "selected", "none")[choice], *keys)["status"]
+    if status != "ok":
+        dialog.ok(title, tr("未保存，请重新打开同步设置。"))
+        return False
+    dialog.notification(title, tr("同步范围已保存。"))
+    return True
+
+
 def show():
     query = parse_qs(sys.argv[2].lstrip("?"))
     action = query.get("action", ["home"])[0]
@@ -295,6 +333,8 @@ def show():
         add(tr("登录 Plex"), "link")
         return True
     if status == "sections":
+        if data.get("chooseSync"):
+            sync_settings()
         xbmcplugin.setPluginCategory(handle, data["name"])
         add(tr("继续观看"), "hub", server=data["server"], hub="continue", start=0, size=50)
         add(tr("最近新增"), "hub", server=data["server"], hub="recent", start=0, size=50)
@@ -305,6 +345,7 @@ def show():
                 key=section["key"], start=0, size=50)
         if not data.get("sections"):
             xbmcgui.Dialog().notification(title, tr("当前账号没有可见的媒体库。"))
+        add_command(tr("同步范围"), "sync_settings")
         add(tr("同步状态"), "sync_status")
         add(tr("待处理的观看进度"), "progress")
         add(tr("切换服务器"), "servers")
@@ -390,14 +431,16 @@ def show():
             add(label, "select", server=srv["id"])
         add(tr("刷新服务器列表"), "servers")
     elif status == "sync_status":
-        labels = {"idle": tr("尚未开始"), "running": tr("正在同步"), "complete": tr("同步完成"), "error": tr("同步中断，将稍后重试")}
+        labels = {"online": tr("仅在线浏览"), "idle": tr("尚未开始"), "running": tr("正在同步"), "complete": tr("同步完成"), "error": tr("同步中断，将稍后重试")}
         message = labels.get(data.get("state"), tr("同步状态未知"))
         if data.get("state") in ("running", "complete", "error"):
             message += " · " + tr("本轮已处理 {lists} 个列表、{items} 个条目").format(
                 lists=data.get("lists", 0), items=data.get("items", 0))
         xbmcgui.Dialog().notification(title, message)
         add(tr("刷新同步状态"), "sync_status")
-        add(tr("重新同步当前服务器"), "sync_now")
+        add_command(tr("同步范围"), "sync_settings")
+        if data.get("state") != "online":
+            add(tr("重新同步当前服务器"), "sync_now")
     elif status == "progress_pending":
         for record in data.get("records", []):
             seconds = record["offset"] // 1000
@@ -562,13 +605,15 @@ def play():
 route = parse_qs(sys.argv[2].lstrip("?")).get("action", [""])[0]
 is_play = route == "play"
 try:
-    success = play() if is_play else show_details() if route == "details" else mark_watched() if route == "mark" else rate() if route == "rate" else queue_play() if route == "queue_play" else show()
+    actions = {"details": show_details, "mark": mark_watched, "rate": rate,
+               "queue_play": queue_play, "sync_settings": sync_settings}
+    success = play() if is_play else actions.get(route, show)()
 except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
     xbmcgui.Dialog().ok(title, tr("无法启动 PlexBridge 或请求超时。"))
     success = False
 if is_play:
     if not success:
         xbmcplugin.setResolvedUrl(handle, False, xbmcgui.ListItem())
-elif route not in ("details", "mark", "rate", "queue_play"):
+elif route not in actions:
     xbmcplugin.endOfDirectory(handle, succeeded=success, updateListing=False,
                               cacheToDisc=False)

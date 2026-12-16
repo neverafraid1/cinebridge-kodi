@@ -23,15 +23,16 @@ type choice struct {
 	Offline bool   `json:"offline"`
 }
 type view struct {
-	Stale     bool `json:"stale,omitempty"`
-	serverRef *plex.Server
-	Server    string         `json:"server,omitempty"`
-	Page      *plex.Page     `json:"page,omitempty"`
-	Status    string         `json:"status"`
-	Last      string         `json:"last,omitempty"`
-	Servers   []choice       `json:"servers,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Sections  []plex.Section `json:"sections,omitempty"`
+	ChooseSync bool `json:"chooseSync,omitempty"`
+	Stale      bool `json:"stale,omitempty"`
+	serverRef  *plex.Server
+	Server     string         `json:"server,omitempty"`
+	Page       *plex.Page     `json:"page,omitempty"`
+	Status     string         `json:"status"`
+	Last       string         `json:"last,omitempty"`
+	Servers    []choice       `json:"servers,omitempty"`
+	Name       string         `json:"name,omitempty"`
+	Sections   []plex.Section `json:"sections,omitempty"`
 }
 
 func browse(ctx context.Context, dir, action string, args []string) view {
@@ -295,7 +296,8 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 			if db != nil && s.Scope != "" && q.Search == "" && q.Sort == "" && q.Filter == "" && q.Genre == "" {
 				l := store.List{Scope: s.Scope, Server: id, Kind: q.Kind, Key: q.Key}
 				section, lookupErr := db.Section(ctx, l)
-				if lookupErr == nil && section != "" {
+				selected, _, prefErr := db.Selection(ctx, s.Scope, id)
+				if prefErr == nil && lookupErr == nil && section != "" && selected.Includes(section) {
 					sections, checkErr := api.Sections(ctx, srv)
 					if checkErr != nil {
 						break

@@ -340,3 +340,43 @@ func TestIncompleteRefreshPreservesOldList(t *testing.T) {
 		t.Fatal("lost prior catalogue")
 	}
 }
+
+func TestLibrarySelection(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetSelection(ctx, "account", "server", store.Selection{"2"}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db, err = store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, pair := range [][2]string{{"other", "server"}, {"account", "other"}} {
+		if sel, ok, e := db.Selection(ctx, pair[0], pair[1]); e != nil || ok || sel != nil {
+			t.Fatal("selection leaked", sel, ok, e)
+		}
+	}
+	src := &refreshingSource{}
+	srv := plex.Server{ClientIdentifier: "server"}
+	if _, e := Run(ctx, src, db, "account", srv); e != nil || len(src.pages) != 1 || src.pages[0] != "2" {
+		t.Fatal(src.pages, e)
+	}
+	if e := db.SetSelection(ctx, "account", "server", store.Selection{}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Run(ctx, src, db, "account", srv); e != nil || len(src.pages) != 1 {
+		t.Fatal(src.pages, e)
+	}
+	if e := db.ClearScope(ctx, "account"); e != nil {
+		t.Fatal(e)
+	}
+	if sel, ok, e := db.Selection(ctx, "account", "server"); e != nil || ok || sel != nil {
+		t.Fatal(sel, ok, e)
+	}
+}

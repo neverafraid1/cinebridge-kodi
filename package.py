@@ -12,7 +12,9 @@ assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
 sources = [addon / name for name in ("addon.xml", "default.py", "service.py", "bridge.py", "i18n.py")]
 for path in sources[1:]:
     ast.parse(path.read_text(encoding="utf-8"))
-sources.append(addon / "icon.png")
+sources.extend([addon / "icon.png", addon / "resources/settings.xml"])
+for locale in ("en_gb", "zh_cn"):
+    sources.append(addon / "resources/language" / ("resource.language." + locale) / "strings.po")
 out = root / "dist"
 out.mkdir(exist_ok=True)
 env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64")
@@ -41,7 +43,7 @@ try:
     notices.append((goroot / "LICENSE", "licenses/go/LICENSE"))
     with zipfile.ZipFile(archive_tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sources:
-            z.write(path, addon.name + "/" + path.name)
+            z.write(path, path.relative_to(root).as_posix())
         z.write(binary_tmp, addon.name + "/plexbridge")
         for path, dest in notices:
             z.write(path, addon.name + "/" + dest)

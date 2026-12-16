@@ -58,6 +58,7 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
  CREATE TABLE IF NOT EXISTS items (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(scope,server,kind,key,generation,position));
  CREATE INDEX IF NOT EXISTS items_rating ON items(scope,server,rating_key);
+ CREATE TABLE IF NOT EXISTS sync_preferences(scope TEXT NOT NULL,server TEXT NOT NULL,selection TEXT NOT NULL,PRIMARY KEY(scope,server));
  CREATE TABLE IF NOT EXISTS sync_sections (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, completed INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
  CREATE TABLE IF NOT EXISTS sync_delta (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, checkpoint INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
  INSERT OR IGNORE INTO sync_delta(scope,server,section,marker,checkpoint) SELECT scope,server,section,marker,completed FROM sync_sections;
@@ -211,7 +212,7 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"items", "lists", "outbox", "sync_sections", "sync_delta"} {
+	for _, table := range []string{"items", "lists", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope=?", scope); err != nil {
 			return err
 		}
@@ -428,5 +429,45 @@ func (s *Store) DeltaState(ctx context.Context, scope, server, section string) (
 }
 func (s *Store) FinishDelta(ctx context.Context, scope, server, section, marker string, checkpoint int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sync_delta SET marker=?,checkpoint=? WHERE scope=? AND server=? AND section=?`, marker, checkpoint, scope, server, section)
+	return err
+}
+
+// A nil selection includes future libraries. An explicit empty selection is online-only.
+type Selection []string
+
+func (s Selection) Includes(key string) bool {
+	if s == nil {
+		return true
+	}
+	for _, id := range s {
+		if id == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) Selection(ctx context.Context, scope, server string) (Selection, bool, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, "SELECT selection FROM sync_preferences WHERE scope=? AND server=?", scope, server).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var selected Selection
+	err = json.Unmarshal([]byte(raw), &selected)
+	return selected, true, err
+}
+func (s *Store) SetSelection(ctx context.Context, scope, server string, selected Selection) error {
+	if scope == "" || server == "" {
+		return errors.New("missing account or server")
+	}
+	raw, err := json.Marshal(selected)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "INSERT INTO sync_preferences VALUES(?,?,?) ON CONFLICT(scope,server) DO UPDATE SET selection=excluded.selection", scope, server, string(raw))
 	return err
 }

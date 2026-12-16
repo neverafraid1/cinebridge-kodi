@@ -239,6 +239,15 @@ func TestCachedPageRequiresCurrentLibraryAccess(t *testing.T) {
 		t.Fatal("genre filter incorrectly used unfiltered cache", got)
 	}
 	q.Genre = ""
+	if err := db.SetSelection(ctx, s.Scope, "a", store.Selection{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := openPageWithStore(ctx, src, s, "a", q, db); got.Status != "page" || got.Page.Items[0].Title == "cached" {
+		t.Fatal("online-only used cache", got)
+	}
+	if err := db.SetSelection(ctx, s.Scope, "a", nil); err != nil {
+		t.Fatal(err)
+	}
 	s.Scope = "other"
 	if got := openPageWithStore(ctx, src, s, "a", q, db); got.Status != "page" || got.Page.Items[0].Title == "cached" {
 		t.Fatal("cross-account cache", got)

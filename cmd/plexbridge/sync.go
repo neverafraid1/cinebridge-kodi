@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -169,4 +171,65 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 			db.Ack(ctx, record.ID, record.Seq)
 		}()
 	}
+}
+
+func (m *syncManager) preferences(parent, ctx context.Context, dir string, req serviceRequest) map[string]any {
+	fail := func(status string) map[string]any { return map[string]any{"status": status} }
+	s, err := readSession(dir)
+	if err != nil || s.Token == "" || s.Scope == "" || s.LastServer == "" {
+		return fail("login")
+	}
+	selected, _, err := m.db.Selection(ctx, s.Scope, s.LastServer)
+	if err != nil {
+		return fail("storage_error")
+	}
+	raw, _ := json.Marshal([]any{s.Scope, s.LastServer, selected})
+	revision := fmt.Sprintf("%x", sha256.Sum256(raw))
+	api, srv, err := selectedServer(ctx, s, s.LastServer)
+	if err != nil {
+		return fail("unavailable")
+	}
+	sections, err := api.Sections(ctx, srv)
+	if err != nil {
+		return fail("unavailable")
+	}
+	if req.Action == "sync_options" {
+		return map[string]any{"status": "sync_options", "name": srv.Name, "revision": revision, "sections": sections, "selected": selected}
+	}
+	if len(req.Args) < 2 || req.Args[0] != revision {
+		return fail("changed")
+	}
+	var next store.Selection
+	switch req.Args[1] {
+	case "all", "none":
+		if len(req.Args) != 2 {
+			return fail("invalid")
+		}
+		if req.Args[1] == "none" {
+			next = store.Selection{}
+		}
+	case "selected":
+		if len(req.Args) < 3 {
+			return fail("invalid")
+		}
+		allowed := map[string]bool{}
+		for _, section := range sections {
+			allowed[section.Key] = true
+		}
+		for _, key := range req.Args[2:] {
+			if !allowed[key] {
+				return fail("changed")
+			}
+			delete(allowed, key)
+			next = append(next, key)
+		}
+	default:
+		return fail("invalid")
+	}
+	m.stop()
+	defer m.start(parent, s)
+	if m.db.SetSelection(ctx, s.Scope, s.LastServer, next) != nil {
+		return fail("storage_error")
+	}
+	return fail("ok")
 }

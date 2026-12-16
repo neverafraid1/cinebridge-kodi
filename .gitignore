@@ -5,6 +5,7 @@ secrets/
 config.local.*
 config.json
 settings.xml
+!plugin.video.plexbridge/resources/settings.xml
 userdata/
 *.pem
 *.key

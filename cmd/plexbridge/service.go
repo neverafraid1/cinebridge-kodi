@@ -95,7 +95,7 @@ func serve(ctx context.Context, dir string) error {
 			defer cancel()
 			go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
 			switch request.Action {
-			case "select", "logout", "link", "reset_session", "sync_now", "home":
+			case "select", "logout", "link", "reset_session", "sync_now", "sync_save", "home":
 				mutex.Lock()
 				defer mutex.Unlock()
 			default:
@@ -121,10 +121,27 @@ func serve(ctx context.Context, dir string) error {
 				enc.Encode(result)
 				return
 			}
-			if request.Action == "sync_now" {
+			if request.Action == "sync_options" || request.Action == "sync_save" {
+				enc.Encode(manager.preferences(ctx, requestCtx, dir, request))
+				return
+			}
+			if request.Action == "sync_now" || request.Action == "sync_status" {
 				current, e := readSession(dir)
 				if e != nil || current.Token == "" || current.Scope == "" || current.LastServer == "" {
 					enc.Encode(map[string]string{"status": "invalid"})
+					return
+				}
+				selected, _, e := db.Selection(requestCtx, current.Scope, current.LastServer)
+				if e != nil {
+					enc.Encode(view{Status: "storage_error"})
+					return
+				}
+				if selected != nil && len(selected) == 0 {
+					enc.Encode(map[string]string{"status": "sync_status", "state": "online"})
+					return
+				}
+				if request.Action == "sync_status" {
+					enc.Encode(manager.status())
 					return
 				}
 				manager.stop()
@@ -133,10 +150,6 @@ func serve(ctx context.Context, dir string) error {
 					return
 				}
 				manager.start(ctx, current)
-				enc.Encode(manager.status())
-				return
-			}
-			if request.Action == "sync_status" {
 				enc.Encode(manager.status())
 				return
 			}
@@ -168,6 +181,20 @@ func serve(ctx context.Context, dir string) error {
 			}
 			if v.Status == "sections" {
 				if current, e := readSession(dir); e == nil {
+					_, configured, err := db.Selection(requestCtx, current.Scope, current.LastServer)
+					if err == nil && !configured {
+						// Never start an unrequested full scan while the first selection dialog is open.
+						var initial store.Selection
+						if switched {
+							initial = store.Selection{}
+							v.ChooseSync = true
+						}
+						err = db.SetSelection(ctx, current.Scope, current.LastServer, initial)
+					}
+					if err != nil {
+						enc.Encode(view{Status: "storage_error"})
+						return
+					}
 					manager.start(ctx, current)
 				}
 			}

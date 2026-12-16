@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<settings version="1">
+  <section id="plugin.video.plexbridge">
+    <category id="library" label="32000">
+      <group id="1">
+        <setting id="sync_settings" type="action" label="32001" help="32002">
+          <level>0</level>
+          <data>RunPlugin(plugin://plugin.video.plexbridge/?action=sync_settings)</data>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+      </group>
+    </category>
+  </section>
+</settings>
