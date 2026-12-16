@@ -150,6 +150,7 @@ class Cinema(xbmcgui.WindowXML):
 
     def focus_on(self, control):
         # Set focus after Kodi has processed visibility changes and list binding.
+        self.focus = control
         self.focus_request = control
 
     def text(self, key, value):
@@ -220,7 +221,13 @@ class Cinema(xbmcgui.WindowXML):
         self.positions[control] = pos
 
     def selected(self, control):
-        pos = self.getControl(control).getSelectedPosition()
+        # Kodi 22 caches Python control wrappers across skin reloads. The
+        # wrapper's getSelectedPosition() dereferences the old native control.
+        # CurrentItem resolves the live container and is absolute, one-based.
+        index = xbmc.getInfoLabel("Container(%d).CurrentItem" % control)
+        if not index.isdecimal():
+            return None
+        pos = int(index) - 1
         rows = self.rows.get(control, [])
         if 0 <= pos < len(rows):
             self.positions[control] = pos
@@ -437,9 +444,6 @@ class Cinema(xbmcgui.WindowXML):
         if cast != self.rows.get(CAST):
             self.bind(CAST, cast)
 
-    def onFocus(self, control):
-        self.focus = control
-
     def onAction(self, action):
         key = action.getId()
         if key in (9, 10, 92, 110):
@@ -448,6 +452,9 @@ class Cinema(xbmcgui.WindowXML):
         if self.focus_request or key not in (1, 2, 3, 4, 5, 6, 104, 105, 107):
             return
         control = self.getFocusId()
+        # onFocus fires for the XML default before onInit on a skin reload.
+        # Remember navigation here so that transient focus cannot overwrite it.
+        self.focus = control
         if control not in self.rows:
             return
         row = self.selected(control)
