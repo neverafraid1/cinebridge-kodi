@@ -83,7 +83,8 @@ _EN = {
 
 def tr(text):
     try:
-        language = xbmc.getLanguage(xbmc.ISO_639_1).lower()
+        # Kodi 20 can return an empty ISO 639-1 code for Chinese (Simple).
+        language = (xbmc.getLanguage(xbmc.ISO_639_1) or xbmc.getLanguage(xbmc.ISO_639_2)).lower()
     except (AttributeError, RuntimeError):
         language = "zh"
-    return text if language.startswith("zh") else _EN.get(text, text)
+    return text if language.startswith(("zh", "chi", "zho")) else _EN.get(text, text)

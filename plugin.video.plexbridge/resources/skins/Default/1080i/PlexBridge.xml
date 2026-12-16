@@ -272,6 +272,7 @@
             <aspectratio>stretch</aspectratio>
             <texture border="18">pb-round.png</texture>
             <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>Control.HasFocus(110)</visible>
           </control>
           <control type="image">
             <left>9</left>
@@ -468,6 +469,7 @@
             <aspectratio>stretch</aspectratio>
             <texture border="18">pb-round.png</texture>
             <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>Control.HasFocus(120)</visible>
           </control>
           <control type="image">
             <left>9</left>
@@ -715,6 +717,7 @@
             <aspectratio>stretch</aspectratio>
             <texture border="18">pb-round.png</texture>
             <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>Control.HasFocus(200)</visible>
           </control>
           <control type="image">
             <left>9</left>
@@ -1072,19 +1075,6 @@
       </control>
       <control type="label">
         <left>90</left>
-        <top>625</top>
-        <width>1590</width>
-        <height>54</height>
-        <font>font14</font>
-        <align>left</align>
-        <aligny>center</aligny>
-        <textcolor>FF82E2DB</textcolor>
-        <label>$INFO[Window.Property(pb.season)]</label>
-        <scroll>false</scroll>
-        <visible>!String.IsEmpty(Window.Property(pb.series))</visible>
-      </control>
-      <control type="label">
-        <left>90</left>
         <top>705</top>
         <width>1580</width>
         <height>50</height>
@@ -1098,7 +1088,7 @@
       </control>
       <control type="list" id="320">
         <left>75</left>
-        <top>685</top>
+        <top>646</top>
         <width>1770</width>
         <height>310</height>
         <onleft>noop</onleft>
@@ -1198,6 +1188,7 @@
             <aspectratio>stretch</aspectratio>
             <texture border="18">pb-round.png</texture>
             <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>Control.HasFocus(320)</visible>
           </control>
           <control type="image">
             <left>9</left>
@@ -1290,7 +1281,17 @@
         <textcolor>FFF7FAFF</textcolor>
         <label>$INFO[Window.Property(pb.cast)]</label>
         <scroll>false</scroll>
-        <visible>![!String.IsEmpty(Window.Property(pb.series))] + !String.IsEmpty(Window.Property(pb.has330))</visible>
+        <visible>![!String.IsEmpty(Window.Property(pb.series))] + [!String.IsEmpty(Window.Property(pb.has330)) | !String.IsEmpty(Window.Property(pb.names))]</visible>
+      </control>
+      <control type="label">
+        <left>90</left>
+        <top>641</top>
+        <width>1710</width>
+        <height>54</height>
+        <font>font14</font>
+        <textcolor>FFB8C7DC</textcolor>
+        <label>$INFO[Window.Property(pb.names)]</label>
+        <visible>!String.IsEmpty(Window.Property(pb.names))</visible>
       </control>
       <control type="list" id="330">
         <left>75</left>
@@ -1394,6 +1395,7 @@
             <aspectratio>stretch</aspectratio>
             <texture border="18">pb-round.png</texture>
             <colordiffuse>FF82E2DB</colordiffuse>
+            <visible>Control.HasFocus(330)</visible>
           </control>
           <control type="image">
             <left>9</left>

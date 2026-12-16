@@ -368,7 +368,6 @@ class Cinema(xbmcgui.WindowXML):
                 self.focus_on(WALL)
 
     def season(self, row, target=None):
-        self.text("season", row["title"])
         self.text("empty", "")
         self.focus_on(SEASONS)
         self.describe(self.series)
@@ -387,7 +386,6 @@ class Cinema(xbmcgui.WindowXML):
                    "art": target.get("grandparentArt"), "thumb": target.get("grandparentThumb")}
         self.series = row if row["type"] in ("show", "season") else None
         self.text("series", "yes" if self.series else "")
-        self.text("season", "")
         self.text("art", "")
         self.describe(row)
         self.focus_on(302)
@@ -419,7 +417,10 @@ class Cinema(xbmcgui.WindowXML):
         self.text("eyebrow", heading if heading != row["title"] else "")
         self.text("facts", facts(row))
         self.text("ratings", ratings(row, show))
-        self.text("plot", " ".join((row.get("summary") or show.get("summary") or "").split()))
+        summary = " ".join((row.get("summary") or show.get("summary") or "").split())
+        # Reserve three lines in the compact header. Details keeps the full text.
+        limit = 117 if any("\u4e00" <= char <= "\u9fff" for char in summary) else 214
+        self.text("plot", summary if len(summary) <= limit else summary[:limit].rstrip() + "…")
         self.text("play", tr("继续观看") if row.get("viewOffset") else tr("播放"))
         self.text("restart", tr("从头播放") if row["type"] in ("episode", "movie") and row.get("viewOffset") else "")
         self.text("playable", "yes" if row["type"] in ("episode", "movie") else "")
@@ -427,6 +428,12 @@ class Cinema(xbmcgui.WindowXML):
         art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art")
         self.pending_art = (time.monotonic() + 0.2, art or "")
         cast = (row.get("Role") or show.get("Role") or [])[:24]
+        # Plex list snapshots often include names but no headshots.
+        if not self.series and not any(person.get("thumb") for person in cast):
+            self.text("names", "     ·     ".join(person["tag"] for person in cast if person.get("tag")))
+            cast = []
+        else:
+            self.text("names", "")
         if cast != self.rows.get(CAST):
             self.bind(CAST, cast)
 
@@ -495,7 +502,7 @@ class Cinema(xbmcgui.WindowXML):
             xbmcgui.Dialog().select(tr("演职人员"), [r["tag"] + ("  ·  " + r["role"] if r.get("role") else "")
                                                    for r in self.rows[CAST] if r.get("tag")])
         elif control == 302:
-            xbmcgui.Dialog().textviewer(title(self.current), self.current.get("summary") or facts(self.current))
+            xbmcgui.Dialog().textviewer(title(self.current), self.current.get("summary") or (self.series or {}).get("summary") or facts(self.current))
         elif control == 303:
             self.refresh_after_play = True
             url = ROOT + "?" + urlencode(dict(action="queue_play", server=self.server, source="season",
