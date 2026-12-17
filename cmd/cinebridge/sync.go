@@ -22,16 +22,16 @@ import (
 )
 
 type syncManager struct {
-	player        *player
-	events        *notifications
-	mu            sync.Mutex
-	cancel        context.CancelFunc
-	done          chan struct{}
-	scope, server string
-	db            *store.Store
-	control       sync.Mutex
-	progressMu    *itemLocks
-	active        func(progress.Record) bool
+	player            *player
+	events            *notifications
+	mu                sync.Mutex
+	cancel            context.CancelFunc
+	done              chan struct{}
+	scope, server     string
+	db                *store.Store
+	control           sync.Mutex
+	progressMu        *itemLocks
+	active            func(progress.Record) bool
 	state             string
 	credits           string
 	lists, items      int
@@ -365,6 +365,9 @@ func (m *syncManager) start(parent context.Context, s session) {
 					}
 				}
 			}
+			if err != nil && ctx.Err() == nil {
+				logWarnf("library sync pass failed (retried=%v): %v", retried, err)
+			}
 			// On cold boot before the server is reachable, retry with bounded backoff
 			// instead of sleeping 15 minutes without a WebSocket.
 			if err != nil && srv.ClientIdentifier == "" && !errors.Is(err, media.ErrUnauthorized) {
@@ -458,14 +461,36 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 			}
 			current := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
 			if !current.Equal(record.Base) {
+				if record.Attempted && record.MatchesOutcome(current) {
+					finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer finCancel()
+					_ = db.UpdateWatchState(finCtx, scope, srv.ClientIdentifier, record.Key, current)
+					_ = db.Ack(finCtx, record.ID, record.Seq)
+					return
+				}
 				_ = db.Conflict(ctx, record.ID)
 				return
 			}
+			markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = db.MarkAttempted(markCtx, record.ID, record.Seq)
+			markCancel()
 			if e = api.Timeline(ctx, srv, record.Key, "stopped", record.Offset, record.Duration); e != nil {
-				_ = db.Conflict(context.Background(), record.ID)
+				if ctx.Err() == nil {
+					_ = db.Conflict(context.Background(), record.ID)
+				}
 				return
 			}
-			_ = db.Ack(ctx, record.ID, record.Seq)
+			finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer finCancel()
+			snap := progress.LocalSnapshot(record, time.Now().Unix())
+			if after, re := api.PlaybackDetails(finCtx, srv, record.Key); re == nil {
+				observed := progress.Snapshot{Offset: after.ViewOffset, Count: after.ViewCount, LastViewed: after.LastViewedAt}
+				if observed != (progress.Snapshot{}) || record.Offset == 0 {
+					snap = observed
+				}
+			}
+			_ = db.UpdateWatchState(finCtx, scope, srv.ClientIdentifier, record.Key, snap)
+			_ = db.Ack(finCtx, record.ID, record.Seq)
 		}()
 	}
 }

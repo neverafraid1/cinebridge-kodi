@@ -118,7 +118,7 @@ func (l limits) poolFor(action string) chan struct{} {
 	}
 }
 func (l limits) admit(action string) func() {
-	if action == "poster_mode" || action == "ready_status" {
+	if action == "poster_mode" || action == "ready_status" || action == "play_abort" {
 		return func() {}
 	}
 	pool := l.poolFor(action)

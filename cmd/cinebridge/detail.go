@@ -322,10 +322,10 @@ type onlineEnrichResult struct {
 
 func (p *player) runOnlineEnrich(ctx context.Context, cfg onlineEnrichParams) onlineEnrichResult {
 	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		unauth   atomic.Bool
-		res      onlineEnrichResult
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		unauth atomic.Bool
+		res    onlineEnrichResult
 	)
 	setLogo := func(raw, warmed string) {
 		mu.Lock()

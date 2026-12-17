@@ -102,6 +102,74 @@ type Store struct {
 	metaGen  uint64
 	selCache map[string]cachedSelection
 	libCache map[string]cachedLibraries
+
+	scanWatchMu  sync.Mutex
+	openScans    int
+	touchedWatch map[string]struct{}
+}
+
+func watchTouchKey(scope, server, key string) string {
+	return scope + "\x00" + server + "\x00" + key
+}
+
+func (s *Store) registerScan(scan *Scan) {
+	if scan == nil {
+		return
+	}
+	s.scanWatchMu.Lock()
+	if !scan.registered && !scan.done {
+		scan.registered = true
+		s.openScans++
+	}
+	s.scanWatchMu.Unlock()
+}
+
+func (s *Store) releaseScans(scans []*Scan) {
+	s.scanWatchMu.Lock()
+	for _, scan := range scans {
+		if scan == nil || scan.done {
+			continue
+		}
+		scan.done = true
+		if scan.registered {
+			scan.registered = false
+			if s.openScans > 0 {
+				s.openScans--
+			}
+		}
+	}
+	if s.openScans == 0 {
+		s.touchedWatch = nil
+	}
+	s.scanWatchMu.Unlock()
+}
+
+func (s *Store) markWatchTouched(scope, server string, keys ...string) {
+	s.scanWatchMu.Lock()
+	if s.openScans > 0 {
+		if s.touchedWatch == nil {
+			s.touchedWatch = make(map[string]struct{}, len(keys))
+		}
+		for _, k := range keys {
+			if k != "" {
+				s.touchedWatch[watchTouchKey(scope, server, k)] = struct{}{}
+			}
+		}
+	}
+	s.scanWatchMu.Unlock()
+}
+
+func (s *Store) snapshotTouchedWatch() map[string]struct{} {
+	s.scanWatchMu.Lock()
+	defer s.scanWatchMu.Unlock()
+	if len(s.touchedWatch) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(s.touchedWatch))
+	for k := range s.touchedWatch {
+		out[k] = struct{}{}
+	}
+	return out
 }
 
 func scopeServerKey(scope, server string) string { return scope + "\x00" + server }
@@ -113,12 +181,15 @@ func (s *Store) clearMetaCache() {
 	s.libCache = nil
 	s.metaMu.Unlock()
 }
+
 type List struct{ Scope, Server, Kind, Key, Section string }
 type Scan struct {
 	list       List
 	generation string
 	count      int
 	staged     []stagedItem
+	registered bool
+	done       bool
 }
 
 type Progress struct {
@@ -231,10 +302,21 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
  CREATE INDEX IF NOT EXISTS item_meta_sort_recent ON item_meta(scope,server,kind,key,added_at DESC,position,watched,in_progress,is_uhd);
  CREATE INDEX IF NOT EXISTS item_meta_search ON item_meta(scope,server,kind,section,title_low,orig_title_low,rating_key,year);
  CREATE TABLE IF NOT EXISTS meta_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0);`
+ CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0, attempted INTEGER NOT NULL DEFAULT 0);`
 	if _, err = db.ExecContext(ctx, schema); err != nil {
 		db.Close()
 		return nil, err
+	}
+	var hasAttemptedCol int
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('outbox') WHERE name='attempted'`).Scan(&hasAttemptedCol); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if hasAttemptedCol == 0 {
+		if _, err = db.ExecContext(ctx, `ALTER TABLE outbox ADD COLUMN attempted INTEGER NOT NULL DEFAULT 0`); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if err = clearUncommittedDB(ctx, db); err != nil {
 		db.Close()
@@ -361,6 +443,7 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 	for _, batch := range batches {
 		scan := batch.Scan
 		if scan.list.Kind == "movie" || scan.list.Kind == "show" {
+			s.registerScan(scan)
 			if scan.staged == nil {
 				scan.staged = make([]stagedItem, 0, len(batch.Items))
 			}
@@ -447,6 +530,24 @@ func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
 				if staged == nil {
 					staged = []stagedItem{}
 				}
+				if touched := s.snapshotTouchedWatch(); len(touched) > 0 {
+					for idx := range staged {
+						if _, ok := touched[watchTouchKey(l.Scope, l.Server, staged[idx].ratingKey)]; !ok {
+							continue
+						}
+						var raw []byte
+						if qErr := tx.QueryRowContext(ctx, `SELECT data FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=? AND position=?`,
+							l.Scope, l.Server, l.Kind, l.Key, scan.generation, staged[idx].pos).Scan(&raw); qErr == nil {
+							var fresh media.Item
+							if json.Unmarshal(raw, &fresh) == nil {
+								upd := stageFromMediaItem(l.Kind, staged[idx].pos, &fresh)
+								staged[idx].watched = upd.watched
+								staged[idx].inProgress = upd.inProgress
+								staged[idx].progress = upd.progress
+							}
+						}
+					}
+				}
 				if err = indexListTx(ctx, tx, l, scan.generation, staged); err != nil {
 					unmark.Close()
 					clean.Close()
@@ -463,6 +564,7 @@ func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
 		if err = tx.Commit(); err != nil {
 			return err
 		}
+		s.releaseScans(part)
 	}
 	return nil
 }
@@ -482,7 +584,8 @@ func (s *Store) AbortBatch(ctx context.Context, scans []*Scan) error {
 		return err
 	}
 	defer tx.Rollback()
-	delItems, err := tx.PrepareContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`)
+	delItems, err := tx.PrepareContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?
+ AND NOT EXISTS (SELECT 1 FROM lists l WHERE l.scope=items.scope AND l.server=items.server AND l.kind=items.kind AND l.key=items.key AND l.generation=items.generation)`)
 	if err != nil {
 		return err
 	}
@@ -505,7 +608,11 @@ func (s *Store) AbortBatch(ctx context.Context, scans []*Scan) error {
 		}
 		scan.staged = nil
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.releaseScans(scans)
+	return nil
 }
 func (s *Store) Page(ctx context.Context, l List, start, size int) (media.Page, error) {
 	return s.page(ctx, l, start, size, "")
@@ -613,30 +720,108 @@ func (s *Store) Section(ctx context.Context, l List) (string, error) {
 	return section, err
 }
 
-// Queue preserves the original remote baseline across retries.
+// Queue preserves the original remote baseline across retries within a session
+// and supersedes any older outbox records on the same item once a new playback
+// session emits progress.
 func (s *Store) Queue(ctx context.Context, r progress.Record) (progress.Record, error) {
 	if r.ID == "" || r.Scope == "" || r.Server == "" || r.Key == "" || r.Duration <= 0 || r.Offset < 0 || r.Offset > r.Duration || r.Seq < 1 {
 		return progress.Record{}, errors.New("invalid progress")
 	}
-	err := s.db.QueryRowContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)
- ON CONFLICT(id) DO UPDATE SET state=excluded.state,seq=excluded.seq,offset=excluded.offset,duration=excluded.duration
- WHERE excluded.seq>outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key RETURNING base_offset,base_count,base_last,conflict`,
-		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed).Scan(&r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &r.Conflict)
-	return r, err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return progress.Record{}, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM outbox WHERE scope=? AND server=? AND key=? AND id<>?`,
+		r.Scope, r.Server, r.Key, r.ID); err != nil {
+		return progress.Record{}, err
+	}
+	var conflict, attempted int
+	if err = tx.QueryRowContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict,attempted) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0)
+ ON CONFLICT(id) DO UPDATE SET state=excluded.state,seq=excluded.seq,offset=excluded.offset,duration=excluded.duration,attempted=0
+ WHERE excluded.seq>outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key RETURNING base_offset,base_count,base_last,conflict,attempted`,
+		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed).Scan(&r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &attempted); err != nil {
+		return progress.Record{}, err
+	}
+	r.Conflict = conflict != 0
+	r.Attempted = attempted != 0
+	if err = tx.Commit(); err != nil {
+		return progress.Record{}, err
+	}
+	return r, nil
 }
 func (s *Store) Pending(ctx context.Context, id string) (progress.Record, error) {
 	var r progress.Record
-	var conflict int
-	err := s.read.QueryRowContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict FROM outbox WHERE id=?`, id).Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict)
+	var conflict, attempted int
+	err := s.db.QueryRowContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict,attempted FROM outbox WHERE id=?`, id).Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &attempted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrMissing
 	}
 	r.Conflict = conflict != 0
+	r.Attempted = attempted != 0
 	return r, err
 }
-func (s *Store) Ack(ctx context.Context, id string, seq int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM outbox WHERE id=? AND seq=?`, id, seq)
+func (s *Store) PendingForKey(ctx context.Context, scope, server, key string) (progress.Record, error) {
+	var r progress.Record
+	var conflict, attempted int
+	err := s.read.QueryRowContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict,attempted FROM outbox WHERE scope=? AND server=? AND key=? ORDER BY rowid DESC LIMIT 1`, scope, server, key).Scan(
+		&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &attempted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrMissing
+	}
+	r.Conflict = conflict != 0
+	r.Attempted = attempted != 0
+	return r, err
+}
+func (s *Store) MarkAttempted(ctx context.Context, id string, seq int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE outbox SET attempted=1 WHERE id=? AND seq=?`, id, seq)
 	return err
+}
+func (s *Store) Ack(ctx context.Context, id string, seq int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM outbox WHERE id<>? AND EXISTS (SELECT 1 FROM outbox cur WHERE cur.id=? AND cur.seq=? AND cur.scope=outbox.scope AND cur.server=outbox.server AND cur.key=outbox.key)`, id, id, seq); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM outbox WHERE id=? AND seq=?`, id, seq); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AckOrAdvanceBase removes the outbox record if its sequence still matches seq
+// (also pruning any older session rows on the same item); if a newer event for
+// the same session arrived while seq was in flight, it advances outbox.base_*
+// to nextBase so the newer event won't falsely conflict against the remote
+// update just committed.
+func (s *Store) AckOrAdvanceBase(ctx context.Context, id string, seq int64, nextBase progress.Snapshot) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM outbox WHERE id<>? AND EXISTS (SELECT 1 FROM outbox cur WHERE cur.id=? AND cur.scope=outbox.scope AND cur.server=outbox.server AND cur.key=outbox.key)`, id, id); err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM outbox WHERE id=? AND seq=?`, id, seq)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE outbox SET base_offset=?,base_count=?,base_last=? WHERE id=? AND seq>?`,
+		nextBase.Offset, nextBase.Count, nextBase.LastViewed, id, seq); err != nil {
+		return false, err
+	}
+	return false, tx.Commit()
 }
 func (s *Store) Conflict(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE outbox SET conflict=1 WHERE id=?`, id)
@@ -736,7 +921,7 @@ func (s *Store) FinishSection(ctx context.Context, scope, server, section, marke
 }
 
 func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]progress.Record, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
+	rows, err := s.read.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict,attempted FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
 	if err != nil {
 		return nil, err
 	}
@@ -744,14 +929,59 @@ func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]pr
 	records := []progress.Record{}
 	for rows.Next() {
 		var r progress.Record
-		var conflict int
-		if err = rows.Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict); err != nil {
+		var conflict, attempted int
+		if err = rows.Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &attempted); err != nil {
 			return nil, err
 		}
 		r.Conflict = conflict != 0
+		r.Attempted = attempted != 0
 		records = append(records, r)
 	}
 	return records, rows.Err()
+}
+
+// ItemUpdatedAt returns the highest active stored updatedAt timestamp for each
+// requested ratingKey so overlap-window incremental polls can skip changes that
+// are already reflected in local SQLite.
+func (s *Store) ItemUpdatedAt(ctx context.Context, scope, server string, keys []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(keys))
+	if len(keys) == 0 || scope == "" || server == "" {
+		return out, nil
+	}
+	const batchSize = 200
+	for i := 0; i < len(keys); i += batchSize {
+		chunk := keys[i:min(i+batchSize, len(keys))]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, 2+len(chunk))
+		args = append(args, scope, server)
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		q := `SELECT i.rating_key, COALESCE(MAX(CAST(json_extract(i.data,'$.updatedAt') AS INTEGER)), 0)
+ FROM items i
+ JOIN lists l ON l.scope=i.scope AND l.server=i.server AND l.kind=i.kind AND l.key=i.key AND l.generation=i.generation
+ WHERE i.scope=? AND i.server=? AND i.rating_key IN (` + placeholders + `)
+ GROUP BY i.rating_key`
+		rows, err := s.read.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var rk string
+			var ts int64
+			if err = rows.Scan(&rk, &ts); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[rk] = ts
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 func (s *Store) ClearOutboxKey(ctx context.Context, scope, server, key string) error {
@@ -810,8 +1040,18 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 			if ancestorKey == "" {
 				return nil
 			}
-			return updateItemsTx(ctx, tx, scope, server, ancestorKey, true, func(anc *media.Item, _ bool, sec string) {
+			var fallbackDelta int
+			for _, v := range deltasBySection {
+				if v != 0 {
+					fallbackDelta = v
+					break
+				}
+			}
+			return updateItemsTx(ctx, tx, scope, server, ancestorKey, false, func(anc *media.Item, _ bool, sec string) {
 				d := deltasBySection[sec]
+				if d == 0 && sec == "" {
+					d = fallbackDelta
+				}
 				if d == 0 || (anc.ViewedLeafCount == nil && anc.LeafCount == nil) {
 					return
 				}
@@ -837,7 +1077,11 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.markWatchTouched(scope, server, key, parentKey, grandparentKey)
+	return nil
 }
 
 // UpdateUserRating updates cached copies only within the selected account/server.

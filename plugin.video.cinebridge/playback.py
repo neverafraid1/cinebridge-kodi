@@ -25,6 +25,15 @@ def _addon_title():
         return "CineBridge"
 
 
+def _log_warn(msg):
+    fn = getattr(xbmc, "log", None)
+    if fn is None:
+        return
+    redact = getattr(bridge, "redact_sensitive", None)
+    safe = redact(msg) if callable(redact) else str(msg)
+    fn(f"CineBridge: {safe}", getattr(xbmc, "LOGWARNING", 3))
+
+
 def fetch(action, *args, timeout=20):
     result = bridge.call(action, *args, timeout=timeout)
     status = result.get("status")
@@ -323,6 +332,17 @@ def prepare_playback(
     return result, should_resume, None, resolved_series
 
 
+def abort_prepared_playback(result):
+    """Best-effort release of an unstarted prepared playback session."""
+    sid = (result or {}).get("id") if isinstance(result, dict) else result
+    if not isinstance(sid, str) or len(sid) != 32:
+        return
+    try:
+        bridge.call("play_abort", sid, timeout=2)
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
 def play_prepared(
     result,
     server,
@@ -336,15 +356,19 @@ def play_prepared(
 ):
     if clear_queue:
         clear_play_queue()
-    stage_playback_state(
-        result,
-        server=server,
-        is_trailer=is_trailer,
-        explicit_tracks=explicit_tracks,
-        series_key=series_key,
-    )
-    item = build_list_item(result, row=row, resume=resume, is_trailer=is_trailer)
-    (player or xbmc.Player()).play(result["url"], item)
+    try:
+        stage_playback_state(
+            result,
+            server=server,
+            is_trailer=is_trailer,
+            explicit_tracks=explicit_tracks,
+            series_key=series_key,
+        )
+        item = build_list_item(result, row=row, resume=resume, is_trailer=is_trailer)
+        (player or xbmc.Player()).play(result["url"], item)
+    except BaseException:
+        abort_prepared_playback(result)
+        raise
     return True
 
 
@@ -413,20 +437,22 @@ def set_play_queue(server, items, series_key=""):
 def clear_play_queue():
     try:
         xbmcgui.Window(10000).clearProperty(QUEUE_PROPERTY)
-    except (AttributeError, RuntimeError):
-        pass
+    except (AttributeError, RuntimeError, KeyError) as err:
+        _log_warn(f"clear_play_queue failed: {err}")
 
 
 def _read_play_queue():
     try:
         raw = xbmcgui.Window(10000).getProperty(QUEUE_PROPERTY)
-    except (AttributeError, RuntimeError):
+    except (AttributeError, RuntimeError) as err:
+        _log_warn(f"read_play_queue failed: {err}")
         return None
     if not raw:
         return None
     try:
         data = json.loads(raw)
-    except ValueError:
+    except ValueError as err:
+        _log_warn(f"corrupt play_queue discarded: {err}")
         clear_play_queue()
         return None
     if not isinstance(data, dict) or not data.get("server") or not data.get("items"):
@@ -437,6 +463,17 @@ def _read_play_queue():
 
 def has_play_queue():
     return _read_play_queue() is not None
+
+
+def peek_play_queue(expected_key=None):
+    """Read the next queued item without removing it from the queue."""
+    data = _read_play_queue()
+    if not data:
+        return None
+    head = dict(data["items"][0])
+    if expected_key is not None and head.get("ratingKey") != expected_key:
+        return None
+    return data["server"], data.get("series") or "", head
 
 
 def pop_play_queue(expected_key=None):
@@ -457,6 +494,55 @@ def pop_play_queue(expected_key=None):
     else:
         clear_play_queue()
     return data["server"], data.get("series") or "", head
+
+
+def commit_play_queue(expected_key=None):
+    """Commit removal of the head queued item once its playback session actually starts."""
+    return pop_play_queue(expected_key=expected_key)
+
+
+def advance_next_episode(player, server, entry, series_key="", advance_token=None):
+    """Prepare and launch a queued/Up Next episode while keeping the queue intact on failure."""
+    key = str((entry or {}).get("ratingKey") or "")
+    if not key:
+        return False
+    token = advance_token
+    if token is None and player is not None and hasattr(player, "begin_queue_advance"):
+        token = player.begin_queue_advance(key)
+        if token is None:
+            return False
+    try:
+        prepared = prepare_playback(
+            server,
+            key,
+            row=entry,
+            resume=False,
+            series_key=(entry or {}).get("grandparentRatingKey") or series_key,
+            queued=True,
+        )
+        if not prepared:
+            if token is not None and player is not None and hasattr(player, "cancel_queue_advance"):
+                player.cancel_queue_advance(token=token)
+            return False
+        result, should_resume, explicit_tracks, resolved_series = prepared
+        if token is not None and player is not None and hasattr(player, "bind_queue_advance"):
+            if not player.bind_queue_advance(token, result.get("id") or ""):
+                abort_prepared_playback(result)
+                return False
+        return play_prepared(
+            result,
+            server=server,
+            row=entry,
+            resume=should_resume,
+            explicit_tracks=explicit_tracks,
+            series_key=resolved_series,
+            player=player,
+            clear_queue=False,
+        )
+    except BaseException:
+        if token is not None and player is not None and hasattr(player, "cancel_queue_advance"):
+            player.cancel_queue_advance(token=token)
+        raise
 
 
 def collect_season_queue(server, season_key, first_key="", title=None):

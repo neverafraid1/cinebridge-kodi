@@ -71,7 +71,7 @@ func (a API) Changes(ctx context.Context, s Server, section, kind string, since 
 				failed = true
 				break
 			}
-			changes = append(changes, Change{Kind: kind, Key: item.RatingKey, Parent: item.ParentRatingKey, Grandparent: item.GrandparentRatingKey})
+			changes = append(changes, Change{Kind: kind, Key: item.RatingKey, Parent: item.ParentRatingKey, Grandparent: item.GrandparentRatingKey, UpdatedAt: int64(item.UpdatedAt)})
 			if len(changes) > ChangeLimit {
 				return changes, nil
 			}
@@ -117,7 +117,7 @@ func (a API) parentChanges(ctx context.Context, s Server, section, kind string, 
 			}
 			seen[item.RatingKey] = true
 			last = item.UpdatedAt
-			changes = append(changes, Change{Kind: kind, Key: item.RatingKey, Parent: item.ParentRatingKey, Grandparent: item.GrandparentRatingKey})
+			changes = append(changes, Change{Kind: kind, Key: item.RatingKey, Parent: item.ParentRatingKey, Grandparent: item.GrandparentRatingKey, UpdatedAt: item.UpdatedAt})
 			if len(changes) > ChangeLimit {
 				return changes, nil
 			}

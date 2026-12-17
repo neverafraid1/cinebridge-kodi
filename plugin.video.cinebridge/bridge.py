@@ -1,6 +1,7 @@
 """Local connection to the backend owned by Kodi's service."""
 import json
 import hashlib
+import re
 import tempfile
 import os
 import socket
@@ -8,6 +9,20 @@ import time
 
 import xbmcaddon
 import xbmcvfs
+
+
+_REDACT_QUERY_RE = re.compile(r"(?i)((?:x-plex-token|token|api_key|apikey|sig|signature|auth)=)[^&\s'\"]+")
+_REDACT_LOCAL_CAP_RE = re.compile(r"(http://127\.0\.0\.1:\d+/(?:play|subtitle|image)/)[0-9a-f]{32}")
+_REDACT_URL_QUERY_RE = re.compile(r"(https?://[^\s'\"?]+)\?[^\s'\"]+")
+
+
+def redact_sensitive(text):
+    """Scrub tokens, signed query strings, and local stream capability IDs from log strings."""
+    s = str(text or "")
+    s = _REDACT_QUERY_RE.sub(r"\1[REDACTED]", s)
+    s = _REDACT_LOCAL_CAP_RE.sub(r"\1[REDACTED]", s)
+    s = _REDACT_URL_QUERY_RE.sub(r"\1?[REDACTED]", s)
+    return s
 
 
 class BackendError(Exception):
@@ -41,6 +56,9 @@ def _active_socket_path():
     return path
 
 
+_MAX_LINE = 8 * 1024 * 1024
+
+
 def connect(action, *args, cancel=None):
     path = _active_socket_path()
     payload = (json.dumps({"action": action, "args": args}) + "\n").encode()
@@ -56,7 +74,11 @@ def connect(action, *args, cancel=None):
             client.close()
             if attempt == 4:
                 raise
-            time.sleep(0.25)
+            if cancel is not None:
+                if cancel.wait(0.25):
+                    raise OSError("service stopping")
+            else:
+                time.sleep(0.25)
             continue
         except OSError:
             client.close()
@@ -69,16 +91,57 @@ def connect(action, *args, cancel=None):
             raise
 
 
+def _read_response_line(client, timeout, cancel=None):
+    use_interruptible = cancel is not None and callable(getattr(client, "recv", None))
+    if use_interruptible:
+        try:
+            fd = client.fileno() if callable(getattr(client, "fileno", None)) else -1
+            use_interruptible = isinstance(fd, int) and fd >= 0
+        except (OSError, ValueError):
+            use_interruptible = False
+    if not use_interruptible:
+        client.settimeout(timeout)
+        with client.makefile("rb") as stream:
+            return stream.readline(_MAX_LINE)
+
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    chunks = bytearray()
+    while True:
+        if cancel.is_set():
+            raise OSError("service stopping")
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("backend response timed out")
+        client.settimeout(min(0.05, rem))
+        try:
+            piece = client.recv(65536)
+        except socket.timeout:
+            continue
+        if not piece:
+            return bytes(chunks)
+        nl = piece.find(b"\n")
+        if nl >= 0:
+            take = min(nl + 1, _MAX_LINE - len(chunks))
+            chunks.extend(piece[:take])
+            return bytes(chunks)
+        if len(chunks) + len(piece) >= _MAX_LINE:
+            chunks.extend(piece[: _MAX_LINE - len(chunks)])
+            return bytes(chunks)
+        chunks.extend(piece)
+
+
 def call(action, *args, timeout=30, cancel=None):
     # Retry only an explicit refusal before execution. A lost reply may
     # already have committed a change, so never repeat it automatically.
     for delay in (0, 0.2):
         if delay:
-            time.sleep(delay)
+            if cancel is not None:
+                if cancel.wait(delay):
+                    raise OSError("service stopping")
+            else:
+                time.sleep(delay)
         with connect(action, *args, cancel=cancel) as client:
-            client.settimeout(timeout)
-            with client.makefile("rb") as stream:
-                line = stream.readline(8 * 1024 * 1024)
+            line = _read_response_line(client, timeout, cancel=cancel)
         if not line:
             raise ConnectionResetError("backend closed connection")
         result = json.loads(line)

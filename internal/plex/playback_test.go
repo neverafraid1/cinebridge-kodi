@@ -389,4 +389,18 @@ func TestOpenPartAndSubtitleRedirectsAndSSRFGuard(t *testing.T) {
 	if string(subBytes) != "redirected-subtitle" {
 		t.Fatalf("unexpected subtitle body %q", string(subBytes))
 	}
+
+	// Same-hostname redirect to a different unverified port or HTTPS->HTTP downgrade MUST NOT forward X-Plex-Token!
+	unverifiedPort := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") != "" {
+			t.Errorf("leaked X-Plex-Token to unverified port/downgrade: %v", r.Header)
+		}
+		w.WriteHeader(200)
+	}))
+	defer unverifiedPort.Close()
+	fromHTTPS, _ := http.NewRequest("GET", plexSrv.URL+"/library/parts/1/2/a.mkv", nil)
+	targetDowngrade, _ := resolveRedirectURL(fromHTTPS.URL, unverifiedPort.URL+"/library/parts/1/2/a.mkv")
+	if a.allowTokenRedirect(context.Background(), s, fromHTTPS.URL, targetDowngrade) {
+		t.Fatal("HTTPS->HTTP downgrade allowed X-Plex-Token forwarding")
+	}
 }

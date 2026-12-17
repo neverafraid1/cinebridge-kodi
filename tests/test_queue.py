@@ -104,11 +104,54 @@ class QueueTests(unittest.TestCase):
             spec.loader.exec_module(mod)
             mod.set_play_queue("srv", [{"ratingKey": "101", "title": "E1"}, {"ratingKey": "102", "title": "E2"}], series_key="50")
             self.assertTrue(mod.has_play_queue())
+            # peek_play_queue inspects without mutating
+            self.assertIsNone(mod.peek_play_queue(expected_key="999"))
+            self.assertEqual(mod.peek_play_queue(expected_key="101"), ("srv", "50", {"ratingKey": "101", "title": "E1"}))
+            self.assertEqual(mod.peek_play_queue(), ("srv", "50", {"ratingKey": "101", "title": "E1"}))
             # Mismatched expected_key leaves queue untouched
-            self.assertIsNone(mod.pop_play_queue(expected_key="999"))
-            self.assertEqual(mod.pop_play_queue(expected_key="101"), ("srv", "50", {"ratingKey": "101", "title": "E1"}))
+            self.assertIsNone(mod.commit_play_queue(expected_key="999"))
+            self.assertEqual(mod.commit_play_queue(expected_key="101"), ("srv", "50", {"ratingKey": "101", "title": "E1"}))
             self.assertEqual(mod.pop_play_queue(), ("srv", "50", {"ratingKey": "102", "title": "E2"}))
             self.assertFalse(mod.has_play_queue())
+
+    def test_advance_next_episode_preserves_queue_on_prepare_failure(self):
+        props = {}
+        window = types.SimpleNamespace(
+            getProperty=lambda k: props.get(k, ""),
+            setProperty=lambda k, v: props.__setitem__(k, v),
+            clearProperty=lambda k: props.pop(k, None),
+        )
+        cancelled = []
+
+        class FakePlayer:
+            def begin_queue_advance(self, key):
+                return 7
+
+            def bind_queue_advance(self, token, sid):
+                return True
+
+            def cancel_queue_advance(self, token=None):
+                cancelled.append(token)
+
+        modules = {
+            "xbmc": types.SimpleNamespace(LOGWARNING=3, log=lambda *a: None),
+            "i18n": types.SimpleNamespace(tr=lambda v: v),
+            "bridge": types.SimpleNamespace(call=lambda *a, **kw: {"status": "unavailable"}, redact_sensitive=str),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "xbmcgui": types.SimpleNamespace(Window=lambda _: window, Dialog=Dialog, ListItem=Item),
+        }
+        spec = importlib.util.spec_from_file_location("playback_adv_fail", ADDON_ROOT / "playback.py")
+        mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(mod)
+            ep2 = {"ratingKey": "102", "title": "E2", "type": "episode"}
+            ep3 = {"ratingKey": "103", "title": "E3", "type": "episode"}
+            mod.set_play_queue("srv", [ep2, ep3], series_key="50")
+            with self.assertRaises(mod.RequestError):
+                mod.advance_next_episode(FakePlayer(), "srv", ep2, series_key="50")
+            self.assertEqual(cancelled, [7])
+            # Queue head MUST still be E2!
+            self.assertEqual(mod.peek_play_queue(), ("srv", "50", ep2))
 
 
 if __name__ == "__main__":

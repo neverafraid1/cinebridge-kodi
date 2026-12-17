@@ -12,8 +12,26 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"syscall"
+	"time"
 )
+
+var (
+	redactTokenRe = regexp.MustCompile(`(?i)((?:x-plex-token|token|api_key|apikey|sig|signature|auth)=)[^&\s'"]+`)
+	redactQueryRe = regexp.MustCompile(`(https?://[^\s'"?]+)\?[^\s'"]+`)
+)
+
+func redactSensitiveLog(msg string) string {
+	msg = redactTokenRe.ReplaceAllString(msg, "${1}[REDACTED]")
+	msg = redactQueryRe.ReplaceAllString(msg, "${1}?[REDACTED]")
+	return msg
+}
+
+func logWarnf(format string, args ...any) {
+	msg := redactSensitiveLog(fmt.Sprintf(format, args...))
+	fmt.Fprintf(os.Stderr, "%s WARN %s\n", time.Now().Format(time.RFC3339), msg)
+}
 
 type session struct {
 	Provider   string `json:"provider,omitempty"`
@@ -110,7 +128,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := serve(ctx, os.Args[2]); err != nil {
-		fmt.Fprintln(os.Stderr, "cinebridge serve:", err)
+		fmt.Fprintln(os.Stderr, "cinebridge serve:", redactSensitiveLog(err.Error()))
 		os.Exit(1)
 	}
 }

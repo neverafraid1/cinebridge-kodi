@@ -393,6 +393,29 @@ func incremental(ctx context.Context, delta media.ChangeSource, src Source, db *
 	if len(changes) == 0 {
 		return marker == oldMarker, nil
 	}
+	var tsKeys []string
+	for _, c := range changes {
+		if c.UpdatedAt > 0 {
+			tsKeys = append(tsKeys, c.Key)
+		}
+	}
+	if len(tsKeys) > 0 {
+		storedTS, err := db.ItemUpdatedAt(ctx, scope, srv.ClientIdentifier, tsKeys)
+		if err != nil {
+			return false, err
+		}
+		filtered := changes[:0]
+		for _, c := range changes {
+			if stored, ok := storedTS[c.Key]; c.UpdatedAt > 0 && ok && stored >= c.UpdatedAt {
+				continue
+			}
+			filtered = append(filtered, c)
+		}
+		changes = filtered
+		if len(changes) == 0 {
+			return marker == oldMarker, nil
+		}
+	}
 	queue := []task{{section.Type, section.Key, section.Key}}
 	for _, change := range changes {
 		switch change.Kind {

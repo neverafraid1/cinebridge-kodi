@@ -60,4 +60,21 @@ class BridgePaths(unittest.TestCase):
             self.assertEqual(sock.call_count, 1)
             sock.return_value.close.assert_called_once()
 
+    def test_redact_sensitive_scrubs_tokens_and_capabilities(self):
+        script = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "bridge.py"
+        with patch.dict(sys.modules, {"xbmcaddon": types.SimpleNamespace(), "xbmcvfs": types.SimpleNamespace()}):
+            spec = importlib.util.spec_from_file_location("bridge_redact_test", script)
+            bridge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(bridge)
+        sample = (
+            "failed url=https://plex.example/part.mkv?X-Plex-Token=mysecret&foo=1 "
+            "cdn=https://cdn.example/file.mkv?sig=signed999 "
+            "local=http://127.0.0.1:41234/play/" + "a" * 32 + ".mkv"
+        )
+        redacted = bridge.redact_sensitive(sample)
+        self.assertNotIn("mysecret", redacted)
+        self.assertNotIn("signed999", redacted)
+        self.assertNotIn("a" * 32, redacted)
+
+
 if __name__ == "__main__": unittest.main()

@@ -420,3 +420,54 @@ func TestTimelineRefreshRespectsSectionAndDeletion(t *testing.T) {
 		t.Fatal("deleted item persisted with same marker", e)
 	}
 }
+
+type overlapDeltaFake struct {
+	marker    int64
+	updatedAt int64
+	pageCalls int
+}
+
+func (f *overlapDeltaFake) Sections(context.Context, media.Server) ([]media.Section, error) {
+	return []media.Section{{Key: "1", Type: "movie", ContentChangedAt: f.marker}}, nil
+}
+
+func (f *overlapDeltaFake) Page(_ context.Context, _ media.Server, _ media.Query) (media.Page, error) {
+	f.pageCalls++
+	return media.Page{
+		Items: []media.Item{{RatingKey: "m1", Type: "movie", Title: "Movie", UpdatedAt: f.updatedAt}},
+		Size:  50,
+	}, nil
+}
+
+func (f *overlapDeltaFake) Changes(_ context.Context, _ media.Server, _, kind string, _ int64) ([]media.Change, error) {
+	if kind == "movie" {
+		return []media.Change{{Kind: "movie", Key: "m1", UpdatedAt: f.updatedAt}}, nil
+	}
+	return nil, nil
+}
+
+func TestOverlapDeltaSkipsAlreadyStoredUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	f := &overlapDeltaFake{marker: 10, updatedAt: 1000}
+	srv := media.Server{ClientIdentifier: "s"}
+	if _, err = Run(ctx, f, db, "a", srv); err != nil || f.pageCalls != 1 {
+		t.Fatalf("initial run failed: calls=%d err=%v", f.pageCalls, err)
+	}
+	// Second poll in 1h overlap window returns the exact same UpdatedAt=1000 and same marker:
+	// must NOT re-scan the movie section!
+	f.pageCalls = 0
+	if _, err = Run(ctx, f, db, "a", srv); err != nil || f.pageCalls != 0 {
+		t.Fatalf("overlap window redundantly rescanned unchanged item: calls=%d err=%v", f.pageCalls, err)
+	}
+	// When UpdatedAt advances to 2000, incremental MUST rescan!
+	f.updatedAt = 2000
+	if _, err = Run(ctx, f, db, "a", srv); err != nil || f.pageCalls != 1 {
+		t.Fatalf("newer UpdatedAt did not trigger incremental scan: calls=%d err=%v", f.pageCalls, err)
+	}
+}

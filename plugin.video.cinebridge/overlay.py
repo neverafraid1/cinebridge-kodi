@@ -101,6 +101,23 @@ class PlaybackOverlay(xbmcgui.WindowXMLDialog):
             xbmc.executebuiltin(f"Action({forwarded})")
 
 
+def _matches_active_session(player, session_id):
+    if not session_id:
+        return True
+    cur_sid = getattr(player, "session", None)
+    if cur_sid is not None and cur_sid != session_id:
+        return False
+    get_file = getattr(player, "getPlayingFile", None)
+    if callable(get_file):
+        try:
+            playing = get_file() or ""
+            if playing and session_id not in playing:
+                return False
+        except RuntimeError:
+            return False
+    return True
+
+
 def show_skip_prompt(player, marker, label, session_id=""):
     """Display the Skip Intro/Credits pill while playback stays within marker bounds."""
     addon_path = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("path"))
@@ -111,7 +128,7 @@ def show_skip_prompt(player, marker, label, session_id=""):
     monitor = xbmc.Monitor()
     try:
         while dlg.action_taken is None and not monitor.waitForAbort(0.05):
-            if not player.isPlaying():
+            if not player.isPlaying() or not _matches_active_session(player, session_id):
                 break
             if xbmc.getCondVisibility("Window.IsActive(videoosd)"):
                 dlg.action_taken = "dismiss"
@@ -125,7 +142,7 @@ def show_skip_prompt(player, marker, label, session_id=""):
                 break
     finally:
         dlg.close()
-    if dlg.action_taken == "skip" and player.isPlaying():
+    if dlg.action_taken == "skip" and player.isPlaying() and _matches_active_session(player, session_id):
         player.seekTime(end_sec)
         return "skipped"
     return dlg.action_taken or "expired"
@@ -164,23 +181,20 @@ def show_up_next(player, server, next_ep, countdown=12, session_id=""):
     finally:
         dlg.close()
     if dlg.action_taken == "play_next" or auto_fire:
-        playback.pop_play_queue(expected_key=next_ep["ratingKey"])
-        if hasattr(player, "mark_queue_advance"):
-            player.mark_queue_advance()
         try:
-            played = playback.play_item(
+            played = playback.advance_next_episode(
+                player,
                 server,
-                next_ep["ratingKey"],
-                row=next_ep,
-                resume=False,
+                next_ep,
                 series_key=next_ep.get("grandparentRatingKey") or "",
-                queued=True,
-                player=player,
-                clear_queue=False,
             )
             return "played" if played else "dismissed"
-        except (playback.RequestError, OSError, ValueError) as err:
-            xbmc.log(f"CineBridge Up Next play failed: {err!r}", xbmc.LOGWARNING)
+        except (playback.RequestError, OSError, ValueError, RuntimeError) as err:
+            log_warn = getattr(playback, "_log_warn", None)
+            if callable(log_warn):
+                log_warn(f"Up Next play failed: {err!r}")
+            elif getattr(xbmc, "log", None):
+                xbmc.log(f"CineBridge Up Next play failed: {err!r}", getattr(xbmc, "LOGWARNING", 3))
             xbmcgui.Dialog().notification("CineBridge", tr("准备播放失败。"))
-            return "dismissed"
+            return "advance_failed"
     return "dismissed"

@@ -26,16 +26,16 @@ type choice struct {
 type view struct {
 	ChooseSync bool `json:"chooseSync,omitempty"`
 	serverRef  *media.Server
-	Server     string            `json:"server,omitempty"`
-	Page       *media.Page       `json:"page,omitempty"`
-	Item       *media.Item       `json:"item,omitempty"`
-	Status     string            `json:"status"`
-	Last       string            `json:"last,omitempty"`
-	Servers    []choice          `json:"servers,omitempty"`
-	Name       string            `json:"name,omitempty"`
-	Sections   []media.Section   `json:"sections,omitempty"`
+	Server     string             `json:"server,omitempty"`
+	Page       *media.Page        `json:"page,omitempty"`
+	Item       *media.Item        `json:"item,omitempty"`
+	Status     string             `json:"status"`
+	Last       string             `json:"last,omitempty"`
+	Servers    []choice           `json:"servers,omitempty"`
+	Name       string             `json:"name,omitempty"`
+	Sections   []media.Section    `json:"sections,omitempty"`
 	Letters    []media.JumpLetter `json:"letters,omitempty"`
-	Total      *int              `json:"total,omitempty"`
+	Total      *int               `json:"total,omitempty"`
 }
 
 func applyGenreArg(q *media.Query, raw string) bool {
@@ -248,7 +248,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			if srv.ClientIdentifier != args[0] {
 				continue
 			}
-			seasons, err := api.Page(ctx, srv, media.Query{Kind: "season", Key: args[1], Start: 0, Size: 50})
+			seasons, err := fetchOnlineFocusedPage(ctx, api, srv, media.Query{Kind: "season", Key: args[1], Start: 0, Size: 50, FocusKey: "auto"})
 			if err == media.ErrUnauthorized {
 				return view{Status: "reauth"}
 			}
@@ -258,8 +258,8 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			if len(seasons.Items) == 0 {
 				return view{Status: "empty"}
 			}
-			sIdx := selectSeasonIndex(seasons.Items, "", "")
-			eps, err := api.Page(ctx, srv, media.Query{Kind: "episode", Key: seasons.Items[sIdx].RatingKey, Start: 0, Size: 50})
+			sIdx := selectSeasonIndex(seasons.Items, seasons.FocusKey, "")
+			eps, err := fetchOnlineFocusedPage(ctx, api, srv, media.Query{Kind: "episode", Key: seasons.Items[sIdx].RatingKey, Start: 0, Size: 50, FocusKey: "auto"})
 			if err == media.ErrUnauthorized {
 				return view{Status: "reauth"}
 			}
@@ -269,7 +269,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			if len(eps.Items) == 0 {
 				return view{Status: "empty"}
 			}
-			eIdx := selectEpisodeIndex(eps.Items, "", "")
+			eIdx := selectEpisodeIndex(eps.Items, eps.FocusKey, "")
 			chosen := eps.Items[eIdx]
 			return view{Status: "next_up", Server: args[0], Item: &chosen, serverRef: &srv}
 		}
@@ -521,8 +521,85 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 		return view{Status: "invalid"}
 	}
 	return openServerRows(ctx, api, s, id, "page", func(srv media.Server) (media.Page, error) {
-		return api.Page(ctx, srv, q)
+		return fetchOnlineFocusedPage(ctx, api, srv, q)
 	})
+}
+
+func onlinePageCandidate(kind string, items []media.Item, focus string) (string, bool) {
+	if len(items) == 0 {
+		return "", false
+	}
+	if focus != "" && focus != "auto" {
+		for _, r := range items {
+			if r.RatingKey == focus {
+				return r.RatingKey, true
+			}
+		}
+		return "", false
+	}
+	for _, r := range items {
+		if r.ViewOffset > 0 {
+			return r.RatingKey, true
+		}
+	}
+	if kind == "season" {
+		for _, r := range items {
+			if r.Index != nil && int(*r.Index) == 0 {
+				continue
+			}
+			leaf, viewed := 1, 0
+			if r.LeafCount != nil {
+				leaf = int(*r.LeafCount)
+			}
+			if r.ViewedLeafCount != nil {
+				viewed = int(*r.ViewedLeafCount)
+			}
+			if leaf > 0 && viewed < leaf {
+				return r.RatingKey, true
+			}
+		}
+		return "", false
+	}
+	for _, r := range items {
+		if r.ViewCount == 0 {
+			return r.RatingKey, true
+		}
+	}
+	return "", false
+}
+
+func fetchOnlineFocusedPage(ctx context.Context, api library, srv media.Server, q media.Query) (media.Page, error) {
+	baseQ := q
+	baseQ.FocusKey = ""
+	first, err := api.Page(ctx, srv, baseQ)
+	if err != nil || q.FocusKey == "" || q.Start > 0 || len(first.Items) == 0 {
+		return first, err
+	}
+	if hit, ok := onlinePageCandidate(q.Kind, first.Items, q.FocusKey); ok {
+		first.FocusKey = hit
+		return first, nil
+	}
+	cur := first
+	prevStart := q.Start
+	for pages := 1; pages < 40 && cur.Next > prevStart && cur.Size > 0 && cur.Size <= media.PageSize; pages++ {
+		nextQ := baseQ
+		nextQ.Start = cur.Next
+		nextQ.Size = cur.Size
+		prevStart = cur.Next
+		nextPage, nerr := api.Page(ctx, srv, nextQ)
+		if nerr != nil {
+			return media.Page{}, nerr
+		}
+		if len(nextPage.Items) == 0 {
+			break
+		}
+		if hit, ok := onlinePageCandidate(q.Kind, nextPage.Items, q.FocusKey); ok {
+			nextPage.FocusKey = hit
+			return nextPage, nil
+		}
+		cur = nextPage
+	}
+	return first, nil
 }
 
 func openShelfWithStore(ctx context.Context, api library, s session, id string, q media.Query, db *store.Store) view {

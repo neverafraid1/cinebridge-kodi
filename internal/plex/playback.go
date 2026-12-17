@@ -286,6 +286,26 @@ func resolveRedirectURL(base *url.URL, loc string) (*url.URL, bool) {
 	return u, true
 }
 
+// allowTokenRedirect permits forwarding X-Plex-Token only to the identical
+// origin (scheme + host:port) or an HTTP->HTTPS upgrade on the same hostname
+// that passes X-Plex-Machine-Identifier verification. HTTPS->HTTP downgrades
+// and unverified ports never receive the token.
+func (a API) allowTokenRedirect(ctx context.Context, s Server, from, target *url.URL) bool {
+	if from == nil || target == nil {
+		return false
+	}
+	if strings.EqualFold(from.Scheme, "https") && !strings.EqualFold(target.Scheme, "https") {
+		return false
+	}
+	if strings.EqualFold(target.Scheme, from.Scheme) && strings.EqualFold(target.Host, from.Host) {
+		return true
+	}
+	if strings.EqualFold(from.Scheme, "http") && strings.EqualFold(target.Scheme, "https") && strings.EqualFold(target.Hostname(), from.Hostname()) {
+		return a.identifyServer(ctx, target.Scheme+"://"+target.Host, s)
+	}
+	return false
+}
+
 // OpenPart verifies identity before sending the server token. Only a part key
 // previously selected from metadata is accepted. If the server (or a 302 direct-link
 // proxy in front of it) responds with a valid HTTP(S) redirect, the sanitized
@@ -341,8 +361,8 @@ func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange, us
 				if !ok {
 					return nil, ErrUnavailable
 				}
-				// Same-host unsigned Plex part upgrade (e.g. HTTP -> HTTPS) still needs X-Plex-Token header.
-				if hop == 0 && strings.EqualFold(target.Hostname(), req.URL.Hostname()) && partPath.MatchString(target.Path) && target.RawQuery == "" {
+				// Same-origin or verified HTTP->HTTPS Plex part upgrade still needs X-Plex-Token header.
+				if hop == 0 && a.allowTokenRedirect(ctx, s, req.URL, target) && partPath.MatchString(target.Path) && target.RawQuery == "" {
 					curURL = target.String()
 					continue
 				}
@@ -569,8 +589,8 @@ func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string
 				if res.StatusCode == http.StatusSeeOther && curMethod != "HEAD" {
 					curMethod = "GET"
 				}
-				// Never leak X-Plex-Token or X-Plex-* headers across origins.
-				if !strings.EqualFold(target.Host, req.URL.Host) || !strings.EqualFold(target.Scheme, req.URL.Scheme) {
+				// Never leak X-Plex-Token or X-Plex-* headers across unverified origins or HTTPS->HTTP downgrades.
+				if sendToken && !a.allowTokenRedirect(ctx, s, req.URL, target) {
 					sendToken = false
 				}
 				curURL = target.String()

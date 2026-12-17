@@ -461,6 +461,7 @@ type Subtitle struct {
 
 type Change struct {
 	Kind, Key, Parent, Grandparent string
+	UpdatedAt                      int64
 }
 
 // LibraryEvent is only a hint. Never trust notification paths or metadata.

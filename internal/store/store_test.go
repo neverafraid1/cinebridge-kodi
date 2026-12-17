@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -518,5 +519,88 @@ func TestWatchStatePropagationUHDFilterAndUnicodeJumpBucket(t *testing.T) {
 	show, err = db.Item(ctx, "a", "s", "100")
 	if err != nil || show.ViewedLeafCount == nil || int(*show.ViewedLeafCount) != 0 {
 		t.Fatalf("show viewedLeafCount not decremented: %+v err=%v", show, err)
+	}
+}
+
+func TestFinishBatchPartialCommitSurvivesAbortBatch(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	allScans := make([]*Scan, 501)
+	batches := make([]Batch, 0, 500)
+	for i := 0; i < 500; i++ {
+		key := fmt.Sprintf("s%d", i)
+		sc, e := db.Begin(ctx, List{Scope: "a", Server: "s", Section: "2", Kind: "episode", Key: key})
+		if e != nil {
+			t.Fatal(e)
+		}
+		allScans[i] = sc
+		batches = append(batches, Batch{
+			Scan:  sc,
+			Items: []media.Item{{RatingKey: fmt.Sprintf("ep%d", i), Type: "episode", Title: fmt.Sprintf("Ep %d", i)}},
+		})
+	}
+	if err = db.AppendBatch(ctx, batches); err != nil {
+		t.Fatal(err)
+	}
+	// Make scan #500 nil so chunk 0 (0..499) commits cleanly and chunk 1 (500) errors!
+	allScans[500] = nil
+	if err = db.FinishBatch(ctx, allScans); err == nil {
+		t.Fatal("expected second chunk of FinishBatch to fail")
+	}
+	// Simulate caller defer cleanup on partial batch failure:
+	if err = db.AbortBatch(ctx, allScans); err != nil {
+		t.Fatal(err)
+	}
+	for _, probe := range []int{0, 249, 499} {
+		pg, e := db.Page(ctx, List{Scope: "a", Server: "s", Section: "2", Kind: "episode", Key: fmt.Sprintf("s%d", probe)}, 0, 10)
+		if e != nil || len(pg.Items) != 1 || pg.Items[0].RatingKey != fmt.Sprintf("ep%d", probe) {
+			t.Fatalf("committed list %d lost its items after AbortBatch: page=%+v err=%v", probe, pg, e)
+		}
+	}
+}
+
+func TestConcurrentWatchStateDuringScanPreservedInItemMeta(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	l := List{Scope: "a", Server: "s", Section: "1", Kind: "movie", Key: "1"}
+	scan, err := db.Begin(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. AppendBatch stages Movie m1 as unwatched (ViewCount=0, ViewOffset=0).
+	if err = db.Append(ctx, scan, []media.Item{
+		{RatingKey: "m1", Type: "movie", Title: "Avatar", Duration: 10000, ViewCount: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 2. While scan is still open, foreground playback marks m1 watched!
+	if err = db.UpdateWatchState(ctx, "a", "s", "m1", progress.Snapshot{Count: 1, LastViewed: 500}); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Finish commits the scan and builds item_meta.
+	if err = db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.Item(ctx, "a", "s", "m1")
+	if err != nil || got.ViewCount != 1 {
+		t.Fatalf("expected items.data ViewCount=1, got %+v err=%v", got, err)
+	}
+	watchedShelf, err := db.ShelfPage(ctx, l, media.Query{Kind: "movie", Key: "1", Filter: "watched", Size: 10}, false)
+	if err != nil || len(watchedShelf.Items) != 1 || watchedShelf.Items[0].RatingKey != "m1" {
+		t.Fatalf("item_meta lost concurrent watched flag during scan: %+v err=%v", watchedShelf, err)
+	}
+	unwatchedShelf, err := db.ShelfPage(ctx, l, media.Query{Kind: "movie", Key: "1", Filter: "unwatched", Size: 10}, false)
+	if err != nil || len(unwatchedShelf.Items) != 0 {
+		t.Fatalf("item_meta falsely listed watched m1 in unwatched filter: %+v err=%v", unwatchedShelf, err)
 	}
 }

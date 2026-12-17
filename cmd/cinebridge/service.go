@@ -184,7 +184,9 @@ func serve(ctx context.Context, dir string) error {
 			player:     openedPlayer,
 			db:         openedDB,
 			progressMu: &openedPlayer.locks,
-			active:     func(record progress.Record) bool { return openedPlayer.playingItem(record.Scope, record.Server, record.Key) },
+			active: func(record progress.Record) bool {
+				return openedPlayer.playingItem(record.Scope, record.Server, record.Key)
+			},
 		}
 		// Migrate pre-scope sessions before accepting concurrent readers.
 		if old, e := readSession(dir); e == nil && old.Token != "" && old.ClientID != "" && old.Scope == "" {
@@ -410,7 +412,7 @@ func serve(ctx context.Context, dir string) error {
 				return
 			}
 			switch request.Action {
-			case "play_prepare", "play_options", "item_details", "detail_bundle", "detail_local", "detail_enrich", "play_event",
+			case "play_prepare", "play_abort", "play_options", "item_details", "detail_bundle", "detail_local", "detail_enrich", "play_event",
 				"watch_mark", "rating_set":
 				reply := player.command(requestCtx, dir, request)
 				if m, ok := reply.(map[string]any); ok && (m["status"] == "reauth" || m["status"] == "unavailable") {

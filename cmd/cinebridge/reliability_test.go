@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,8 +52,16 @@ func TestDiscoveryStaleWhileRevalidate(t *testing.T) {
 	c.mu.Unlock()
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	rows, err = c.loadWithRefresh(ctx, "acct", false,
-		func() ([]media.Server, error) { t.Error("foreground fetch called during SWR"); return nil, media.ErrUnavailable },
-		func(context.Context) ([]media.Server, error) { close(started); <-release; defer close(done); return updated, nil },
+		func() ([]media.Server, error) {
+			t.Error("foreground fetch called during SWR")
+			return nil, media.ErrUnavailable
+		},
+		func(context.Context) ([]media.Server, error) {
+			close(started)
+			<-release
+			defer close(done)
+			return updated, nil
+		},
 	)
 	if err != nil || len(rows) != 1 || rows[0].Name != "v1" {
 		t.Fatal("stale read did not return cached value immediately:", rows, err)
@@ -169,7 +179,10 @@ func TestDiscoverySWRTransientBackoffAndUnauthorizedClear(t *testing.T) {
 	calls := 0
 	done := make(chan struct{})
 	rows, err := c.loadWithRefresh(context.Background(), "acct", false,
-		func() ([]media.Server, error) { t.Error("unexpected foreground fetch"); return nil, media.ErrUnavailable },
+		func() ([]media.Server, error) {
+			t.Error("unexpected foreground fetch")
+			return nil, media.ErrUnavailable
+		},
 		func(context.Context) ([]media.Server, error) {
 			calls++
 			defer close(done)
@@ -243,5 +256,99 @@ func TestProviderPoolReusesAndResets(t *testing.T) {
 	}
 	if p3 == p1 {
 		t.Fatal("expected resetProviders() to evict cached provider")
+	}
+}
+
+func TestConcurrentSaveCreditsAsyncAndDecoratePageRaceAndNoLoopbackLeak(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p, err := newPlayer(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(iter int) {
+			defer wg.Done()
+			rk := fmt.Sprintf("m-%d", iter)
+			full := media.Item{
+				RatingKey: rk,
+				Type:      "movie",
+				UpdatedAt: 100,
+				Role:      []media.Person{{Tag: "Actor A", TagKey: "pa", Thumb: "/library/people/1/thumb/1"}},
+				Director:  []media.Person{{Tag: "Director B", TagKey: "pb", Thumb: "/library/people/2/thumb/2"}},
+			}
+			p.saveCreditsAsync("scope", "srv", full)
+			var uiItem media.Item
+			uiItem.RatingKey = rk
+			uiItem.Type = "movie"
+			uiItem.MergeCredits(&full)
+			pg := media.Page{Items: []media.Item{uiItem}}
+			p.decoratePage(ctx, "scope", &proxyFake{}, media.Server{ClientIdentifier: "srv"}, &pg)
+		}(i)
+	}
+	wg.Wait()
+	p.waitProgressSync()
+
+	check := []media.Item{{RatingKey: "m-0", Type: "movie"}}
+	if err := db.AttachCredits(ctx, "scope", "srv", check); err != nil {
+		t.Fatal(err)
+	}
+	if len(check[0].Role) != 1 || strings.HasPrefix(check[0].Role[0].Thumb, "http://127.0.0.1:") || check[0].Role[0].Thumb != "/library/people/1/thumb/1" {
+		t.Fatalf("persisted credits corrupted with loopback URL or missing: %+v", check[0].Role)
+	}
+}
+
+type longSeasonOnlineFake struct {
+	library
+	episodes []media.Item
+}
+
+func (f *longSeasonOnlineFake) Page(_ context.Context, _ media.Server, q media.Query) (media.Page, error) {
+	end := min(len(f.episodes), q.Start+q.Size)
+	items := f.episodes[q.Start:end]
+	next := 0
+	if end < len(f.episodes) {
+		next = end
+	}
+	total := len(f.episodes)
+	return media.Page{Items: items, Start: q.Start, Size: q.Size, Next: next, Total: &total}, nil
+}
+
+func TestOnlineLongSeasonFocusedPageLocatesLateEpisode(t *testing.T) {
+	eps := make([]media.Item, 80)
+	for i := range eps {
+		vc := 0
+		if i < 60 {
+			vc = 1
+		}
+		eps[i] = media.Item{
+			RatingKey: fmt.Sprintf("ep-%d", i+1),
+			Type:      "episode",
+			ViewCount: vc,
+		}
+	}
+	fake := &longSeasonOnlineFake{episodes: eps}
+	// 1. "auto" focus skips 60 watched episodes across pages 0 & 1 and lands on page 2 (ep-61)!
+	pg, err := fetchOnlineFocusedPage(context.Background(), fake, media.Server{}, media.Query{
+		Kind: "episode", Key: "s1", Start: 0, Size: 30, FocusKey: "auto",
+	})
+	if err != nil || pg.FocusKey != "ep-61" || pg.Start != 60 {
+		t.Fatalf("expected auto focus on ep-61 (start=60), got start=%d focus=%q err=%v", pg.Start, pg.FocusKey, err)
+	}
+	// 2. Explicit target episode "ep-75" also locates page 2!
+	pg2, err := fetchOnlineFocusedPage(context.Background(), fake, media.Server{}, media.Query{
+		Kind: "episode", Key: "s1", Start: 0, Size: 30, FocusKey: "ep-75",
+	})
+	if err != nil || pg2.FocusKey != "ep-75" || pg2.Start != 60 {
+		t.Fatalf("expected explicit focus on ep-75 (start=60), got start=%d focus=%q err=%v", pg2.Start, pg2.FocusKey, err)
 	}
 }

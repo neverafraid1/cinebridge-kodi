@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,19 +74,25 @@ type cachedRedirect struct {
 }
 
 type playbackSession struct {
-	server    media.Server
-	api       mediaSource
-	part, key string
-	duration  int64
-	scope     string
-	base      progress.Snapshot
-	lastSeq   int64
-	subtitles []media.Subtitle
-	cancel    context.CancelFunc
-	ctx       context.Context
-	expires   time.Time
-	redirMu   sync.Mutex
-	redirects map[string]cachedRedirect
+	server     media.Server
+	api        mediaSource
+	part, key  string
+	duration   int64
+	scope      string
+	mu         sync.Mutex
+	base       progress.Snapshot
+	lastSeq    int64
+	lastState  string
+	stopped    bool
+	stopStatus string
+	syncing    bool
+	started    bool
+	subtitles  []media.Subtitle
+	cancel     context.CancelFunc
+	ctx        context.Context
+	expires    time.Time
+	redirMu    sync.Mutex
+	redirects  map[string]cachedRedirect
 }
 
 func redirectCacheTTL(cc string) time.Duration {
@@ -147,6 +154,7 @@ func (ps *playbackSession) storeRedirect(method, ua, location string, status int
 		expires:  time.Now().Add(ttl),
 	}
 }
+
 type imageSession struct {
 	scope   string
 	node    *list.Element
@@ -163,20 +171,20 @@ type logoFlight struct {
 }
 
 type player struct {
-	posters    *posters.Cache
-	preload    atomic.Bool
-	paused     atomic.Bool
-	posterWake chan struct{}
-	discovery  *discovery
+	posters         *posters.Cache
+	preload         atomic.Bool
+	paused          atomic.Bool
+	posterWake      chan struct{}
+	discovery       *discovery
 	imageSlots      chan struct{}
 	logoSlots       chan struct{}
 	bgSlots         chan struct{}
 	posterSaveSlots chan struct{}
-	locks      itemLocks
-	retired    map[string]*playbackSession
-	db         *store.Store
-	order      list.List
-	images     map[string]imageSession
+	locks           itemLocks
+	retired         map[string]*playbackSession
+	db              *store.Store
+	order           list.List
+	images          map[string]imageSession
 
 	logoMu      sync.Mutex
 	logoFlights map[string]*logoFlight
@@ -226,20 +234,20 @@ func newPlayer(db *store.Store, dir string) (*player, error) {
 	imageCtx, imageCancel := context.WithCancel(context.Background())
 	capped := &cappedListener{Listener: l, slots: make(chan struct{}, 28), done: make(chan struct{})}
 	p := &player{
-		posters:     posters.New(dir),
-		posterWake:  make(chan struct{}, 1),
+		posters:         posters.New(dir),
+		posterWake:      make(chan struct{}, 1),
 		imageSlots:      make(chan struct{}, 10),
 		logoSlots:       make(chan struct{}, 4),
 		bgSlots:         make(chan struct{}, 1),
 		posterSaveSlots: make(chan struct{}, 2),
-		db:          db,
-		listener:    l,
-		capped:      capped,
-		sessions:    map[string]*playbackSession{},
-		images:      map[string]imageSession{},
-		logoFlights: map[string]*logoFlight{},
-		imageCtx:    imageCtx,
-		imageCancel: imageCancel,
+		db:              db,
+		listener:        l,
+		capped:          capped,
+		sessions:        map[string]*playbackSession{},
+		images:          map[string]imageSession{},
+		logoFlights:     map[string]*logoFlight{},
+		imageCtx:        imageCtx,
+		imageCancel:     imageCancel,
 	}
 	p.preload.Store(os.Getenv("CINEBRIDGE_PREFETCH_POSTERS") == "1")
 	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP), IdleTimeout: 4 * time.Second, ReadHeaderTimeout: 5 * time.Second}
@@ -267,10 +275,30 @@ func (p *player) clearImages() {
 	p.images = map[string]imageSession{}
 }
 
+func cloneCleanCreditSlice(src []media.Person) []media.Person {
+	if len(src) == 0 {
+		return nil
+	}
+	out := slices.Clone(src)
+	for i := range out {
+		if strings.HasPrefix(out[i].Thumb, "http://127.0.0.1:") {
+			out[i].Thumb = ""
+		}
+	}
+	return out
+}
+
 func (p *player) saveCreditsAsync(scope, serverID string, it media.Item) {
 	if p.db == nil || scope == "" || serverID == "" || it.RatingKey == "" {
 		return
 	}
+	// Detach credit slices synchronously so concurrent foreground decoratePage()
+	// mutations can never race with SaveCredits or persist loopback image URLs.
+	it.Role = cloneCleanCreditSlice(it.Role)
+	it.GuestStar = cloneCleanCreditSlice(it.GuestStar)
+	it.Director = cloneCleanCreditSlice(it.Director)
+	it.Writer = cloneCleanCreditSlice(it.Writer)
+	it.Producer = cloneCleanCreditSlice(it.Producer)
 	p.mu.Lock()
 	bgCtx := p.imageCtx
 	if bgCtx.Err() != nil {
@@ -533,22 +561,65 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 	p.mu.Unlock()
 }
 func (p *player) close() { p.clear(); p.clearImages(); p.server.Close() }
+
+const pendingSessionTTL = 90 * time.Second
+
 func (p *player) add(parent context.Context, api mediaSource, s media.Server, part, key, scope string, details media.PlaybackDetails, subtitles []media.Subtitle) (string, string, error) {
+	return p.addWithBase(parent, api, s, part, key, scope, details, progress.Snapshot{Offset: details.ViewOffset, Count: details.ViewCount, LastViewed: details.LastViewedAt}, subtitles)
+}
+func (p *player) addWithBase(parent context.Context, api mediaSource, s media.Server, part, key, scope string, details media.PlaybackDetails, base progress.Snapshot, subtitles []media.Subtitle) (string, string, error) {
 	id, err := randomID()
 	if err != nil {
 		return "", "", err
 	}
 	ctx, cancel := context.WithCancel(parent)
 	p.mu.Lock()
-	// Revoke the previous stream immediately. Keep recent event targets until
-	// Kodi's asynchronous stop callback arrives, without retaining stream access.
 	now := time.Now()
 	for old, ps := range p.retired {
 		if now.After(ps.expires) {
 			delete(p.retired, old)
 		}
 	}
+	// Retire expired or unstarted pending sessions immediately; keep any actively
+	// streaming session alive until the new session actually begins streaming so an
+	// aborted play_prepare never kills ongoing playback.
 	for old, ps := range p.sessions {
+		if now.After(ps.expires) {
+			ps.cancel()
+			delete(p.sessions, old)
+			continue
+		}
+		if !ps.started {
+			ps.cancel()
+			delete(p.sessions, old)
+			if p.retired == nil {
+				p.retired = make(map[string]*playbackSession)
+			}
+			ps.expires = now.Add(2 * time.Minute)
+			p.retired[old] = ps
+		}
+	}
+	p.sessions[id] = &playbackSession{server: s, api: api, part: part, key: key, duration: details.Duration, subtitles: subtitles, scope: scope, base: base, cancel: cancel, ctx: ctx, expires: now.Add(pendingSessionTTL)}
+	p.mu.Unlock()
+	return id, "http://" + p.listener.Addr().String() + "/play/" + id + media.Extension(part), nil
+}
+
+// activate promotes a prepared session to active playback and revokes any prior
+// active streams while keeping them as short-lived event targets for late stops.
+func (p *player) activate(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur := p.sessions[id]
+	if cur == nil {
+		return
+	}
+	now := time.Now()
+	cur.started = true
+	cur.expires = now.Add(12 * time.Hour)
+	for old, ps := range p.sessions {
+		if old == id {
+			continue
+		}
 		ps.cancel()
 		delete(p.sessions, old)
 		if p.retired == nil {
@@ -557,9 +628,18 @@ func (p *player) add(parent context.Context, api mediaSource, s media.Server, pa
 		ps.expires = now.Add(2 * time.Minute)
 		p.retired[old] = ps
 	}
-	p.sessions[id] = &playbackSession{server: s, api: api, part: part, key: key, duration: details.Duration, subtitles: subtitles, scope: scope, base: progress.Snapshot{Offset: details.ViewOffset, Count: details.ViewCount, LastViewed: details.LastViewedAt}, cancel: cancel, ctx: ctx, expires: time.Now().Add(12 * time.Hour)}
-	p.mu.Unlock()
-	return id, "http://" + p.listener.Addr().String() + "/play/" + id + media.Extension(part), nil
+}
+
+func (p *player) abortPrepared(id, scope, server string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps := p.sessions[id]
+	if ps == nil || ps.started || ps.scope != scope || ps.server.ClientIdentifier != server {
+		return false
+	}
+	ps.cancel()
+	delete(p.sessions, id)
+	return true
 }
 func (p *player) eventTarget(id string) *playbackSession {
 	p.mu.Lock()
@@ -573,6 +653,24 @@ func (p *player) eventTarget(id string) *playbackSession {
 	}
 	return nil
 }
+func (p *player) retireStopped(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if ps := p.sessions[id]; ps != nil {
+		ps.cancel()
+		delete(p.sessions, id)
+		if p.retired == nil {
+			p.retired = make(map[string]*playbackSession)
+		}
+		ps.expires = now.Add(2 * time.Minute)
+		p.retired[id] = ps
+		return
+	}
+	if ps := p.retired[id]; ps != nil {
+		ps.expires = now.Add(2 * time.Minute)
+	}
+}
 func (p *player) end(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -581,6 +679,176 @@ func (p *player) end(id string) {
 		delete(p.sessions, id)
 	}
 	delete(p.retired, id)
+}
+
+func (p *player) waitProgressSync() {
+	p.bgWrites.Wait()
+}
+
+func (p *player) enqueueProgressSync(id string, ps *playbackSession) {
+	if p.db == nil || ps == nil {
+		return
+	}
+	p.mu.Lock()
+	bgCtx := p.imageCtx
+	if bgCtx.Err() != nil {
+		p.mu.Unlock()
+		ps.mu.Lock()
+		ps.syncing = false
+		ps.mu.Unlock()
+		return
+	}
+	p.bgWrites.Add(1)
+	p.mu.Unlock()
+
+	go func() {
+		defer p.bgWrites.Done()
+		var syncedSeq int64
+		for {
+			if bgCtx.Err() != nil {
+				ps.mu.Lock()
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+			release, err := p.locks.acquire(bgCtx, mediaKey{ps.scope, ps.server.ClientIdentifier, ps.key})
+			if err != nil {
+				ps.mu.Lock()
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+			ps.mu.Lock()
+			seenSeq := ps.lastSeq
+			ps.mu.Unlock()
+			pending, err := p.db.Pending(bgCtx, id)
+			if errors.Is(err, store.ErrMissing) {
+				release()
+				ps.mu.Lock()
+				// Exit whenever no newer play_event arrived while Pending() ran;
+				// prevents busy-spinning if a newer session superseded this outbox row.
+				if ps.lastSeq <= seenSeq {
+					ps.syncing = false
+					ps.mu.Unlock()
+					return
+				}
+				ps.mu.Unlock()
+				continue
+			}
+			if err != nil || pending.Conflict {
+				release()
+				ps.mu.Lock()
+				if pending.Conflict && ps.stopped {
+					ps.stopStatus = "conflict"
+				}
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+
+			remoteCtx, remoteCancel := context.WithTimeout(bgCtx, 25*time.Second)
+			remote, rerr := ps.api.PlaybackDetails(remoteCtx, ps.server, ps.key)
+			if rerr != nil {
+				remoteCancel()
+				release()
+				ps.mu.Lock()
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+			observed := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
+			if !observed.Equal(pending.Base) {
+				remoteCancel()
+				if pending.Attempted && pending.MatchesOutcome(observed) {
+					finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					acked, ackErr := p.db.AckOrAdvanceBase(finCtx, id, pending.Seq, observed)
+					if ackErr == nil && acked && (observed != (progress.Snapshot{}) || pending.Offset == 0) {
+						_ = p.db.UpdateWatchState(finCtx, ps.scope, ps.server.ClientIdentifier, ps.key, observed)
+					}
+					finCancel()
+					syncedSeq = pending.Seq
+					release()
+					ps.mu.Lock()
+					ps.base = observed
+					if ackErr != nil || (acked && ps.lastSeq <= syncedSeq) {
+						ps.syncing = false
+						ps.mu.Unlock()
+						return
+					}
+					ps.mu.Unlock()
+					continue
+				}
+				finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = p.db.Conflict(finCtx, id)
+				finCancel()
+				release()
+				ps.mu.Lock()
+				if ps.stopped {
+					ps.stopStatus = "conflict"
+				}
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+			markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = p.db.MarkAttempted(markCtx, id, pending.Seq)
+			markCancel()
+			if terr := ps.api.Timeline(remoteCtx, ps.server, ps.key, pending.State, pending.Offset, pending.Duration); terr != nil {
+				canceled := remoteCtx.Err() != nil
+				remoteCancel()
+				if !canceled {
+					finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = p.db.Conflict(finCtx, id)
+					finCancel()
+				}
+				release()
+				ps.mu.Lock()
+				if !canceled && ps.stopped {
+					ps.stopStatus = "conflict"
+				}
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+			remote, rerr = ps.api.PlaybackDetails(remoteCtx, ps.server, ps.key)
+			canceled := remoteCtx.Err() != nil
+			remoteCancel()
+			if rerr != nil {
+				if !canceled {
+					finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = p.db.Conflict(finCtx, id)
+					finCancel()
+				}
+				release()
+				ps.mu.Lock()
+				if !canceled && ps.stopped {
+					ps.stopStatus = "conflict"
+				}
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+
+			newBase := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
+			finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			acked, ackErr := p.db.AckOrAdvanceBase(finCtx, id, pending.Seq, newBase)
+			if ackErr == nil && acked && (newBase != (progress.Snapshot{}) || pending.Offset == 0) {
+				_ = p.db.UpdateWatchState(finCtx, ps.scope, ps.server.ClientIdentifier, ps.key, newBase)
+			}
+			finCancel()
+			syncedSeq = pending.Seq
+			release()
+
+			ps.mu.Lock()
+			ps.base = newBase
+			if ackErr != nil || (acked && ps.lastSeq <= syncedSeq) {
+				ps.syncing = false
+				ps.mu.Unlock()
+				return
+			}
+			ps.mu.Unlock()
+		}
+	}()
 }
 func (p *player) get(id string) *playbackSession {
 	p.mu.Lock()
@@ -829,6 +1097,7 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	p.activate(id)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
@@ -841,6 +1110,9 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.api.OpenPart(ctx, s.server, s.part, r.Method, r.Header.Get("Range"), ua)
 	if err != nil {
+		if ctx.Err() == nil {
+			logWarnf("open media stream failed (key=%s): %v", s.key, err)
+		}
 		http.Error(w, "media unavailable", 502)
 		return
 	}
@@ -896,8 +1168,14 @@ func (p *player) selectedServer(ctx context.Context, s session, id string) (medi
 func (p *player) playingItem(scope, server, key string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, active := range p.sessions {
-		if active.scope == scope && active.server.ClientIdentifier == server && active.key == key && time.Now().Before(active.expires) {
+	now := time.Now()
+	for id, active := range p.sessions {
+		if now.After(active.expires) {
+			active.cancel()
+			delete(p.sessions, id)
+			continue
+		}
+		if active.started && active.scope == scope && active.server.ClientIdentifier == server && active.key == key {
 			return true
 		}
 	}
@@ -915,17 +1193,13 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 
 	key := ""
 	switch request.Action {
-	case "play_prepare", "watch_mark", "rating_set":
+	case "watch_mark", "rating_set":
 		if len(request.Args) >= 2 {
 			key = request.Args[1]
 		}
 	case "play_event":
-		if len(request.Args) > 0 {
-			if ps := p.eventTarget(request.Args[0]); ps != nil {
-				key = ps.key
-			} else {
-				return map[string]any{"status": "invalid"}
-			}
+		if len(request.Args) == 0 || p.eventTarget(request.Args[0]) == nil {
+			return map[string]any{"status": "invalid"}
 		}
 	}
 	if key != "" {
@@ -1090,10 +1364,26 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if e != nil {
 			return map[string]any{"status": statusFor(e)}
 		}
+		remoteBase := progress.Snapshot{Offset: details.ViewOffset, Count: details.ViewCount, LastViewed: details.LastViewedAt}
+		if p.db != nil && details.RatingKey != "" {
+			if pending, pe := p.db.PendingForKey(ctx, s.Scope, s.LastServer, details.RatingKey); pe == nil {
+				if pending.Conflict || remoteBase.Equal(pending.Base) {
+					local := progress.LocalSnapshot(pending, pending.Base.LastViewed)
+					details.ViewOffset = local.Offset
+					details.ViewCount = local.Count
+					if local.LastViewed > details.LastViewedAt {
+						details.LastViewedAt = local.LastViewed
+					}
+					if version == "" && part != "" && details.ViewOffset > 0 {
+						part = ""
+					}
+				}
+			}
+		}
 		if part == "" {
 			return map[string]any{"status": "play_details", "details": details}
 		}
-		id, endpoint, e := p.add(context.Background(), api, srv, part, details.RatingKey, s.Scope, details, subtitles)
+		id, endpoint, e := p.addWithBase(context.Background(), api, srv, part, details.RatingKey, s.Scope, details, remoteBase, subtitles)
 		if e != nil {
 			return map[string]any{"status": "unavailable"}
 		}
@@ -1137,72 +1427,109 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		}
 		return reply
 	}
+	if request.Action == "play_abort" {
+		if len(request.Args) != 1 || len(request.Args[0]) != 32 {
+			return map[string]any{"status": "invalid"}
+		}
+		p.abortPrepared(request.Args[0], s.Scope, s.LastServer)
+		return map[string]any{"status": "ok"}
+	}
 	if request.Action == "play_event" {
 		if len(request.Args) != 4 {
 			return map[string]any{"status": "invalid"}
 		}
-		ps := p.eventTarget(request.Args[0])
+		id := request.Args[0]
+		ps := p.eventTarget(id)
 		if ps == nil || ps.scope != s.Scope || ps.server.ClientIdentifier != s.LastServer {
 			return map[string]any{"status": "invalid"}
 		}
 		state := request.Args[1]
 		offset, e1 := strconv.ParseInt(request.Args[2], 10, 64)
 		seq, e2 := strconv.ParseInt(request.Args[3], 10, 64)
-		if e1 != nil || e2 != nil || (state != "playing" && state != "paused" && state != "stopped") || offset < 0 || ps.duration <= 0 {
+		if e1 != nil || e2 != nil || (state != "playing" && state != "paused" && state != "stopped") || offset < 0 || seq < 1 || ps.duration <= 0 {
 			return map[string]any{"status": "invalid"}
-		}
-		if seq <= ps.lastSeq {
-			return map[string]any{"status": "invalid"}
-		}
-		if state == "stopped" {
-			defer p.end(request.Args[0])
 		}
 		offset = min(offset, ps.duration)
-		record := progress.Record{ID: request.Args[0], Scope: ps.scope, Server: ps.server.ClientIdentifier, Key: ps.key, State: state, Offset: offset, Duration: ps.duration, Seq: seq, Base: ps.base}
-		pending, e := p.db.Queue(ctx, record)
+
+		ps.mu.Lock()
+		if ps.stopped {
+			status := "invalid"
+			if state == "stopped" && seq == ps.lastSeq {
+				status = ps.stopStatus
+				if status == "" {
+					status = "ok"
+				}
+			}
+			ps.mu.Unlock()
+			return map[string]any{"status": status}
+		}
+		if seq == ps.lastSeq {
+			status := "invalid"
+			if state == ps.lastState {
+				status = "ok"
+			}
+			ps.mu.Unlock()
+			return map[string]any{"status": status}
+		}
+		if seq < ps.lastSeq {
+			ps.mu.Unlock()
+			return map[string]any{"status": "invalid"}
+		}
+
+		// Commit locally to SQLite outbox + local watch state immediately so slow
+		// or unreachable remote networks can never block or drop terminal progress.
+		writeCtx, writeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		record := progress.Record{
+			ID:       id,
+			Scope:    ps.scope,
+			Server:   ps.server.ClientIdentifier,
+			Key:      ps.key,
+			State:    state,
+			Offset:   offset,
+			Duration: ps.duration,
+			Seq:      seq,
+			Base:     ps.base,
+		}
+		pending, e := p.db.Queue(writeCtx, record)
 		if e != nil {
+			writeCancel()
+			ps.mu.Unlock()
+			logWarnf("queue play_event failed (key=%s seq=%d): %v", ps.key, seq, e)
 			return map[string]any{"status": "storage_error"}
 		}
+		localSnap := progress.LocalSnapshot(pending, time.Now().Unix())
+		if e = p.db.UpdateWatchState(writeCtx, ps.scope, ps.server.ClientIdentifier, ps.key, localSnap); e != nil {
+			writeCancel()
+			ps.mu.Unlock()
+			logWarnf("update local watch state failed (key=%s seq=%d): %v", ps.key, seq, e)
+			return map[string]any{"status": "storage_error"}
+		}
+		writeCancel()
+
 		ps.lastSeq = seq
+		ps.lastState = state
+		status := "ok"
 		if pending.Conflict {
-			return map[string]any{"status": "conflict"}
+			status = "conflict"
 		}
-		remote, e := ps.api.PlaybackDetails(ctx, ps.server, ps.key)
-		if e != nil {
-			return map[string]any{"status": "pending"}
+		if state == "stopped" {
+			ps.stopped = true
+			ps.stopStatus = status
+			p.retireStopped(id)
+		} else {
+			p.activate(id)
 		}
-		observed := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
-		if !observed.Equal(pending.Base) {
-			if p.db.Conflict(context.Background(), record.ID) != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-			return map[string]any{"status": "conflict"}
+		shouldSpawn := false
+		if !pending.Conflict && !ps.syncing {
+			ps.syncing = true
+			shouldSpawn = true
 		}
-		if e = ps.api.Timeline(ctx, ps.server, ps.key, pending.State, pending.Offset, pending.Duration); e != nil {
-			if p.db.Conflict(context.Background(), record.ID) != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-			return map[string]any{"status": "conflict"}
+		ps.mu.Unlock()
+
+		if shouldSpawn {
+			p.enqueueProgressSync(id, ps)
 		}
-		remote, e = ps.api.PlaybackDetails(ctx, ps.server, ps.key)
-		if e != nil {
-			if p.db.Conflict(context.Background(), record.ID) != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-			return map[string]any{"status": "conflict"}
-		}
-		ps.base = progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
-		// Timeline already committed on Plex; use a short bounded finalize context so
-		// client disconnect doesn't leave a committed update un-acked as a false conflict.
-		finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer finCancel()
-		if e = p.db.UpdateWatchState(finCtx, ps.scope, ps.server.ClientIdentifier, ps.key, ps.base); e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		if e = p.db.Ack(finCtx, record.ID, pending.Seq); e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		return map[string]any{"status": "ok"}
+		return map[string]any{"status": status}
 	}
 
 	return map[string]any{"status": "invalid"}

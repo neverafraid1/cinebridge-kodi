@@ -21,7 +21,9 @@ def _log(msg, level=None):
         return
     if level is None:
         level = getattr(xbmc, "LOGWARNING", 3)
-    fn(f"CineBridge: {msg}", level)
+    redact = getattr(bridge, "redact_sensitive", None)
+    safe = redact(msg) if callable(redact) else str(msg)
+    fn(f"CineBridge: {safe}", level)
 
 
 class PlaybackMonitor(xbmc.Player):
@@ -33,6 +35,7 @@ class PlaybackMonitor(xbmc.Player):
         self.position = 0
         self.duration = 0
         self.state = "stopped"
+        self.phase = "idle"
         self.last_sent = 0
         self.markers = []
         self.next_ep = None
@@ -40,11 +43,14 @@ class PlaybackMonitor(xbmc.Player):
         self.dismissed = set()
         self.overlay_active = False
         self.ended_session = None
-        self._advancing_until = 0.0
+        self._deferred_eof_session = None
+        self._advance_seq = 0
+        self._advance_active = None
 
         self.pending = deque()
         self.ready = threading.Condition(self.lock)
         self.closing = False
+        self.flush_now = threading.Event()
         self.abandon = threading.Event()
         self.sender = threading.Thread(target=self._send, name="CineBridge progress", daemon=True)
         self.sender.start()
@@ -54,21 +60,52 @@ class PlaybackMonitor(xbmc.Player):
         while True:
             with self.ready:
                 self.ready.wait_for(lambda: self.pending or self.closing)
+                if self.flush_now.is_set():
+                    while self.pending and self.pending[0][1] != "stopped":
+                        self.pending.popleft()
                 if self.abandon.is_set() or not self.pending:
                     return
                 session, state, position, sequence = self.pending.popleft()
-            try:
-                result = bridge.call("play_event", session, state, position, sequence, timeout=35, cancel=self.abandon)
-                status = result.get("status")
-                if state == "stopped" and status in ("ok", "conflict") and not self.abandon.is_set():
-                    token = f"{session}:{time.monotonic()}"
+            max_attempts = 3 if state == "stopped" else (2 if state == "paused" else 1)
+            cancel_ev = self.abandon if state == "stopped" else self.flush_now
+            result = None
+            last_err = None
+            for attempt in range(max_attempts):
+                if cancel_ev.is_set():
+                    break
+                try:
+                    result = bridge.call("play_event", session, state, position, sequence, timeout=5, cancel=cancel_ev)
+                    st = result.get("status") if isinstance(result, dict) else None
+                    retryable_status = st == "overloaded" or (state == "stopped" and st == "storage_error")
+                    if not retryable_status or attempt + 1 >= max_attempts:
+                        last_err = None
+                        break
+                    last_err = RuntimeError(f"backend {st}")
+                except (OSError, ValueError) as err:
+                    last_err = err
+                    result = None
+                    if attempt + 1 >= max_attempts:
+                        break
+                if cancel_ev.wait(0.05 * (attempt + 1)):
+                    break
+            if last_err is not None:
+                if not self.abandon.is_set() and not (state != "stopped" and self.flush_now.is_set()):
+                    _log(f"play_event failed ({state} #{sequence}): {last_err}")
+                continue
+            if not isinstance(result, dict):
+                continue
+            status = result.get("status")
+            if state == "stopped" and status in ("ok", "conflict") and not self.abandon.is_set():
+                token = f"{session}:{time.monotonic()}"
+                try:
+                    import xbmcgui
+                    xbmcgui.Window(10000).setProperty("pb.last_play_sync", token)
+                except (AttributeError, RuntimeError, ImportError) as err:
+                    _log(f"set last_play_sync property failed: {err}")
+                notify_rpc = getattr(xbmc, "executeJSONRPC", None)
+                if notify_rpc is not None:
                     try:
-                        import xbmcgui
-                        xbmcgui.Window(10000).setProperty("pb.last_play_sync", token)
-                    except Exception:
-                        pass
-                    try:
-                        xbmc.executeJSONRPC(json.dumps({
+                        notify_rpc(json.dumps({
                             "jsonrpc": "2.0",
                             "method": "JSONRPC.NotifyAll",
                             "params": {
@@ -78,27 +115,30 @@ class PlaybackMonitor(xbmc.Player):
                             },
                             "id": 1,
                         }))
-                    except Exception:
-                        pass
-                if not self.abandon.is_set() and notified != session:
-                    if status == "conflict":
-                        xbmc.executebuiltin("Notification(CineBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
-                        notified = session
-                    elif status == "storage_error":
-                        xbmc.executebuiltin("Notification(CineBridge," + tr("本机存储读写失败。") + ")")
-                        notified = session
-            except (OSError, ValueError) as err:
-                if not self.abandon.is_set():
-                    _log(f"play_event failed ({state} #{sequence}): {err}")
+                    except (RuntimeError, TypeError, ValueError) as err:
+                        _log(f"notify play_sync failed: {err}")
+            if not self.abandon.is_set() and notified != session:
+                if status == "conflict":
+                    xbmc.executebuiltin("Notification(CineBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
+                    notified = session
+                elif status == "storage_error":
+                    xbmc.executebuiltin("Notification(CineBridge," + tr("本机存储读写失败。") + ")")
+                    notified = session
 
     def close(self):
         with self.ready:
-            self.finish(False)
             self.closing = True
+            self.finish(False)
             self.ready.notify()
-        self.sender.join(timeout=3)
+        self.sender.join(timeout=0.5)
+        if self.sender.is_alive():
+            self.flush_now.set()
+            with self.ready:
+                self.ready.notify()
+            self.sender.join(timeout=3.0)
         # The service now terminates the Go child, which closes outstanding
         # sockets. Never reconnect to a replacement child with old events.
+        self.flush_now.set()
         self.abandon.set()
 
     def _consume_playback_meta(self, session):
@@ -117,6 +157,65 @@ class PlaybackMonitor(xbmc.Player):
             return meta
         return {}
 
+    def _active_advance_locked(self):
+        adv = self._advance_active
+        if adv is not None and time.monotonic() >= adv["deadline"]:
+            self._advance_active = None
+            if not self.session:
+                self.phase = "idle"
+            return None
+        return adv
+
+    def begin_queue_advance(self, expected_key="", ttl=60.0):
+        with self.lock:
+            if self.closing or self._active_advance_locked() is not None:
+                return None
+            self._advance_seq += 1
+            token = self._advance_seq
+            self._advance_active = {
+                "token": token,
+                "key": str(expected_key or ""),
+                "from_session": self.session,
+                "target_session": None,
+                "deadline": time.monotonic() + max(1.0, float(ttl)),
+            }
+            if not self.session:
+                self.phase = "advancing"
+            return token
+
+    def bind_queue_advance(self, token, session_id):
+        if not session_id:
+            self.cancel_queue_advance(token=token)
+            return False
+        with self.lock:
+            adv = self._active_advance_locked()
+            if self.closing or adv is None or adv["token"] != token:
+                return False
+            adv["target_session"] = session_id
+            self.phase = "advancing"
+            return True
+
+    def cancel_queue_advance(self, token=None, session_id=None):
+        with self.lock:
+            adv = self._advance_active
+            if adv is None:
+                return
+            if token is not None and adv["token"] != token:
+                return
+            if session_id is not None and adv["target_session"] not in (None, "*", session_id):
+                return
+            self._advance_active = None
+            if not self.session:
+                self.phase = "idle"
+
+    def mark_queue_advance(self, expected_key="", ttl=60.0):
+        with self.lock:
+            self._advance_active = None
+            token = self.begin_queue_advance(expected_key=expected_key, ttl=ttl)
+            if token is not None and self._advance_active is not None:
+                self._advance_active["target_session"] = "*"
+            return token
+
     def onAVStarted(self):
         try:
             parsed = urlparse(self.getPlayingFile())
@@ -129,24 +228,39 @@ class PlaybackMonitor(xbmc.Player):
         meta = self._consume_playback_meta(sid)
         if meta.get("is_trailer"):
             return
+        matched_advance = False
+        commit_key = None
         with self.lock:
             if self.closing or self.session == sid:
                 return
+            adv = self._active_advance_locked()
+            if adv is not None and adv["target_session"] in (sid, "*"):
+                matched_advance = True
+                commit_key = adv["key"] or None
             if self.session:
                 self.finish(False)
+            self._advance_active = None
             self.session = sid
             self.sequence = 0
             self.position = 0
             self.duration = 0
             self.state = "playing"
+            self.phase = "playing"
             self.last_sent = time.monotonic()
             self.markers = meta.get("markers") or []
             self.next_ep = meta.get("nextEpisode")
             self.server = meta.get("server") or ""
             self.dismissed = set()
             self.ended_session = None
-            self._advancing_until = 0.0
+            self._deferred_eof_session = None
             self._sample_locked()
+        if matched_advance:
+            try:
+                import playback
+                if hasattr(playback, "commit_play_queue"):
+                    playback.commit_play_queue(expected_key=commit_key)
+            except (AttributeError, RuntimeError, ValueError, ImportError) as err:
+                _log(f"play_queue commit failed: {err!r}")
         self.apply_tracks(sid)
 
     def apply_tracks(self, session):
@@ -155,8 +269,12 @@ class PlaybackMonitor(xbmc.Player):
         raw = window.getProperty("pb.tracks")
         if not raw:
             return
-        choices = json.loads(raw)
-        if choices.get("session") != session:
+        try:
+            choices = json.loads(raw)
+        except ValueError:
+            window.clearProperty("pb.tracks")
+            return
+        if not isinstance(choices, dict) or choices.get("session") != session:
             return
         window.clearProperty("pb.tracks")
         try:
@@ -196,6 +314,8 @@ class PlaybackMonitor(xbmc.Player):
                 self.position = self.duration
             self.sequence += 1
             self.state = state
+            if state in ("playing", "paused"):
+                self.phase = state
             self.last_sent = time.monotonic()
             event = (self.session, state, str(self.position), str(self.sequence))
             # Merge seek bursts. Preserve session boundaries and terminal updates.
@@ -217,66 +337,116 @@ class PlaybackMonitor(xbmc.Player):
     def onPlayBackSeek(self, time_value, seek_offset): self.emit(self.state)
     def onPlayBackStopped(self): self.finish(False)
     def onPlayBackEnded(self): self.finish(True)
-    def onPlayBackError(self): self.finish(False)
+    def onPlayBackError(self): self.finish(False, error=True)
 
-    def mark_queue_advance(self, ttl=5.0):
-        with self.lock:
-            self._advancing_until = time.monotonic() + ttl
-
-    def finish(self, ended):
+    def finish(self, ended, error=False):
         should_advance = False
         should_clear = False
+        aborted_target = None
         with self.lock:
+            adv = self._active_advance_locked()
             if not self.session:
-                return
-            sid = self.session
-            self.emit("stopped", ended)
-            if ended:
-                self.ended_session = sid
-            advancing = time.monotonic() < self._advancing_until
-            if ended and not self.overlay_active and not advancing and not self.closing:
-                should_advance = True
-            elif not ended and not advancing:
-                should_clear = True
-            self.session = None
-            self.state = "stopped"
-            self.markers = []
-            self.next_ep = None
-            self.dismissed = set()
+                if adv is None:
+                    return
+                if adv.get("target_session") not in (None, "*"):
+                    aborted_target = adv["target_session"]
+                self._advance_active = None
+                self.phase = "idle"
+                if not ended:
+                    self._deferred_eof_session = None
+                if not ended and not error and not self.closing:
+                    should_clear = True
+            else:
+                sid = self.session
+                self.emit("stopped", ended)
+                if ended:
+                    self.ended_session = sid
+                else:
+                    self._deferred_eof_session = None
+                advancing = False
+                if adv is not None:
+                    if ended:
+                        adv["from_session"] = None
+                        advancing = True
+                    elif error or self.closing:
+                        if adv.get("target_session") not in (None, "*"):
+                            aborted_target = adv["target_session"]
+                        self._advance_active = None
+                    elif adv["from_session"] == sid and adv["target_session"] is not None:
+                        adv["from_session"] = None
+                        advancing = True
+                    else:
+                        self._advance_active = None
+                if ended and not advancing and not self.closing:
+                    if self.overlay_active:
+                        self._deferred_eof_session = sid
+                    else:
+                        should_advance = True
+                elif not ended and not error and not advancing and not self.closing:
+                    should_clear = True
+                self.session = None
+                self.state = "stopped"
+                self.phase = "advancing" if advancing else "idle"
+                self.markers = []
+                self.next_ep = None
+                self.dismissed = set()
+        if aborted_target:
+            try:
+                bridge.call("play_abort", aborted_target, timeout=2)
+            except (OSError, ValueError, RuntimeError, AttributeError):
+                pass
         if should_clear:
             try:
                 import playback
                 playback.clear_play_queue()
-            except Exception:
-                pass
+            except (AttributeError, RuntimeError, ImportError) as err:
+                _log(f"clear_play_queue failed: {err!r}")
         elif should_advance:
             self._advance_play_queue()
 
     def _advance_play_queue(self):
         try:
             import playback
-            nxt = playback.pop_play_queue()
-        except Exception as err:
-            _log(f"play_queue pop failed: {err!r}")
+            if hasattr(playback, "peek_play_queue"):
+                nxt = playback.peek_play_queue()
+            else:
+                nxt = playback.pop_play_queue()
+        except (AttributeError, RuntimeError, ValueError, ImportError) as err:
+            _log(f"play_queue peek failed: {err!r}")
             return
         if not nxt:
             return
         server, series_key, entry = nxt
-        self.mark_queue_advance()
+        key = str((entry or {}).get("ratingKey") or "")
+        token = self.begin_queue_advance(key)
+        if token is None:
+            return
 
         def worker():
             try:
-                playback.play_item(
-                    server,
-                    entry["ratingKey"],
-                    row=entry,
-                    resume=False,
-                    series_key=entry.get("grandparentRatingKey") or series_key,
-                    queued=True,
-                    player=self,
-                    clear_queue=False,
-                )
+                if hasattr(playback, "advance_next_episode"):
+                    playback.advance_next_episode(
+                        self,
+                        server,
+                        entry,
+                        series_key=(entry or {}).get("grandparentRatingKey") or series_key,
+                        advance_token=token,
+                    )
+                else:
+                    self.bind_queue_advance(token, "*")
+                    if not playback.play_item(
+                        server,
+                        key,
+                        row=entry,
+                        resume=False,
+                        series_key=(entry or {}).get("grandparentRatingKey") or series_key,
+                        queued=True,
+                        player=self,
+                        clear_queue=False,
+                    ):
+                        self.cancel_queue_advance(token=token)
             except Exception as err:
+                self.cancel_queue_advance(token=token)
                 _log(f"play_queue advance failed: {err!r}")
 
         threading.Thread(target=worker, name="CineBridge queue", daemon=True).start()
@@ -351,13 +521,26 @@ class PlaybackMonitor(xbmc.Player):
             self.dismissed.add(key)
 
         def worker():
+            outcome = None
             try:
-                fn()
+                outcome = fn()
             except Exception as err:
                 _log(f"overlay failed ({key}): {err!r}")
             finally:
+                need_advance = False
                 with self.lock:
                     self.overlay_active = False
+                    if (
+                        self._deferred_eof_session is not None
+                        and outcome not in ("played", "advance_failed")
+                        and not self.session
+                        and self._active_advance_locked() is None
+                        and not self.closing
+                    ):
+                        need_advance = True
+                    self._deferred_eof_session = None
+                if need_advance:
+                    self._advance_play_queue()
 
         threading.Thread(target=worker, name="CineBridge overlay", daemon=True).start()
 
@@ -371,8 +554,10 @@ def _log_backend_tail(log_path):
             tail = fh.read().decode("utf-8", errors="replace").strip()
         if tail:
             _log("backend stderr:\n" + tail, getattr(xbmc, "LOGERROR", 4))
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError as err:
+        _log(f"read backend log failed: {err}")
 
 
 def main():
