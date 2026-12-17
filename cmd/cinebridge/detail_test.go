@@ -8,8 +8,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -72,24 +70,6 @@ func TestWarmLogoSavesTypedFileAndUpgradesLegacy(t *testing.T) {
 	}
 	if src.calls != 1 {
 		t.Fatalf("expected disk cache hit with 0 extra fetches, got %d", src.calls)
-	}
-
-	// 3. Legacy .img upgrades in-place to .png without network I/O.
-	path2 := "/library/metadata/999/clearLogo/2"
-	id2 := imageIDFor(src, "scopeA", srv.ClientIdentifier, path2)
-	legacy := p.posters.LogoPath("scopeA", srv.ClientIdentifier, id2)
-	if err := os.MkdirAll(filepath.Dir(legacy), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	upgraded := p.warmLogo(context.Background(), "scopeA", src, srv, path2)
-	if !strings.HasSuffix(upgraded, ".png") || src.calls != 1 {
-		t.Fatalf("legacy upgrade failed: path=%q calls=%d", upgraded, src.calls)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy .img to be cleaned up, stat err=%v", err)
 	}
 }
 

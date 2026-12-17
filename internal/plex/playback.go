@@ -351,7 +351,7 @@ func (a API) FullPlaybackDetails(ctx context.Context, s Server, key string) (Ite
 	return itemFromRawDetails(d), pb, nil
 }
 
-var imagePath = regexp.MustCompile(`^/(library/metadata/[0-9]+/(thumb|art|banner|clearLogo)/[0-9]+|library/people/[0-9]+/thumb/[0-9]+|playlists/[0-9]+/composite/[0-9]+|:/resources/[A-Za-z0-9._~-]+)$`)
+var imagePath = regexp.MustCompile(`^/(library/metadata/[0-9]+/(thumb|art|banner|clearLogo)/[0-9]+|library/people/[0-9]+/thumb/[0-9]+|:/resources/[A-Za-z0-9._~-]+)$`)
 
 var cdnImagePath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 

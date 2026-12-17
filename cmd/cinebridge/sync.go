@@ -232,7 +232,10 @@ func (m *syncManager) start(parent context.Context, s session) {
 			if err == nil {
 				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) { m.mu.Lock(); m.lists, m.items = v.Lists, v.Items; m.mu.Unlock() })
 			}
-			if err == nil && (batch == nil || stats.Lists > 0) {
+			m.mu.Lock()
+			creditsComplete := m.credits == "complete"
+			m.mu.Unlock()
+			if err == nil && (stats.Lists > 0 || !creditsComplete) {
 				select {
 				case <-creditJobs:
 				default:
@@ -357,14 +360,14 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 			}
 			current := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
 			if !current.Equal(record.Base) {
-				db.Conflict(ctx, record.ID)
+				_ = db.Conflict(ctx, record.ID)
 				return
 			}
 			if e = api.Timeline(ctx, srv, record.Key, "stopped", record.Offset, record.Duration); e != nil {
-				db.Conflict(context.Background(), record.ID)
+				_ = db.Conflict(context.Background(), record.ID)
 				return
 			}
-			db.Ack(ctx, record.ID, record.Seq)
+			_ = db.Ack(ctx, record.ID, record.Seq)
 		}()
 	}
 }
@@ -382,7 +385,7 @@ func (m *syncManager) preferences(parent, ctx context.Context, dir string, req s
 	raw, _ := json.Marshal([]any{s.Scope, s.LastServer, selected})
 	revision := fmt.Sprintf("%x", sha256.Sum256(raw))
 	name, sections, err := m.db.Libraries(ctx, s.Scope, s.LastServer)
-	if err == store.ErrMissing || err == nil && name == "" {
+	if errors.Is(err, store.ErrMissing) || (err == nil && name == "") {
 		return fail("unavailable")
 	}
 	if err != nil {
@@ -460,11 +463,7 @@ func (m *syncManager) ensure(parent, ctx context.Context, s session, v *view) {
 	m.start(parent, s)
 }
 
-func (m *syncManager) syncRequest(parent, ctx context.Context, dir string, force bool) any {
-	if force {
-		m.control.Lock()
-		defer m.control.Unlock()
-	}
+func (m *syncManager) syncRequest(ctx context.Context, dir string) any {
 	current, e := readSession(dir)
 	if e != nil || current.Token == "" || current.Scope == "" || current.LastServer == "" {
 		return view{Status: "invalid"}
@@ -475,14 +474,6 @@ func (m *syncManager) syncRequest(parent, ctx context.Context, dir string, force
 	}
 	if selected != nil && len(selected) == 0 {
 		return map[string]string{"status": "sync_status", "state": "online"}
-	}
-	if force {
-		m.stop()
-		err := m.db.ForceSync(ctx, current.Scope, current.LastServer)
-		m.start(parent, current)
-		if err != nil {
-			return view{Status: "storage_error"}
-		}
 	}
 	return m.status()
 }

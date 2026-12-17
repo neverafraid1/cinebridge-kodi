@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
@@ -26,7 +25,12 @@ func (p *player) posterMode(args []string) view {
 	return view{Status: "ok"}
 }
 
-func (p *player) posterLoop(ctx context.Context, s session, api imageSource, servers <-chan media.Server) {
+type posterSource interface {
+	imageSource
+	IsPosterPath(string) bool
+}
+
+func (p *player) posterLoop(ctx context.Context, s session, api posterSource, servers <-chan media.Server) {
 	var srv media.Server
 	var paths []string
 	var batch *posters.Batch
@@ -67,14 +71,15 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 				continue
 			}
 			keep := make(map[string]bool, len(src))
-			paths = nil
+			type candidate struct{ id, path string }
+			var all []candidate
 			for _, path := range src {
-				if checker, ok := api.(interface{ IsPosterPath(string) bool }); ok && !checker.IsPosterPath(path) {
+				if !api.IsPosterPath(path) {
 					continue
 				}
 				if id := imageIDFor(api, s.Scope, s.LastServer, path); id != "" && !keep[id] {
 					keep[id] = true
-					paths = append(paths, path)
+					all = append(all, candidate{id: id, path: path})
 				}
 			}
 			batch, err = p.posters.Begin(ctx, s.Scope, s.LastServer, keep)
@@ -82,33 +87,33 @@ func (p *player) posterLoop(ctx context.Context, s session, api imageSource, ser
 				batch = nil
 				continue
 			}
-		}
-		// Skip local hits in small bursts, then download at most one poster.
-		for i := 0; i < 128 && len(paths) > 0 && ctx.Err() == nil; i++ {
-			path := paths[0]
-			id := imageIDFor(api, s.Scope, s.LastServer, path)
-			if info, e := os.Stat(p.posters.Path(s.Scope, s.LastServer, id)); e == nil && info.Size() > 0 {
-				paths = paths[1:]
-				continue
+			paths = paths[:0]
+			for _, c := range all {
+				if !batch.Have[c.id] {
+					paths = append(paths, c.path)
+				}
 			}
+		}
+		if len(paths) > 0 && ctx.Err() == nil {
 			if !batch.Space() {
 				paths = nil
-				break
-			}
-			paths = paths[1:]
-			if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
-				if errors.Is(err, posters.ErrSpace) || errors.Is(err, media.ErrUnauthorized) {
-					paths = nil
-				} else if errors.Is(err, media.ErrUnavailable) {
-					consecFail++
-					if consecFail >= 5 {
-						paths = nil
-					}
-				}
 			} else {
-				consecFail = 0
+				path := paths[0]
+				paths = paths[1:]
+				id := imageIDFor(api, s.Scope, s.LastServer, path)
+				if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
+					if errors.Is(err, posters.ErrSpace) || errors.Is(err, media.ErrUnauthorized) {
+						paths = nil
+					} else if errors.Is(err, media.ErrUnavailable) {
+						consecFail++
+						if consecFail >= 5 {
+							paths = nil
+						}
+					}
+				} else {
+					consecFail = 0
+				}
 			}
-			break
 		}
 		if len(paths) == 0 {
 			batch = nil

@@ -26,7 +26,6 @@ type choice struct {
 }
 type view struct {
 	ChooseSync bool `json:"chooseSync,omitempty"`
-	Stale      bool `json:"stale,omitempty"`
 	serverRef  *media.Server
 	Server     string            `json:"server,omitempty"`
 	Page       *media.Page       `json:"page,omitempty"`
@@ -38,6 +37,18 @@ type view struct {
 	Sections   []media.Section   `json:"sections,omitempty"`
 	Letters    []media.JumpLetter `json:"letters,omitempty"`
 	Total      *int              `json:"total,omitempty"`
+}
+
+func applyGenreArg(q *media.Query, raw string) bool {
+	if label, ok := strings.CutPrefix(raw, "local:"); ok {
+		if label == "" {
+			return false
+		}
+		q.LocalGenre = label
+		return true
+	}
+	q.Genre = raw
+	return true
 }
 
 func browse(ctx context.Context, dir, action string, args []string) view {
@@ -102,15 +113,8 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		if len(args) >= 8 {
 			q.Search, q.Sort, q.Filter = args[5], args[6], args[7]
 		}
-		if len(args) == 9 {
-			if label, ok := strings.CutPrefix(args[8], "local:"); ok {
-				if label == "" {
-					return view{Status: "invalid"}
-				}
-				q.LocalGenre = label
-			} else {
-				q.Genre = args[8]
-			}
+		if len(args) == 9 && !applyGenreArg(&q, args[8]) {
+			return view{Status: "invalid"}
 		}
 		if e1 != nil || e2 != nil || !q.Valid() {
 			return view{Status: "invalid"}
@@ -145,15 +149,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			return view{Status: "invalid"}
 		}
 		q := media.Query{Kind: args[1], Key: args[2], Start: 0, Size: 1, Search: args[3], Sort: args[4], Filter: args[5]}
-		if label, ok := strings.CutPrefix(args[6], "local:"); ok {
-			if label == "" {
-				return view{Status: "invalid"}
-			}
-			q.LocalGenre = label
-		} else {
-			q.Genre = args[6]
-		}
-		if !q.Valid() || (q.Kind != "movie" && q.Kind != "show") {
+		if !applyGenreArg(&q, args[6]) || !q.Valid() || (q.Kind != "movie" && q.Kind != "show") {
 			return view{Status: "invalid"}
 		}
 		if db != nil {
@@ -195,29 +191,12 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		}
 		return view{Status: "unavailable"}
 	}
-	if action == "related" {
-		if len(args) != 2 || args[0] == "" || args[0] != s.LastServer || !media.ValidKey(args[1]) {
-			return view{Status: "invalid"}
-		}
-		const limit = 16
-		if db != nil {
-			if page, e := db.Related(ctx, s.Scope, args[0], args[1], limit); e == nil {
-				srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
-				return view{Status: "related", Server: args[0], Page: &page, serverRef: &srv}
-			} else if e != store.ErrMissing {
-				return view{Status: "storage_error"}
-			}
-		}
-		return openServerRows(ctx, api, s, args[0], "related", func(srv media.Server) (media.Page, error) {
-			return api.Related(ctx, srv, args[1], limit)
-		})
-	}
 	if action == "collection_items" {
 		if db == nil || len(args) != 4 || args[0] == "" || args[0] != s.LastServer || (args[1] != "movie" && args[1] != "show") || args[2] == "" {
 			return view{Status: "invalid"}
 		}
 		page, e := db.CollectionItems(ctx, s.Scope, args[0], args[1], args[2], args[3], 20)
-		if e != nil && e != store.ErrMissing {
+		if e != nil && !errors.Is(e, store.ErrMissing) {
 			return view{Status: "storage_error"}
 		}
 		srv := media.Server{Provider: s.providerKind(), ClientIdentifier: args[0]}
@@ -228,20 +207,12 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 			return view{Status: "invalid"}
 		}
 		q := media.Query{Kind: args[1], Key: args[2], Start: 0, Size: 1, Search: args[3], Filter: args[4]}
-		if label, ok := strings.CutPrefix(args[5], "local:"); ok {
-			if label == "" {
-				return view{Status: "invalid"}
-			}
-			q.LocalGenre = label
-		} else {
-			q.Genre = args[5]
-		}
-		if !q.Valid() || (q.Kind != "movie" && q.Kind != "show") {
+		if !applyGenreArg(&q, args[5]) || !q.Valid() || (q.Kind != "movie" && q.Kind != "show") {
 			return view{Status: "invalid"}
 		}
 		l := store.List{Scope: s.Scope, Server: args[0], Kind: q.Kind, Key: q.Key}
 		item, e := db.RandomItem(ctx, l, q)
-		if e == store.ErrMissing {
+		if errors.Is(e, store.ErrMissing) {
 			return view{Status: "empty"}
 		}
 		if e != nil {
@@ -384,17 +355,6 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		}
 		return openCollections(ctx, api, s, args[0], args[1], args[2], start, size)
 	}
-	if action == "playlists" {
-		if len(args) != 5 || args[0] == "" || args[0] != s.LastServer {
-			return view{Status: "invalid"}
-		}
-		start, e1 := strconv.Atoi(args[3])
-		size, e2 := strconv.Atoi(args[4])
-		if e1 != nil || e2 != nil {
-			return view{Status: "invalid"}
-		}
-		return openPlaylists(ctx, api, s, args[0], args[1], args[2], start, size)
-	}
 	requested := ""
 	switch action {
 	case "home":
@@ -441,21 +401,6 @@ func openGenres(ctx context.Context, api genreLibrary, s session, id, section st
 	}
 	return openServerRows(ctx, api, s, id, "genres", func(srv media.Server) (media.Page, error) {
 		return api.Genres(ctx, srv, section, start, size)
-	})
-}
-
-type playlistLibrary interface {
-	library
-	Playlists(context.Context, media.Server, string, string, int, int) (media.Page, error)
-}
-
-func openPlaylists(ctx context.Context, api playlistLibrary, s session, id, kind, key string, start, size int) view {
-	validKey := (kind == "list" && key == "0") || (kind == "items" && media.ValidKey(key))
-	if id == "" || id != s.LastServer || !validKey || start < 0 || start > 1<<31-1 || size < 1 || size > media.PageSize {
-		return view{Status: "invalid"}
-	}
-	return openServerRows(ctx, api, s, id, "playlists", func(srv media.Server) (media.Page, error) {
-		return api.Playlists(ctx, srv, kind, key, start, size)
 	})
 }
 
@@ -567,37 +512,16 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 				return view{Status: "page", Server: id, Page: &page, serverRef: &media.Server{Provider: s.providerKind(), ClientIdentifier: id}}
 			}
 		}
-		if e != store.ErrMissing {
+		if !errors.Is(e, store.ErrMissing) {
 			return view{Status: "storage_error"}
 		}
 	}
 	if q.LocalGenre != "" {
 		return view{Status: "invalid"}
 	}
-	servers, err := api.Servers(ctx, s.Token)
-	if err == media.ErrUnauthorized {
-		return view{Status: "reauth"}
-	}
-	if err != nil {
-		return view{Status: "network_error"}
-	}
-	for _, srv := range servers {
-		if srv.ClientIdentifier == id {
-			p, err := api.Page(ctx, srv, q)
-			if err == nil {
-				return view{Status: "page", Server: id, Page: &p, serverRef: &srv}
-			}
-			if err == media.ErrUnauthorized {
-				return view{Status: "reauth"}
-			}
-			break
-		}
-	}
-	v := view{Status: "unavailable", Last: s.LastServer}
-	for _, srv := range servers {
-		v.Servers = append(v.Servers, choice{srv.ClientIdentifier, srv.Name, srv.Presence != nil && !*srv.Presence})
-	}
-	return v
+	return openServerRows(ctx, api, s, id, "page", func(srv media.Server) (media.Page, error) {
+		return api.Page(ctx, srv, q)
+	})
 }
 
 const (

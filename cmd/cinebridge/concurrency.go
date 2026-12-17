@@ -88,27 +88,40 @@ func (g *itemLocks) acquire(ctx context.Context, key mediaKey) (func(), error) {
 	return nil, ctx.Err()
 }
 
-// Keep headroom for the playback monitor when skin widgets load together.
+// Keep headroom for the playback monitor and fast local SQLite reads when
+// upstream HTTP enrichment or startup hubs run concurrently.
 type limits struct {
 	normal   chan struct{}
+	local    chan struct{}
 	playback chan struct{}
 	events   chan struct{}
 }
 
 func newLimits() limits {
-	return limits{normal: make(chan struct{}, 4), playback: make(chan struct{}, 1), events: make(chan struct{}, 1)}
+	return limits{
+		normal:   make(chan struct{}, 4),
+		local:    make(chan struct{}, 6),
+		playback: make(chan struct{}, 1),
+		events:   make(chan struct{}, 1),
+	}
+}
+func (l limits) poolFor(action string) chan struct{} {
+	switch action {
+	case "play_event":
+		return l.events
+	case "play_prepare":
+		return l.playback
+	case "detail_local", "shelf", "letters", "sync_status":
+		return l.local
+	default:
+		return l.normal
+	}
 }
 func (l limits) admit(action string) func() {
 	if action == "poster_mode" {
 		return func() {}
 	}
-	pool := l.normal
-	switch action {
-	case "play_event":
-		pool = l.events
-	case "play_prepare":
-		pool = l.playback
-	}
+	pool := l.poolFor(action)
 	select {
 	case pool <- struct{}{}:
 		return func() { <-pool }
@@ -123,11 +136,12 @@ func (l limits) admitWait(ctx context.Context, action string, wait time.Duration
 	if wait <= 0 || action == "play_event" || action == "play_prepare" {
 		return nil
 	}
+	pool := l.poolFor(action)
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
-	case l.normal <- struct{}{}:
-		return func() { <-l.normal }
+	case pool <- struct{}{}:
+		return func() { <-pool }
 	case <-timer.C:
 		return nil
 	case <-ctx.Done():

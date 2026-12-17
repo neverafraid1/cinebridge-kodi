@@ -225,7 +225,7 @@ func serve(ctx context.Context, dir string) error {
 			}
 			switch request.Action {
 			case "play_prepare", "play_options", "item_details", "detail_bundle", "detail_local", "detail_enrich", "play_event",
-				"progress_pending", "progress_resolve", "progress_compare", "watch_mark", "rating_set":
+				"watch_mark", "rating_set":
 				reply := player.command(requestCtx, dir, request)
 				if m, ok := reply.(map[string]any); ok && (m["status"] == "reauth" || m["status"] == "unavailable") {
 					cache.clear()
@@ -246,13 +246,23 @@ func serve(ctx context.Context, dir string) error {
 					enc.Encode(view{Status: "invalid"})
 					return
 				}
-				prov, err := openProvider(s)
-				if err != nil {
-					enc.Encode(view{Status: "corrupt_session"})
-					return
+				prov, srv, srvErr := player.selectedServer(requestCtx, s, s.LastServer)
+				if srvErr != nil {
+					if errors.Is(srvErr, media.ErrUnauthorized) {
+						cache.clear()
+						enc.Encode(view{Status: "reauth"})
+						return
+					}
+					var pErr error
+					prov, pErr = openProvider(s)
+					if pErr != nil {
+						enc.Encode(view{Status: "corrupt_session"})
+						return
+					}
+					srv = media.Server{Provider: s.providerKind(), ClientIdentifier: s.LastServer, UserID: s.UserID}
 				}
 				path, err := player.posters.Avatar(requestCtx, s.Scope, func(ctx context.Context) (io.ReadCloser, error) {
-					return prov.Avatar(ctx, media.Server{Provider: s.providerKind(), ClientIdentifier: s.LastServer}, s.Token)
+					return prov.Avatar(ctx, srv, s.Token)
 				})
 				if errors.Is(err, media.ErrUnauthorized) {
 					enc.Encode(view{Status: "reauth"})
@@ -270,8 +280,8 @@ func serve(ctx context.Context, dir string) error {
 			case "sync_options", "sync_save":
 				enc.Encode(manager.preferences(ctx, requestCtx, dir, request))
 				return
-			case "sync_status", "sync_now":
-				enc.Encode(manager.syncRequest(ctx, requestCtx, dir, request.Action == "sync_now"))
+			case "sync_status":
+				enc.Encode(manager.syncRequest(requestCtx, dir))
 				return
 			case "link":
 				if !linking.TryLock() {
@@ -307,8 +317,8 @@ func serve(ctx context.Context, dir string) error {
 					enc.Encode(view{Status: "storage_error"})
 					return
 				}
-				// Poster grids don't need thousands of individual portraits.
-				if request.Action == "page" && v.Status == "page" && v.Page != nil {
+				// Poster grids don't need thousands of individual portraits, except season/episode shelves.
+				if action == "page" && v.Status == "page" && v.Page != nil {
 					if e = db.AttachCredits(requestCtx, current.Scope, v.Server, v.Page.Items); e != nil {
 						enc.Encode(view{Status: "storage_error"})
 						return

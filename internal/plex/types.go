@@ -24,7 +24,6 @@ type (
 	Section         = media.Section
 	Query           = media.Query
 	Rating          = media.Rating
-	GUID            = media.GUID
 	Tag             = media.Tag
 	Artwork         = media.Artwork
 	Person          = media.Person
@@ -43,11 +42,12 @@ type (
 // Compile-time checks guaranteeing plex.API implements the full media.Provider
 // contract and optional sync capabilities.
 var (
-	_ media.Provider     = API{}
-	_ media.ChangeSource = API{}
-	_ media.BulkSource   = API{}
-	_ media.CreditSource = API{}
-	_ media.Watcher      = API{}
+	_ media.Provider           = API{}
+	_ media.FullPlaybackSource = API{}
+	_ media.ChangeSource       = API{}
+	_ media.BulkSource         = API{}
+	_ media.CreditSource       = API{}
+	_ media.Watcher            = API{}
 )
 
 // Kind identifies this backend adapter.

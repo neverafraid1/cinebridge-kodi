@@ -194,48 +194,6 @@ func TestCollectionsOnlyAcceptKnownPathsAndVideoRows(t *testing.T) {
 	}
 }
 
-func TestVideoPlaylistsAndItems(t *testing.T) {
-	calls := 0
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/identity" {
-			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"machine"}}`)
-			return
-		}
-		if r.Header.Get("X-Plex-Token") != "server" {
-			t.Error("incorrect token")
-		}
-		calls++
-		switch r.URL.Path {
-		case "/playlists":
-			if r.URL.Query().Get("playlistType") != "video" {
-				t.Error("missing video filter")
-			}
-			fmt.Fprint(w, `{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"1","type":"playlist","playlistType":"video","title":"Videos","composite":"/playlists/1/composite/100"},{"ratingKey":"2","type":"playlist","playlistType":"audio","title":"Audio"}]}}`)
-		case "/playlists/1/items":
-			fmt.Fprint(w, `{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"3","type":"episode","title":"Episode"},{"ratingKey":"4","type":"track","title":"Audio"}]}}`)
-		default:
-			t.Errorf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-	a := API{id: "test", http: srv.Client()}
-	s := Server{ClientIdentifier: "machine", AccessToken: "server", Connections: []Connection{{URI: srv.URL, Local: true}}}
-	list, err := a.Playlists(context.Background(), s, "list", "0", 0, 50)
-	if err != nil || len(list.Items) != 1 || list.Items[0].PlaylistType != "video" {
-		t.Fatal(list, err)
-	}
-	items, err := a.Playlists(context.Background(), s, "items", "1", 0, 50)
-	if err != nil || len(items.Items) != 1 || items.Items[0].Type != "episode" {
-		t.Fatal(items, err)
-	}
-	if _, err := a.Playlists(context.Background(), s, "items", "../1", 0, 50); err == nil || calls != 2 {
-		t.Fatal("invalid playlist key accepted")
-	}
-	if !ValidImagePath("/playlists/1/composite/100") || ValidImagePath("/playlists/1/composite/../../private") {
-		t.Fatal("playlist art allowlist incorrect")
-	}
-}
-
 func TestGenresAndFilteredSection(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/identity" {

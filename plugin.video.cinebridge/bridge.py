@@ -18,6 +18,10 @@ class BackendError(Exception):
         super().__init__(message or self.status)
 
 
+_cached_addon_cls = None
+_cached_sock_path = None
+
+
 def socket_path(profile):
     path = os.path.join(profile, "service.sock")
     if len(os.fsencode(path)) <= 100:
@@ -26,9 +30,19 @@ def socket_path(profile):
     return os.path.join(tempfile.gettempdir(), f"cinebridge-{os.getuid()}", digest + ".sock")
 
 
-def connect(action, *args, cancel=None):
-    profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
+def _active_socket_path():
+    global _cached_addon_cls, _cached_sock_path
+    addon_cls = xbmcaddon.Addon
+    if addon_cls is _cached_addon_cls and _cached_sock_path:
+        return _cached_sock_path
+    profile = xbmcvfs.translatePath(addon_cls().getAddonInfo("profile"))
     path = socket_path(profile)
+    _cached_addon_cls, _cached_sock_path = addon_cls, path
+    return path
+
+
+def connect(action, *args, cancel=None):
+    path = _active_socket_path()
     payload = (json.dumps({"action": action, "args": args}) + "\n").encode()
     # Allow a short cold start. Never resend a possibly delivered request.
     for attempt in range(5):

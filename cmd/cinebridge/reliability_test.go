@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
-	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
+	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 )
 
 func TestDiscoveryIsolation(t *testing.T) {
@@ -96,18 +96,39 @@ func TestRecoverDamagedSession(t *testing.T) {
 	}
 }
 
-func TestProgressDecisionExpires(t *testing.T) {
-	r := progress.Record{ID: "first", Seq: 1, Offset: 30}
-	remote := media.PlaybackDetails{ViewOffset: 40}
-	revision := comparisonID(r, remote)
-	remote.ViewCount++
-	if comparisonID(r, remote) == revision {
-		t.Fatal("remote watch change ignored")
+func TestDecoratePagePreservesSharedEpisodeCastAvatars(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	remote.ViewCount--
-	r.Seq++
-	if comparisonID(r, remote) == revision {
-		t.Fatal("new local event ignored")
+	defer db.Close()
+	p, err := newPlayer(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+
+	actor := media.Person{Tag: "Actor One", TagKey: "p1", Thumb: "/library/people/1/thumb/1"}
+	if err := db.SaveCredits(ctx, "scope", "srv", []media.Item{
+		{Type: "episode", RatingKey: "e1", GrandparentRatingKey: "s1", UpdatedAt: 1, Role: []media.Person{actor}},
+		{Type: "episode", RatingKey: "e2", GrandparentRatingKey: "s1", UpdatedAt: 1, Role: []media.Person{actor}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page := media.Page{Items: []media.Item{
+		{Type: "episode", RatingKey: "e1", GrandparentRatingKey: "s1"},
+		{Type: "episode", RatingKey: "e2", GrandparentRatingKey: "s1"},
+	}}
+	if err := db.AttachCredits(ctx, "scope", "srv", page.Items); err != nil {
+		t.Fatal(err)
+	}
+	p.decoratePage(ctx, "scope", &proxyFake{}, media.Server{ClientIdentifier: "srv"}, &page)
+	for i, it := range page.Items {
+		if len(it.Role) != 1 || it.Role[0].Thumb == "" {
+			t.Fatalf("episode %d cast thumb wiped: %+v", i, it.Role)
+		}
 	}
 }
 

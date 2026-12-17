@@ -47,31 +47,6 @@ func TestGenresStayOnSelectedServer(t *testing.T) {
 	}
 }
 
-type playlistsSample struct{ *sample }
-
-func (f playlistsSample) Playlists(_ context.Context, s media.Server, kind, key string, start, size int) (media.Page, error) {
-	if s.AccessToken != "SERVER_SECRET" {
-		return media.Page{}, media.ErrUnavailable
-	}
-	return media.Page{Items: []media.Item{{RatingKey: "1", Type: "playlist", Title: "Video"}}, Start: start, Size: size}, nil
-}
-
-func TestPlaylistsStayOnSelectedServer(t *testing.T) {
-	api := playlistsSample{&sample{servers: []media.Server{{ClientIdentifier: "a", AccessToken: "SERVER_SECRET"}, {ClientIdentifier: "b", AccessToken: "other"}}}}
-	s := session{Token: "ACCOUNT_SECRET", LastServer: "a"}
-	if got := openPlaylists(context.Background(), api, s, "b", "list", "0", 0, 50); got.Status != "invalid" {
-		t.Fatal(got)
-	}
-	if got := openPlaylists(context.Background(), api, s, "a", "items", "../1", 0, 50); got.Status != "invalid" {
-		t.Fatal(got)
-	}
-	got := openPlaylists(context.Background(), api, s, "a", "list", "0", 0, 50)
-	encoded, _ := json.Marshal(got)
-	if got.Status != "playlists" || got.Page == nil || len(got.Page.Items) != 1 || bytes.Contains(encoded, []byte("SERVER_SECRET")) || bytes.Contains(encoded, []byte("ACCOUNT_SECRET")) {
-		t.Fatal(got)
-	}
-}
-
 func (f collectionsSample) Collections(_ context.Context, s media.Server, kind, key string, start, size int) (media.Page, error) {
 	if s.AccessToken != "SERVER_SECRET" {
 		return media.Page{}, media.ErrUnavailable

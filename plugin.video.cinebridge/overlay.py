@@ -75,7 +75,6 @@ class PlaybackOverlay(xbmcgui.WindowXMLDialog):
         secs = max(0, int(round(remaining)))
         self.setProperty("pb.ov_count", f"{secs}s")
         pct = max(0.0, min(100.0, 100.0 * remaining / max(1, self.countdown)))
-        self.setProperty("pb.ov_pct", str(int(pct)))
         try:
             self.getControl(PROGRESS_BAR).setPercent(pct)
         except (RuntimeError, AttributeError):

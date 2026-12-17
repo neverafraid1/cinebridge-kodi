@@ -146,3 +146,24 @@ class Presentation(unittest.TestCase):
         self.assertIn("3840 × 2160", sheet)
         self.assertIn("Dolby Vision", sheet)
         self.assertNotIn("1920 × 1080", sheet)
+
+    def test_audio_only_format_and_home_brief_helpers(self):
+        # Never leaks videoCodec ("HEVC") into the audio track pill placeholder!
+        self.assertEqual(
+            ui.audio_only_format({"videoCodec": "hevc", "audioCodec": "dca", "audioProfile": "ma", "audioChannels": 8}),
+            "DTS-HD MA",
+        )
+        self.assertEqual(
+            ui.audio_only_format({"videoCodec": "hevc", "audioCodec": "truehd", "audioProfile": "atmos", "audioChannels": 8}),
+            "TrueHD Atmos",
+        )
+        self.assertEqual(
+            ui.audio_only_format({"videoCodec": "h264", "audioCodec": "eac3", "audioChannels": 6}),
+            "DD+ 5.1",
+        )
+        row = {
+            "Rating": [{"image": "imdb://image.rating", "type": "audience", "value": 8.6}],
+            "Media": [{"width": 3840, "height": 2160, "dynamicRange": "Dolby Vision"}],
+        }
+        self.assertEqual(ui.primary_rating(row), "★ 8.6")
+        self.assertEqual(ui.brief_specs(row), ["4K", "DV"])

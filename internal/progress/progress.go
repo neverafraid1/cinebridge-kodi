@@ -11,7 +11,6 @@ type Record struct {
 	ID       string   `json:"id"`
 	Scope    string   `json:"-"`
 	Server   string   `json:"-"`
-	Title    string   `json:"title,omitempty"`
 	Key      string   `json:"key"`
 	State    string   `json:"state"`
 	Seq      int64    `json:"seq"`

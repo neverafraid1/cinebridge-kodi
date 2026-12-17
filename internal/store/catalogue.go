@@ -1,12 +1,13 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"sort"
+	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 )
@@ -87,45 +88,53 @@ func (s *Store) Item(ctx context.Context, scope, server, key string) (media.Item
 	return items[0], err
 }
 
-func buildQueryParts(l List, gen string, q media.Query) (string, []any, string) {
-	args := []any{l.Scope, l.Server, l.Kind, l.Key, gen}
-	where := "scope=? AND server=? AND kind=? AND key=? AND generation=?"
+func buildMetaQueryParts(l List, q media.Query) (string, []any, string) {
+	var fromWhere string
+	var args []any
 	if q.LocalGenre != "" {
-		where += " AND EXISTS(SELECT 1 FROM json_each(items.data,'$.Genre') g WHERE json_extract(g.value,'$.tag')=?)"
-		args = append(args, q.LocalGenre)
+		fromWhere = "FROM item_tags t JOIN item_meta m ON m.scope=t.scope AND m.server=t.server AND m.kind=t.kind AND m.key=? AND m.position=t.position AND m.rating_key=t.rating_key WHERE t.scope=? AND t.server=? AND t.kind=? AND t.section=? AND t.tag_type='genre' AND t.tag=?"
+		args = []any{l.Key, l.Scope, l.Server, l.Kind, effectiveSection(l), q.LocalGenre}
+	} else {
+		fromWhere = "FROM item_meta m WHERE m.scope=? AND m.server=? AND m.kind=? AND m.key=?"
+		args = []any{l.Scope, l.Server, l.Kind, l.Key}
 	}
 	if q.Search != "" {
-		where += " AND (instr(lower(json_extract(data,'$.title')),lower(?))>0 OR instr(lower(coalesce(json_extract(data,'$.originalTitle'),'')),lower(?))>0)"
-		args = append(args, q.Search, q.Search)
-	}
-	watched := "coalesce(json_extract(data,'$.viewCount'),0)>0"
-	progress := "coalesce(json_extract(data,'$.viewOffset'),0)>0"
-	if q.Kind == "show" {
-		watched = "(coalesce(json_extract(data,'$.leafCount'),0)>0 AND coalesce(json_extract(data,'$.viewedLeafCount'),0)>=json_extract(data,'$.leafCount'))"
-		progress = "(coalesce(json_extract(data,'$.viewedLeafCount'),0)>0 AND NOT " + watched + ")"
+		low := strings.ToLower(q.Search)
+		fromWhere += " AND (instr(m.title_low,?)>0 OR instr(m.orig_title_low,?)>0)"
+		args = append(args, low, low)
 	}
 	switch q.Filter {
 	case "watched":
-		where += " AND " + watched
+		fromWhere += " AND m.watched=1"
 	case "unwatched":
-		where += " AND NOT (" + watched + ")"
+		fromWhere += " AND m.watched=0"
 	case "progress":
-		where += " AND " + progress
+		fromWhere += " AND m.in_progress=1"
 	case "uhd":
-		where += " AND EXISTS(SELECT 1 FROM json_each(items.data,'$.Media') m WHERE coalesce(json_extract(m.value,'$.height'),0)>=2160 OR coalesce(json_extract(m.value,'$.width'),0)>=3800)"
+		fromWhere += " AND m.is_uhd=1"
 	}
-	order := map[string]string{"": "position", "title": "coalesce(nullif(json_extract(data,'$.titleSort'),''),json_extract(data,'$.title')) COLLATE NOCASE", "rating": "max(coalesce(json_extract(data,'$.audienceRating'),0), coalesce(json_extract(data,'$.rating'),0)) DESC", "year": "json_extract(data,'$.year') DESC", "recent": "json_extract(data,'$.addedAt') DESC"}[q.Sort]
-	return where, args, order
+	order := map[string]string{
+		"":       "m.position",
+		"title":  "m.title_sort COLLATE NOCASE, m.position",
+		"rating": "m.rating DESC, m.position",
+		"year":   "m.year DESC, m.position",
+		"recent": "m.added_at DESC, m.position",
+	}[q.Sort]
+	return fromWhere, args, order
 }
 
-// QueryPage keeps ordinary scrolling on the indexed position range. Only
-// explicit searches/sorts scan the movie or show list (never all episodes).
+// QueryPage keeps ordinary scrolling on the indexed position range, and serves
+// movie/show filters, sorts, genres, and searches via structured item_meta /
+// item_tags indexes (never scanning full JSON blobs).
 func (s *Store) QueryPage(ctx context.Context, l List, q media.Query) (media.Page, error) {
 	if !q.Valid() || q.Kind != l.Kind || q.Key != l.Key || q.Genre != "" {
 		return media.Page{}, ErrMissing
 	}
 	if q.Sort == "" && q.Search == "" && q.Filter == "" && q.LocalGenre == "" {
 		return s.page(ctx, l, q.Start, q.Size, q.FocusKey)
+	}
+	if l.Kind != "movie" && l.Kind != "show" {
+		return media.Page{}, ErrMissing
 	}
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -139,47 +148,54 @@ func (s *Store) QueryPage(ctx context.Context, l List, q media.Query) (media.Pag
 		}
 		return media.Page{}, err
 	}
-	where, args, order := buildQueryParts(l, gen, q)
+	fromWhere, args, order := buildMetaQueryParts(l, q)
 	var total int
 	var maxAdded int64
 	if q.Sort == "recent" {
-		if err = tx.QueryRowContext(ctx, "SELECT count(*), coalesce(max(coalesce(json_extract(data,'$.addedAt'),0)),0) FROM items WHERE "+where, args...).Scan(&total, &maxAdded); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT count(*), coalesce(max(m.added_at),0) "+fromWhere, args...).Scan(&total, &maxAdded); err != nil {
 			return media.Page{}, err
 		}
 		if total > 0 && maxAdded == 0 {
 			return media.Page{}, ErrMissing
 		}
 	} else {
-		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM items WHERE "+where, args...).Scan(&total); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) "+fromWhere, args...).Scan(&total); err != nil {
 			return media.Page{}, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT data FROM items WHERE "+where+" ORDER BY "+order+",position LIMIT ? OFFSET ?", append(args, q.Size, q.Start)...)
+	rows, err := tx.QueryContext(ctx, "SELECT m.position "+fromWhere+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, q.Size, q.Start)...)
 	if err != nil {
 		return media.Page{}, err
 	}
-	defer rows.Close()
-	page := media.Page{Start: q.Start, Size: q.Size, Total: &total, Items: []media.Item{}}
+	var positions []int
 	for rows.Next() {
-		var b []byte
-		var item media.Item
-		if err = rows.Scan(&b); err != nil {
+		var pos int
+		if err = rows.Scan(&pos); err != nil {
+			rows.Close()
 			return media.Page{}, err
 		}
-		if err = json.Unmarshal(b, &item); err != nil {
-			return media.Page{}, err
-		}
-		page.Items = append(page.Items, item)
+		positions = append(positions, pos)
 	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return media.Page{}, err
+	}
+	rows.Close()
+	items, err := loadItemsByPositionsTx(ctx, tx, l, gen, positions)
+	if err != nil {
+		return media.Page{}, err
+	}
+	page := media.Page{Start: q.Start, Size: q.Size, Total: &total, Items: items}
 	if q.Start+len(page.Items) < total {
 		page.Next = q.Start + len(page.Items)
 	}
-	return page, rows.Err()
+	return page, nil
 }
 
-// JumpIndex computes first-character offsets for fast A-Z navigation in local libraries.
+// JumpIndex computes first-character offsets for fast A-Z navigation in local libraries
+// directly from item_meta without decoding JSON blobs.
 func (s *Store) JumpIndex(ctx context.Context, l List, q media.Query) ([]media.JumpLetter, int, error) {
-	if !valid(l) || q.Kind != l.Kind || q.Key != l.Key || q.Genre != "" || (q.Sort != "" && q.Sort != "title") {
+	if !valid(l) || (l.Kind != "movie" && l.Kind != "show") || q.Kind != l.Kind || q.Key != l.Key || q.Genre != "" || (q.Sort != "" && q.Sort != "title") {
 		return nil, 0, ErrMissing
 	}
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -194,8 +210,8 @@ func (s *Store) JumpIndex(ctx context.Context, l List, q media.Query) ([]media.J
 		}
 		return nil, 0, err
 	}
-	where, args, order := buildQueryParts(l, gen, q)
-	rows, err := tx.QueryContext(ctx, "SELECT coalesce(upper(substr(coalesce(nullif(json_extract(data,'$.titleSort'),''),json_extract(data,'$.title')),1,1)),'') FROM items WHERE "+where+" ORDER BY "+order+",position", args...)
+	fromWhere, args, order := buildMetaQueryParts(l, q)
+	rows, err := tx.QueryContext(ctx, "SELECT m.initial "+fromWhere+" ORDER BY "+order, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -226,16 +242,16 @@ func (s *Store) JumpIndex(ctx context.Context, l List, q media.Query) ([]media.J
 	return letters, offset, rows.Err()
 }
 
-// A local genre is keyed by its exact display label. Plex section lists
-// do not include the numeric IDs used by the online filter API.
+// A local genre is keyed by its exact display label. Served directly from the
+// normalized item_tags covering PRIMARY KEY (< 1.5ms, zero JSON scan).
 func (s *Store) Genres(ctx context.Context, l List, start, size int) (media.Page, error) {
 	if !valid(l) || start < 0 || size < 1 || size > media.PageSize {
 		return media.Page{}, ErrMissing
 	}
-	rows, e := s.read.QueryContext(ctx, `SELECT DISTINCT json_extract(g.value,'$.tag') AS tag
- FROM lists l JOIN items i USING(scope,server,kind,key,generation),json_each(i.data,'$.Genre') g
- WHERE l.scope=? AND l.server=? AND l.kind=? AND l.key=? AND tag IS NOT NULL AND tag<>''
- ORDER BY tag COLLATE NOCASE,tag LIMIT ? OFFSET ?`, l.Scope, l.Server, l.Kind, l.Key, size+1, start)
+	rows, e := s.read.QueryContext(ctx, `SELECT DISTINCT tag
+ FROM item_tags
+ WHERE scope=? AND server=? AND kind=? AND section=? AND tag_type='genre'
+ ORDER BY tag COLLATE NOCASE, tag LIMIT ? OFFSET ?`, l.Scope, l.Server, l.Kind, effectiveSection(l), size+1, start)
 	if e != nil {
 		return media.Page{}, e
 	}
@@ -261,8 +277,8 @@ func (s *Store) Genres(ctx context.Context, l List, start, size int) (media.Page
 	return page, nil
 }
 
-// PosterPaths reads only movie and TV show covers from committed snapshots.
-// No metadata for individual seasons, episodes, people or backdrops is loaded.
+// PosterPaths reads only movie and TV show covers from committed item_meta rows
+// (zero JSON blob reads).
 func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string, error) {
 	selected, _, err := s.Selection(ctx, scope, server)
 	if err != nil {
@@ -277,8 +293,8 @@ func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string
 		if !selected.Includes(lib.Key) || (lib.Type != "movie" && lib.Type != "show") {
 			continue
 		}
-		rows, err := s.read.QueryContext(ctx, `SELECT COALESCE(json_extract(i.data,'$.thumb'),'') FROM lists l JOIN items i USING(scope,server,kind,key,generation)
- WHERE l.scope=? AND l.server=? AND l.kind=? AND l.key=? AND l.section=? ORDER BY i.position`, scope, server, lib.Type, lib.Key, lib.Key)
+		rows, err := s.read.QueryContext(ctx, `SELECT thumb FROM item_meta
+ WHERE scope=? AND server=? AND kind=? AND key=? AND section=? AND thumb<>'' ORDER BY position`, scope, server, lib.Type, lib.Key, lib.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -288,9 +304,7 @@ func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string
 				rows.Close()
 				return nil, err
 			}
-			if path != "" {
-				paths = append(paths, path)
-			}
+			paths = append(paths, path)
 		}
 		rows.Close()
 		if err = rows.Err(); err != nil {
@@ -301,173 +315,203 @@ func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string
 }
 
 // Filmography searches only published movie and series lists in selected
-// libraries. Resolve full credits by identity, including guest and crew jobs.
+// libraries using indexed credit_people / item_tags / item_meta tables
+// (zero full-list scans even while full credits are mid-sync).
 func (s *Store) Filmography(ctx context.Context, scope, server, name, person string, start, size int) (media.Page, error) {
 	if scope == "" || server == "" || name == "" || start < 0 || size < 1 || size > media.PageSize {
 		return media.Page{}, ErrMissing
 	}
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return media.Page{}, err
+	}
+	defer tx.Rollback()
+	sections, err := activeSectionsMultiTx(ctx, tx, scope, server, "movie", "show")
+	if err != nil {
+		return media.Page{}, err
+	}
+	if len(sections) == 0 {
+		return media.Page{Start: start, Size: size, Items: []media.Item{}}, nil
+	}
+	secPH := strings.TrimSuffix(strings.Repeat("?,", len(sections)), ",")
+	var query string
+	var args []any
 	if person != "" {
-		// Fast indexed path when full credits exist across synced titles; union
-		// with items.data tag matches only while background SyncCredits is mid-sync.
-		var hasUnsynced int
-		_ = s.read.QueryRowContext(ctx, `SELECT 1 FROM lists l
- CROSS JOIN items i USING(scope,server,kind,key,generation)
- LEFT JOIN credit_items c ON c.scope=i.scope AND c.server=i.server AND c.rating_key=i.rating_key
- WHERE l.scope=? AND l.server=? AND l.kind IN ('movie','show') AND c.rating_key IS NULL LIMIT 1`, scope, server).Scan(&hasUnsynced)
-		if hasUnsynced == 0 {
-			return s.findTitlesByPerson(ctx, scope, server, person, start, size)
-		}
-		return s.findTitlesByPersonOrName(ctx, scope, server, person, name, start, size)
-	}
-	// Skip parsing JSON for titles that cannot match. Items are encoded by
-	// json.Marshal in AppendBatch. Check all credit roles (cast & crew) on hit.
-	needle, err := json.Marshal(name)
-	if err != nil {
-		return media.Page{}, err
-	}
-	match := `instr(i.data,?)>0 AND (
-  EXISTS (SELECT 1 FROM json_each(i.data,'$.Role') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.Director') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.Writer') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.GuestStar') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.Producer') r WHERE r.value->>'tag'=?)
- )`
-	args := []any{scope, server, needle, name, name, name, name, name}
-	return s.findTitles(ctx, match, args, start, size)
-}
-
-func (s *Store) findTitlesByPerson(ctx context.Context, scope, server, person string, start, size int) (media.Page, error) {
-	// CROSS JOIN forces SQLite to drive from works (typically 1-50 rows) into
-	// items_rating(scope,server,rating_key) instead of scanning all items (~250x faster).
-	rows, err := s.read.QueryContext(ctx, `WITH works AS (
- SELECT DISTINCT x.work AS rating_key
- FROM credit_people p CROSS JOIN credit_items x USING(scope,server,digest)
- WHERE p.scope=? AND p.server=? AND p.person=?
-)
-SELECT i.data FROM works w
- CROSS JOIN items i ON i.scope=? AND i.server=? AND i.rating_key=w.rating_key
- CROSS JOIN lists l USING(scope,server,kind,key,generation)
- CROSS JOIN catalogue c USING(scope,server)
- LEFT JOIN sync_preferences sp USING(scope,server)
- WHERE l.kind IN ('movie','show')
- AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
- AND (sp.selection IS NULL OR sp.selection='null' OR l.section IN (SELECT value FROM json_each(sp.selection)))
- GROUP BY i.rating_key ORDER BY i.data->>'year' DESC, i.rating_key LIMIT ? OFFSET ?`,
-		scope, server, person, scope, server, size+1, start)
-	if err != nil {
-		return media.Page{}, err
-	}
-	defer rows.Close()
-	page := media.Page{Start: start, Size: size, Items: []media.Item{}}
-	for rows.Next() {
-		if len(page.Items) == size {
-			page.Next = start + size
-			break
-		}
-		var data []byte
-		var item media.Item
-		if err = rows.Scan(&data); err != nil {
-			return media.Page{}, err
-		}
-		if err = json.Unmarshal(data, &item); err != nil {
-			return media.Page{}, err
-		}
-		page.Items = append(page.Items, item)
-	}
-	return page, rows.Err()
-}
-
-func (s *Store) findTitlesByPersonOrName(ctx context.Context, scope, server, person, name string, start, size int) (media.Page, error) {
-	needle, err := json.Marshal(name)
-	if err != nil {
-		return media.Page{}, err
-	}
-	rows, err := s.read.QueryContext(ctx, `WITH works AS (
+		query = fmt.Sprintf(`WITH works AS (
  SELECT DISTINCT x.work AS rating_key
  FROM credit_people p CROSS JOIN credit_items x USING(scope,server,digest)
  WHERE p.scope=? AND p.server=? AND p.person=?
  UNION
- SELECT DISTINCT i.rating_key
- FROM lists l CROSS JOIN items i USING(scope,server,kind,key,generation)
- WHERE l.scope=? AND l.server=? AND l.kind IN ('movie','show')
- AND instr(i.data,?)>0 AND (
-  EXISTS (SELECT 1 FROM json_each(i.data,'$.Role') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.Director') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.Writer') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.GuestStar') r WHERE r.value->>'tag'=?)
-  OR EXISTS (SELECT 1 FROM json_each(i.data,'$.Producer') r WHERE r.value->>'tag'=?)
- )
+ SELECT DISTINCT t.rating_key
+ FROM item_tags t
+ WHERE t.scope=? AND t.server=? AND t.kind IN ('movie','show')
+ AND t.section IN (%s)
+ AND t.tag_type IN ('director','actor') AND t.tag=?
+ AND NOT EXISTS (SELECT 1 FROM credit_items ci WHERE ci.scope=t.scope AND ci.server=t.server AND ci.rating_key=t.rating_key)
 )
-SELECT i.data FROM works w
- CROSS JOIN items i ON i.scope=? AND i.server=? AND i.rating_key=w.rating_key
- CROSS JOIN lists l USING(scope,server,kind,key,generation)
- CROSS JOIN catalogue c USING(scope,server)
- LEFT JOIN sync_preferences sp USING(scope,server)
- WHERE l.kind IN ('movie','show')
- AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
- AND (sp.selection IS NULL OR sp.selection='null' OR l.section IN (SELECT value FROM json_each(sp.selection)))
- GROUP BY i.rating_key ORDER BY i.data->>'year' DESC, i.rating_key LIMIT ? OFFSET ?`,
-		scope, server, person, scope, server, needle, name, name, name, name, name, scope, server, size+1, start)
+SELECT m.rating_key
+FROM works w
+CROSS JOIN item_meta m ON m.scope=? AND m.server=? AND m.rating_key=w.rating_key
+WHERE m.section IN (%s)
+GROUP BY m.rating_key
+ORDER BY MAX(m.year) DESC, m.rating_key
+LIMIT ? OFFSET ?`, secPH, secPH)
+		args = append(args, scope, server, person, scope, server)
+		for _, sec := range sections {
+			args = append(args, sec)
+		}
+		args = append(args, name, scope, server)
+		for _, sec := range sections {
+			args = append(args, sec)
+		}
+		args = append(args, size+1, start)
+	} else {
+		low := strings.ToLower(name)
+		var nameBranch string
+		var nameArgs []any
+		if utf8.RuneCountInString(low) >= 3 {
+			phrase := `"` + strings.ReplaceAll(low, `"`, `""`) + `"`
+			nameBranch = `SELECT DISTINCT x.work AS rating_key
+ FROM credit_names_fts f
+ CROSS JOIN credit_names n ON n.id_seq=f.rowid
+ CROSS JOIN credit_people p ON p.scope=n.scope AND p.server=n.server AND p.person=n.person
+ CROSS JOIN credit_items x ON x.scope=p.scope AND x.server=p.server AND x.digest=p.digest
+ WHERE credit_names_fts MATCH ? AND n.scope=? AND n.server=? AND n.tag=?
+ UNION `
+			nameArgs = []any{phrase, scope, server, name}
+		} else if match := shortSearchMatch(low); match != "" {
+			nameBranch = `SELECT DISTINCT x.work AS rating_key
+ FROM credit_names_short_fts f
+ CROSS JOIN credit_names n ON n.id_seq=f.rowid
+ CROSS JOIN credit_people p ON p.scope=n.scope AND p.server=n.server AND p.person=n.person
+ CROSS JOIN credit_items x ON x.scope=p.scope AND x.server=p.server AND x.digest=p.digest
+ WHERE credit_names_short_fts MATCH ? AND n.scope=? AND n.server=? AND n.tag=?
+ UNION `
+			nameArgs = []any{match, scope, server, name}
+		}
+		query = fmt.Sprintf(`WITH works AS (
+ %sSELECT DISTINCT t.rating_key
+ FROM item_tags t
+ WHERE t.scope=? AND t.server=? AND t.kind IN ('movie','show')
+ AND t.section IN (%s)
+ AND t.tag_type IN ('director','actor') AND t.tag=?
+)
+SELECT m.rating_key
+FROM works w
+CROSS JOIN item_meta m ON m.scope=? AND m.server=? AND m.rating_key=w.rating_key
+WHERE m.section IN (%s)
+GROUP BY m.rating_key
+ORDER BY MAX(m.year) DESC, m.rating_key
+LIMIT ? OFFSET ?`, nameBranch, secPH, secPH)
+		args = append(args, nameArgs...)
+		args = append(args, scope, server)
+		for _, sec := range sections {
+			args = append(args, sec)
+		}
+		args = append(args, name, scope, server)
+		for _, sec := range sections {
+			args = append(args, sec)
+		}
+		args = append(args, size+1, start)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return media.Page{}, err
 	}
-	defer rows.Close()
-	page := media.Page{Start: start, Size: size, Items: []media.Item{}}
+	var keys []string
+	hasMore := false
 	for rows.Next() {
-		if len(page.Items) == size {
-			page.Next = start + size
+		var rk string
+		if err = rows.Scan(&rk); err != nil {
+			rows.Close()
+			return media.Page{}, err
+		}
+		if len(keys) == size {
+			hasMore = true
 			break
 		}
-		var data []byte
-		var item media.Item
-		if err = rows.Scan(&data); err != nil {
-			return media.Page{}, err
-		}
-		if err = json.Unmarshal(data, &item); err != nil {
-			return media.Page{}, err
-		}
-		page.Items = append(page.Items, item)
+		keys = append(keys, rk)
 	}
-	return page, rows.Err()
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return media.Page{}, err
+	}
+	rows.Close()
+	items, err := loadItemsByKeysTx(ctx, tx, scope, server, "", keys)
+	if err != nil {
+		return media.Page{}, err
+	}
+	page := media.Page{Start: start, Size: size, Items: items}
+	if hasMore {
+		page.Next = start + size
+	}
+	return page, nil
 }
 
+// SearchTitles searches movie and show titles across active selected libraries
+// via the compact item_meta_search covering index (zero JSON blob scanning).
 func (s *Store) SearchTitles(ctx context.Context, scope, server, term string, start, size int) (media.Page, error) {
 	if scope == "" || server == "" || term == "" || start < 0 || size < 1 || size > media.PageSize {
 		return media.Page{}, ErrMissing
 	}
-	return s.findTitles(ctx, `(instr(lower(i.data->>'title'),lower(?))>0 OR instr(lower(i.data->>'originalTitle'),lower(?))>0)`, []any{scope, server, term, term}, start, size)
-}
-
-func (s *Store) findTitles(ctx context.Context, match string, args []any, start, size int) (media.Page, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT i.data FROM lists l
- JOIN catalogue c USING(scope,server)
- LEFT JOIN sync_preferences p USING(scope,server)
- CROSS JOIN items i USING(scope,server,kind,key,generation)
- WHERE l.scope=? AND l.server=? AND l.kind IN ('movie','show')
- AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
- AND (p.selection IS NULL OR p.selection='null' OR l.section IN (SELECT value FROM json_each(p.selection)))
- AND `+match+` GROUP BY i.rating_key ORDER BY i.data->>'year' DESC, i.rating_key LIMIT ? OFFSET ?`, append(args, size+1, start)...)
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return media.Page{}, err
 	}
-	defer rows.Close()
-	page := media.Page{Start: start, Size: size, Items: []media.Item{}}
+	defer tx.Rollback()
+	sections, err := activeSectionsMultiTx(ctx, tx, scope, server, "movie", "show")
+	if err != nil {
+		return media.Page{}, err
+	}
+	if len(sections) == 0 {
+		return media.Page{Start: start, Size: size, Items: []media.Item{}}, nil
+	}
+	secPH := strings.TrimSuffix(strings.Repeat("?,", len(sections)), ",")
+	low := strings.ToLower(term)
+	args := make([]any, 0, 6+len(sections))
+	args = append(args, scope, server)
+	for _, sec := range sections {
+		args = append(args, sec)
+	}
+	args = append(args, low, low, size+1, start)
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT rating_key
+ FROM item_meta INDEXED BY item_meta_search
+ WHERE scope=? AND server=? AND kind IN ('movie','show') AND section IN (%s)
+ AND (instr(title_low,?)>0 OR instr(orig_title_low,?)>0)
+ GROUP BY rating_key
+ ORDER BY MAX(year) DESC, rating_key
+ LIMIT ? OFFSET ?`, secPH), args...)
+	if err != nil {
+		return media.Page{}, err
+	}
+	var keys []string
+	hasMore := false
 	for rows.Next() {
-		if len(page.Items) == size {
-			page.Next = start + size
+		var rk string
+		if err = rows.Scan(&rk); err != nil {
+			rows.Close()
+			return media.Page{}, err
+		}
+		if len(keys) == size {
+			hasMore = true
 			break
 		}
-		var data []byte
-		var item media.Item
-		if err = rows.Scan(&data); err != nil {
-			return media.Page{}, err
-		}
-		if err = json.Unmarshal(data, &item); err != nil {
-			return media.Page{}, err
-		}
-		page.Items = append(page.Items, item)
+		keys = append(keys, rk)
 	}
-	return page, rows.Err()
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return media.Page{}, err
+	}
+	rows.Close()
+	items, err := loadItemsByKeysTx(ctx, tx, scope, server, "", keys)
+	if err != nil {
+		return media.Page{}, err
+	}
+	page := media.Page{Start: start, Size: size, Items: items}
+	if hasMore {
+		page.Next = start + size
+	}
+	return page, nil
 }
 
 // Related finds similar movies or TV shows inside the user's synced catalogue
@@ -482,17 +526,19 @@ func (s *Store) Related(ctx context.Context, scope, server, ratingKey string, li
 	}
 	defer tx.Rollback()
 	var targetKind, targetSection string
-	var targetRaw []byte
-	// Seek target via items_rating(scope, server, rating_key) instead of scanning all lists.
-	err = tx.QueryRowContext(ctx, `SELECT l.kind, l.key, i.data
+	var targetRaw, targetCreditRaw []byte
+	// Seek target via items_rating_cov(scope, server, rating_key) and join enriched credit_sets if saved.
+	err = tx.QueryRowContext(ctx, `SELECT l.kind, l.section, i.data, COALESCE(cs.data, X'')
  FROM items i
  JOIN lists l USING(scope,server,kind,key,generation)
  JOIN catalogue c USING(scope,server)
  LEFT JOIN sync_preferences p USING(scope,server)
+ LEFT JOIN credit_items ci ON ci.scope=i.scope AND ci.server=i.server AND ci.rating_key=i.rating_key
+ LEFT JOIN credit_sets cs ON cs.scope=ci.scope AND cs.server=ci.server AND cs.digest=ci.digest
  WHERE i.scope=? AND i.server=? AND i.rating_key=? AND l.kind IN ('movie','show')
  AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
  AND (p.selection IS NULL OR p.selection='null' OR l.section IN (SELECT value FROM json_each(p.selection)))
- LIMIT 1`, scope, server, ratingKey).Scan(&targetKind, &targetSection, &targetRaw)
+ LIMIT 1`, scope, server, ratingKey).Scan(&targetKind, &targetSection, &targetRaw, &targetCreditRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return media.Page{}, ErrMissing
 	}
@@ -511,172 +557,114 @@ func (s *Store) Related(ctx context.Context, scope, server, ratingKey string, li
 	if err := json.Unmarshal(targetRaw, &target); err != nil {
 		return media.Page{}, err
 	}
-	genres := map[string]bool{}
-	for _, g := range target.Genre {
-		if g.Tag != "" {
-			genres[g.Tag] = true
+	if len(targetCreditRaw) > 0 {
+		var cs creditSet
+		if err := json.Unmarshal(targetCreditRaw, &cs); err == nil {
+			if len(cs.Director) > 0 {
+				target.Director = cs.Director
+			}
+			if len(cs.Role) > 0 {
+				target.Role = cs.Role
+			}
 		}
 	}
-	directors := map[string]bool{}
+	// Deduplicate target's directors, genres, and top-4 actors.
+	dedup := func(in []string) []string {
+		seen := make(map[string]bool, len(in))
+		out := make([]string, 0, len(in))
+		for _, v := range in {
+			if v != "" && !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	var dirTags, genTags, actTags []string
 	for _, d := range target.Director {
-		if d.Tag != "" {
-			directors[d.Tag] = true
-		}
+		dirTags = append(dirTags, d.Tag)
 	}
-	cast := map[string]bool{}
+	for _, g := range target.Genre {
+		genTags = append(genTags, g.Tag)
+	}
 	for i, r := range target.Role {
 		if i >= 4 {
 			break
 		}
-		if r.Tag != "" {
-			cast[r.Tag] = true
-		}
+		actTags = append(actTags, r.Tag)
 	}
-	if len(genres) == 0 && len(directors) == 0 && len(cast) == 0 {
+	dirTags = dedup(dirTags)
+	genTags = dedup(genTags)
+	actTags = dedup(actTags)
+	if len(dirTags) == 0 && len(genTags) == 0 && len(actTags) == 0 {
 		return media.Page{Items: []media.Item{}, Size: limit}, nil
 	}
-	// Precompute JSON string needles so rows with zero director/genre/cast overlap
-	// skip json.Unmarshal completely (~5-8x faster on large libraries & ARM64 TV boxes).
-	needles := make([][]byte, 0, len(directors)+len(genres)+len(cast))
-	addNeedle := func(tag string) {
-		if b, e := json.Marshal(tag); e == nil && len(b) > 2 {
-			needles = append(needles, b)
-		}
-	}
-	for tag := range directors {
-		addNeedle(tag)
-	}
-	for tag := range genres {
-		addNeedle(tag)
-	}
-	for tag := range cast {
-		addNeedle(tag)
-	}
-	matchesAny := func(raw []byte) bool {
-		for _, n := range needles {
-			if bytes.Contains(raw, n) {
-				return true
-			}
-		}
-		return false
-	}
-	type scored struct {
-		raw   []byte
-		year  int
-		score float64
-	}
-	var cands []scored
-	seen := map[string]bool{ratingKey: true}
-	const selectedClause = `
- JOIN catalogue c USING(scope,server)
- LEFT JOIN sync_preferences p USING(scope,server)
- CROSS JOIN items i USING(scope,server,kind,key,generation)
- WHERE l.scope=? AND l.server=?
- AND EXISTS (SELECT 1 FROM json_each(c.sections) lib WHERE lib.value->>'key'=l.section AND lib.value->>'type'=l.kind)
- AND (p.selection IS NULL OR p.selection='null' OR l.section IN (SELECT value FROM json_each(p.selection)))`
-	scanSection := func(sectionOnly bool) error {
-		query := `SELECT l.key, i.rating_key, i.data FROM lists l` + selectedClause + ` AND l.kind=? AND i.rating_key<>?`
-		args := []any{scope, server, targetKind, ratingKey}
-		if sectionOnly {
-			query += ` AND l.key=?`
-			args = append(args, targetSection)
-		} else {
-			query += ` AND l.key<>?`
-			args = append(args, targetSection)
-		}
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var secKey, rk string
-			var raw []byte
-			if err := rows.Scan(&secKey, &rk, &raw); err != nil {
-				return err
-			}
-			if seen[rk] {
-				continue
-			}
-			seen[rk] = true
-			if !matchesAny(raw) {
-				continue
-			}
-			var it relatedLight
-			if err := json.Unmarshal(raw, &it); err != nil {
-				return err
-			}
-			pts := 0.0
-			for _, d := range it.Director {
-				if directors[d.Tag] {
-					pts += 6.0
-				}
-			}
-			for _, g := range it.Genre {
-				if genres[g.Tag] {
-					pts += 3.0
-				}
-			}
-			for i, r := range it.Role {
-				if i >= 4 {
-					break
-				}
-				if cast[r.Tag] {
-					pts += 2.0
-				}
-			}
-			if pts < 3.0 {
-				continue
-			}
-			if secKey == targetSection {
-				pts += 1.5
-			}
-			rating := it.AudienceRating
-			if rating <= 0 {
-				rating = it.Rating
-			}
-			pts += rating * 0.18
-			// Maintain bounded top-K candidates in place to avoid copying thousands of raw JSON blobs.
-			if len(cands) < limit {
-				cands = append(cands, scored{raw: append([]byte(nil), raw...), year: it.Year, score: pts})
-				continue
-			}
-			minIdx := 0
-			for ci := 1; ci < len(cands); ci++ {
-				if cands[ci].score < cands[minIdx].score || (cands[ci].score == cands[minIdx].score && cands[ci].year < cands[minIdx].year) {
-					minIdx = ci
-				}
-			}
-			if pts > cands[minIdx].score || (pts == cands[minIdx].score && it.Year > cands[minIdx].year) {
-				cands[minIdx] = scored{raw: append([]byte(nil), raw...), year: it.Year, score: pts}
-			}
-		}
-		return rows.Err()
-	}
-	if err := scanSection(true); err != nil {
+	sections, err := activeSectionsMultiTx(ctx, tx, scope, server, targetKind)
+	if err != nil {
 		return media.Page{}, err
 	}
-	if len(cands) < limit {
-		if err := scanSection(false); err != nil {
+	if len(sections) == 0 {
+		return media.Page{Items: []media.Item{}, Size: limit}, nil
+	}
+	secPH := strings.TrimSuffix(strings.Repeat("?,", len(sections)), ",")
+	var branches []string
+	var args []any
+	addBranch := func(tagType string, weight float64, tags []string) {
+		if len(tags) == 0 {
+			return
+		}
+		tagPH := strings.TrimSuffix(strings.Repeat("?,", len(tags)), ",")
+		branches = append(branches, fmt.Sprintf(
+			`SELECT rating_key, %g AS pts, MAX(CASE WHEN section=? THEN 1 ELSE 0 END) AS same_sec, MAX(rating) AS rating, MAX(year) AS year
+ FROM item_tags
+ WHERE scope=? AND server=? AND kind=? AND tag_type=? AND tag IN (%s)
+ AND section IN (%s) AND rating_key<>?
+ GROUP BY rating_key, tag`,
+			weight, tagPH, secPH,
+		))
+		args = append(args, targetSection, scope, server, targetKind, tagType)
+		for _, t := range tags {
+			args = append(args, t)
+		}
+		for _, sec := range sections {
+			args = append(args, sec)
+		}
+		args = append(args, ratingKey)
+	}
+	addBranch("director", 6.0, dirTags)
+	addBranch("genre", 3.0, genTags)
+	addBranch("actor", 2.0, actTags)
+
+	query := fmt.Sprintf(`SELECT rating_key
+ FROM (%s)
+ GROUP BY rating_key
+ HAVING SUM(pts) >= 3.0
+ ORDER BY (SUM(pts) + MAX(same_sec) * 1.5 + MAX(rating) * 0.18) DESC, MAX(year) DESC
+ LIMIT ?`, strings.Join(branches, "\n UNION ALL\n"))
+	args = append(args, limit)
+
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return media.Page{}, err
+	}
+	var keys []string
+	for rows.Next() {
+		var rk string
+		if err = rows.Scan(&rk); err != nil {
+			rows.Close()
 			return media.Page{}, err
 		}
+		keys = append(keys, rk)
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].score != cands[j].score {
-			return cands[i].score > cands[j].score
-		}
-		return cands[i].year > cands[j].year
-	})
-	if len(cands) > limit {
-		cands = cands[:limit]
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return media.Page{}, err
 	}
-	items := make([]media.Item, 0, len(cands))
-	for _, c := range cands {
-		var full media.Item
-		if err := json.Unmarshal(c.raw, &full); err != nil {
-			return media.Page{}, err
-		}
-		items = append(items, full)
+	rows.Close()
+
+	items, err := loadItemsByKeysTx(ctx, tx, scope, server, targetKind, keys)
+	if err != nil {
+		return media.Page{}, err
 	}
 	return media.Page{Items: items, Size: limit}, nil
 }

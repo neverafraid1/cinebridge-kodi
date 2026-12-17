@@ -140,10 +140,6 @@ type Rating struct {
 	Type  string  `json:"type,omitempty"`
 }
 
-type GUID struct {
-	ID string `json:"id"`
-}
-
 type Tag struct {
 	Tag string `json:"tag"`
 }
@@ -247,7 +243,6 @@ type Item struct {
 	RatingKey             string      `json:"ratingKey"`
 	Type                  string      `json:"type"`
 	Title                 string      `json:"title"`
-	PlaylistType          string      `json:"playlistType,omitempty"`
 	Year                  int         `json:"year,omitempty"`
 	AddedAt               int64       `json:"addedAt,omitempty"`
 	UpdatedAt             int64       `json:"updatedAt,omitempty"`
@@ -274,19 +269,14 @@ type Item struct {
 	LastViewedAt          int64       `json:"lastViewedAt,omitempty"`
 	LeafCount             *FlexInt    `json:"leafCount,omitempty"`
 	ViewedLeafCount       *FlexInt    `json:"viewedLeafCount,omitempty"`
-	ChildCount            *FlexInt    `json:"childCount,omitempty"`
 	Thumb                 string      `json:"thumb,omitempty"`
 	ClearLogo             string      `json:"clearLogo,omitempty"`
-	Composite             string      `json:"composite,omitempty"`
 	Art                   string      `json:"art,omitempty"`
 	ParentThumb           string      `json:"parentThumb,omitempty"`
 	GrandparentThumb      string      `json:"grandparentThumb,omitempty"`
 	ParentArt             string      `json:"parentArt,omitempty"`
 	GrandparentArt        string      `json:"grandparentArt,omitempty"`
-	GUID                  string      `json:"guid,omitempty"`
-	GUIDs                 []GUID      `json:"Guid,omitempty"`
 	Genre                 []Tag       `json:"Genre,omitempty"`
-	Country               []Tag       `json:"Country,omitempty"`
 	Collection            []Tag       `json:"Collection,omitempty"`
 	Director              []Person    `json:"Director,omitempty"`
 	Writer                []Person    `json:"Writer,omitempty"`
@@ -298,6 +288,32 @@ type Item struct {
 
 func (i *Item) CreditGroups() [][]Person {
 	return [][]Person{i.Role, i.GuestStar, i.Director, i.Writer, i.Producer}
+}
+
+// MergeCredits overlays enriched cast, crew, ratings, and media specs onto a
+// cached catalogue item.
+func (i *Item) MergeCredits(full *Item) {
+	if full == nil {
+		return
+	}
+	i.FullCredits = true
+	i.Role = full.Role
+	i.GuestStar = full.GuestStar
+	i.Director = full.Director
+	i.Writer = full.Writer
+	i.Producer = full.Producer
+	if len(full.Ratings) > 0 {
+		i.Ratings = full.Ratings
+	}
+	if full.RatingImage != "" {
+		i.RatingImage = full.RatingImage
+	}
+	if full.AudienceRatingImage != "" {
+		i.AudienceRatingImage = full.AudienceRatingImage
+	}
+	if len(full.Media) > 0 {
+		i.Media = full.Media
+	}
 }
 
 func (item *Item) UnmarshalJSON(data []byte) error {

@@ -42,6 +42,8 @@ type Cache struct {
 	logoMu    sync.Mutex
 	logoInit  bool
 	logoUsed  int64
+	logoFiles map[string]string
+	hashes    sync.Map
 }
 
 func (c *Cache) logoCap() int64 {
@@ -55,71 +57,92 @@ func New(profile string) *Cache {
 	return &Cache{root: filepath.Join(profile, "posters"), logos: filepath.Join(profile, "logos")}
 }
 func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func (c *Cache) cachedHash(s string) string {
+	if v, ok := c.hashes.Load(s); ok {
+		return v.(string)
+	}
+	h := hash(s)
+	c.hashes.Store(s, h)
+	return h
+}
 func (c *Cache) folder(scope, server string) string {
-	return filepath.Join(c.root, hash(scope), hash(server))
+	return filepath.Join(c.root, c.cachedHash(scope), c.cachedHash(server))
 }
 func (c *Cache) Clear(scope string) error {
+	hScope := c.cachedHash(scope)
+	scopeDir := filepath.Join(c.logos, hScope)
 	c.logoMu.Lock()
 	c.logoInit = false
 	c.logoUsed = 0
+	c.logoFiles = nil
 	c.logoMu.Unlock()
-	return errors.Join(os.RemoveAll(filepath.Join(c.root, hash(scope))), os.RemoveAll(filepath.Join(c.logos, hash(scope))))
+	return errors.Join(os.RemoveAll(filepath.Join(c.root, hScope)), os.RemoveAll(scopeDir))
+}
+func isHex32(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		ch := id[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 func (c *Cache) logoBase(scope, server, id string) string {
-	if scope == "" || server == "" || len(id) != 32 {
+	if scope == "" || server == "" || !isHex32(id) {
 		return ""
 	}
-	if _, err := hex.DecodeString(id); err != nil {
-		return ""
-	}
-	return filepath.Join(c.logos, hash(scope), hash(server), id)
-}
-func (c *Cache) LogoPath(scope, server, id string) string {
-	base := c.logoBase(scope, server, id)
-	if base == "" {
-		return ""
-	}
-	return base + ".img"
+	return filepath.Join(c.logos, c.cachedHash(scope), c.cachedHash(server), strings.ToLower(id))
 }
 func (c *Cache) LogoFile(scope, server, id string) string {
 	base := c.logoBase(scope, server, id)
 	if base == "" {
 		return ""
 	}
-	for _, ext := range []string{".png", ".webp", ".jpg"} {
-		candidate := base + ext
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			return candidate
-		}
-	}
-	return ""
+	c.logoMu.Lock()
+	c.initLogoUsageLocked()
+	path := c.logoFiles[base]
+	c.logoMu.Unlock()
+	return path
 }
 func (c *Cache) initLogoUsageLocked() {
 	if c.logoInit {
 		return
 	}
 	var used int64
-	_ = filepath.WalkDir(c.logos, func(_ string, d fs.DirEntry, e error) error {
+	files := make(map[string]string, 256)
+	_ = filepath.WalkDir(c.logos, func(p string, d fs.DirEntry, e error) error {
 		if e != nil || d.IsDir() {
 			return nil
 		}
-		if info, ie := d.Info(); ie == nil {
+		ext := filepath.Ext(p)
+		if (ext == ".png" || ext == ".webp" || ext == ".jpg") && !strings.HasPrefix(d.Name(), ".partial-") {
+			if info, ie := d.Info(); ie == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				used += blocks(info.Size())
+				files[strings.TrimSuffix(p, ext)] = p
+			}
+		} else if info, ie := d.Info(); ie == nil {
 			used += blocks(info.Size())
 		}
 		return nil
 	})
 	c.logoUsed = used
+	c.logoFiles = files
 	c.logoInit = true
 }
 
 func (c *Cache) evictLogosLocked(needed int64) {
 	type logoEntry struct {
 		path  string
+		base  string
 		size  int64
 		mtime time.Time
 	}
 	var entries []logoEntry
 	var total int64
+	files := make(map[string]string, 256)
 	_ = filepath.WalkDir(c.logos, func(p string, d fs.DirEntry, e error) error {
 		if e != nil || d.IsDir() {
 			return nil
@@ -127,11 +150,17 @@ func (c *Cache) evictLogosLocked(needed int64) {
 		if info, ie := d.Info(); ie == nil {
 			sz := blocks(info.Size())
 			total += sz
-			entries = append(entries, logoEntry{path: p, size: sz, mtime: info.ModTime()})
+			ext := filepath.Ext(p)
+			base := strings.TrimSuffix(p, ext)
+			if (ext == ".png" || ext == ".webp" || ext == ".jpg") && !strings.HasPrefix(d.Name(), ".partial-") && info.Size() > 0 {
+				files[base] = p
+			}
+			entries = append(entries, logoEntry{path: p, base: base, size: sz, mtime: info.ModTime()})
 		}
 		return nil
 	})
 	c.logoUsed = total
+	c.logoFiles = files
 	c.logoInit = true
 	// Evict oldest files down to 7/8 of logoCap (or enough for needed) to avoid thrashing.
 	limit := c.logoCap()
@@ -151,6 +180,7 @@ func (c *Cache) evictLogosLocked(needed int64) {
 			break
 		}
 		if os.Remove(entry.path) == nil {
+			delete(c.logoFiles, entry.base)
 			c.logoUsed -= entry.size
 			if c.logoUsed < 0 {
 				c.logoUsed = 0
@@ -199,12 +229,6 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) (string, error) 
 	if info, se := os.Stat(target); se == nil && info.Mode().IsRegular() {
 		replacedBlocks += blocks(info.Size())
 	}
-	legacy := base + ".img"
-	var legacyBlocks int64
-	if info, se := os.Stat(legacy); se == nil && info.Mode().IsRegular() {
-		legacyBlocks = blocks(info.Size())
-		replacedBlocks += legacyBlocks
-	}
 	limit := c.logoCap()
 	delta := newBlocks - replacedBlocks
 	if delta > 0 && c.logoUsed+delta > limit {
@@ -232,25 +256,21 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) (string, error) 
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return "", err
 	}
-	removedLegacy := legacyBlocks > 0 && os.Remove(legacy) == nil
-	if removedLegacy {
-		c.logoUsed += newBlocks - replacedBlocks
-	} else {
-		c.logoUsed += newBlocks - (replacedBlocks - legacyBlocks)
+	if c.logoFiles == nil {
+		c.logoFiles = make(map[string]string, 16)
 	}
+	c.logoFiles[base] = target
+	c.logoUsed += newBlocks - replacedBlocks
 	if c.logoUsed < 0 {
 		c.logoUsed = 0
 	}
 	return target, nil
 }
 func (c *Cache) Path(scope, server, id string) string {
-	if scope == "" || server == "" || len(id) != 32 {
+	if scope == "" || server == "" || !isHex32(id) {
 		return ""
 	}
-	if _, err := hex.DecodeString(id); err != nil {
-		return ""
-	}
-	return filepath.Join(c.folder(scope, server), id+".jpg")
+	return filepath.Join(c.folder(scope, server), strings.ToLower(id)+".jpg")
 }
 
 // Only one producer runs at a time. Account for other servers too, and
@@ -258,6 +278,7 @@ func (c *Cache) Path(scope, server, id string) string {
 type Batch struct {
 	dir  string
 	used int64
+	Have map[string]bool
 }
 
 func blocks(n int64) int64 { return (n + 4095) / 4096 * 4096 }
@@ -265,7 +286,7 @@ func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string
 	if scope == "" || server == "" {
 		return nil, fs.ErrInvalid
 	}
-	b := &Batch{dir: c.folder(scope, server)}
+	b := &Batch{dir: c.folder(scope, server), Have: make(map[string]bool, len(keep))}
 	if err := os.MkdirAll(b.dir, 0700); err != nil {
 		return nil, err
 	}
@@ -292,6 +313,9 @@ func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string
 		info, e := d.Info()
 		if e != nil {
 			return e
+		}
+		if filepath.Dir(path) == b.dir && strings.HasSuffix(name, ".jpg") && info.Size() > 0 {
+			b.Have[strings.TrimSuffix(name, ".jpg")] = true
 		}
 		b.used += blocks(info.Size())
 		return nil

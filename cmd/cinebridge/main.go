@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
-	"github.com/neverafraid1/cinebridge-kodi/internal/plex"
 	"io"
 	"os"
 	"os/signal"
@@ -83,7 +82,7 @@ func run(ctx context.Context, dir string, output io.Writer) string {
 	if s.Token != "" {
 		return "saved"
 	}
-	token, err := plex.Link(ctx, s.ClientID, func(code string, ttl int) error {
+	token, err := linkProvider(ctx, s.providerKind(), s.ClientID, func(code string, ttl int) error {
 		return json.NewEncoder(output).Encode(map[string]any{"code": code, "seconds": ttl})
 	})
 	if errors.Is(err, media.ErrExpired) {
@@ -96,7 +95,7 @@ func run(ctx context.Context, dir string, output io.Writer) string {
 	if err != nil {
 		return "storage_error"
 	}
-	s.Provider = media.ProviderPlex
+	s.Provider = s.providerKind()
 	s.Token = token
 	if save(path, s) != nil {
 		return "storage_error"
@@ -105,21 +104,13 @@ func run(ctx context.Context, dir string, output io.Writer) string {
 }
 
 func main() {
-	if len(os.Args) < 3 {
+	if len(os.Args) != 3 || os.Args[1] != "serve" {
 		os.Exit(2)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if os.Args[1] == "serve" {
-		if err := serve(ctx, os.Args[2]); err != nil {
-			fmt.Fprintln(os.Stderr, "cinebridge serve:", err)
-			os.Exit(1)
-		}
-		return
+	if err := serve(ctx, os.Args[2]); err != nil {
+		fmt.Fprintln(os.Stderr, "cinebridge serve:", err)
+		os.Exit(1)
 	}
-	if os.Args[1] != "link" {
-		json.NewEncoder(os.Stdout).Encode(browse(ctx, os.Args[2], os.Args[1], os.Args[3:]))
-		return
-	}
-	json.NewEncoder(os.Stdout).Encode(map[string]string{"status": run(ctx, os.Args[2], os.Stdout)})
 }

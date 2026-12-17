@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -9,8 +10,10 @@ import (
 )
 
 type providerKey struct {
-	kind     string
-	clientID string
+	kind      string
+	clientID  string
+	serverURL string
+	userID    string
 }
 
 var (
@@ -25,7 +28,12 @@ var (
 // implement media.Provider.
 func openProvider(s session) (media.Provider, error) {
 	kind := s.providerKind()
-	key := providerKey{kind: kind, clientID: s.ClientID}
+	key := providerKey{
+		kind:      kind,
+		clientID:  s.ClientID,
+		serverURL: s.ServerURL,
+		userID:    s.UserID,
+	}
 	providerMu.Lock()
 	defer providerMu.Unlock()
 	if prov, ok := providerPool[key]; ok {
@@ -45,11 +53,18 @@ func openProvider(s session) (media.Provider, error) {
 	return prov, nil
 }
 
+func linkProvider(ctx context.Context, kind, clientID string, notify func(code string, ttl int) error) (string, error) {
+	switch kind {
+	case "", media.ProviderPlex:
+		return plex.Link(ctx, clientID, notify)
+	default:
+		return "", fmt.Errorf("unsupported media provider: %s", kind)
+	}
+}
+
 func closeProvidersLocked() {
 	for k, prov := range providerPool {
-		if closer, ok := prov.(interface{ CloseIdleConnections() }); ok {
-			closer.CloseIdleConnections()
-		}
+		prov.CloseIdleConnections()
 		delete(providerPool, k)
 	}
 }

@@ -12,6 +12,8 @@ import xbmcvfs
 MAX_SERIES = 200
 MAX_SEARCHES = 6
 
+_cached_addon_cls = None
+_cached_prefs_path = None
 _cache_path = None
 _cache_sig = None
 _cache_data = None
@@ -22,9 +24,15 @@ def _empty():
 
 
 def _prefs_path():
-    profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
+    global _cached_addon_cls, _cached_prefs_path
+    addon_cls = xbmcaddon.Addon
+    if addon_cls is _cached_addon_cls and _cached_prefs_path:
+        return _cached_prefs_path
+    profile = xbmcvfs.translatePath(addon_cls().getAddonInfo("profile"))
     os.makedirs(profile, mode=0o700, exist_ok=True)
-    return os.path.join(profile, "ui_prefs.json")
+    path = os.path.join(profile, "ui_prefs.json")
+    _cached_addon_cls, _cached_prefs_path = addon_cls, path
+    return path
 
 
 def _load():

@@ -1,4 +1,5 @@
 """Display metadata shared by the full-screen browser and Kodi lists."""
+from functools import lru_cache
 import unicodedata
 from i18n import tr
 
@@ -73,6 +74,59 @@ def badges(row, series):
             from_series = True
     return [{"icon": "pb-" + icon + ".png", "title": value, "series": from_series and not (key == "user" and own_user)}
             for key, (icon, value) in values.items()]
+
+
+def primary_rating(entry):
+    if not entry:
+        return ""
+    vals = scores(entry)
+    for key in ("imdb", "themoviedb"):
+        if key in vals:
+            return f"★ {vals[key][1]}"
+    val = entry.get("audienceRating") or entry.get("rating")
+    if val:
+        return f"★ {float(val):.1f}"
+    for key in ("audience", "critic"):
+        if key in vals:
+            return vals[key][1]
+    return ""
+
+
+def brief_specs(entry):
+    media = ((entry or {}).get("Media") or [None])[0]
+    if not media:
+        return []
+    tags = []
+    if (media.get("width") or 0) >= 3800 or (media.get("height") or 0) >= 2160:
+        tags.append("4K")
+    dr = dynamic_range(media)
+    if dr:
+        tags.append("DV" if dr == "Dolby Vision" else dr)
+    return tags
+
+
+def audio_only_format(media):
+    if not media:
+        return ""
+    acodec_raw = (media.get("audioCodec") or "").lower()
+    if not acodec_raw:
+        return ""
+    profile = (media.get("audioProfile") or "").strip().lower()
+    channels = media.get("audioChannels") or 0
+    kind = _detect_audio_kind(acodec_raw, profile, "")
+    fmt = {
+        "atmos": "Atmos", "truehd": "TrueHD", "dtsx": "DTS:X", "dtshdma": "DTS-HD MA",
+        "dts": "DTS", "eac3": "DD+", "ac3": "DD", "aac": "AAC",
+        "flac": "FLAC", "opus": "Opus", "pcm": "PCM", "lpcm": "PCM",
+    }.get(kind, acodec_raw.upper())
+    if kind == "atmos" and acodec_raw == "truehd":
+        fmt = "TrueHD Atmos"
+    elif kind == "atmos" and acodec_raw == "eac3":
+        fmt = "DD+ Atmos"
+    if kind in ("atmos", "dtshdma", "dtsx"):
+        return fmt
+    ch_str = "7.1" if channels >= 8 else ("5.1" if channels == 6 else ("2.0" if channels == 2 else ""))
+    return " ".join(x for x in (fmt, ch_str) if x)
 
 
 def dynamic_range(media):
@@ -327,6 +381,7 @@ def _tokenize_plot(text):
     return tokens
 
 
+@lru_cache(maxsize=256)
 def short_plot(text, max_units=56, max_lines=3):
     """Wrap plot text with CJK kinsoku and atomic ASCII tokens to prevent orphans."""
     text = " ".join((text or "").split())

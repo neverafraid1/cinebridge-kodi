@@ -54,8 +54,9 @@ class DirectEntryTests(unittest.TestCase):
             "prefs": types.SimpleNamespace(),
             "i18n": types.SimpleNamespace(tr=lambda s: s),
             "presentation": types.SimpleNamespace(
-                badges=Mock(), dynamic_range=Mock(), identity=Mock(), media_badges=Mock(),
-                media_info_sheet=Mock(), people=Mock(), person_initials=Mock(), quality=Mock(),
+                audio_only_format=Mock(), badges=Mock(), brief_specs=Mock(), dynamic_range=Mock(),
+                identity=Mock(), media_badges=Mock(), media_info_sheet=Mock(), people=Mock(),
+                person_initials=Mock(), primary_rating=Mock(), quality=Mock(),
                 remaining_text=Mock(), short_plot=Mock(), stream_label=Mock(), stream_row=Mock(),
                 version_label=Mock(), visual_width=Mock(),
             ),

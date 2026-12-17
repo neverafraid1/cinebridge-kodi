@@ -317,34 +317,6 @@ func (a API) Collections(ctx context.Context, s Server, kind, key string, start,
 	return c.page(q, headers)
 }
 
-// Playlists exposes video playlists and their video entries through fixed paths.
-func (a API) Playlists(ctx context.Context, s Server, kind, key string, start, size int) (Page, error) {
-	if start < 0 || start > 1<<31-1 || size < 1 || size > PageSize {
-		return Page{}, ErrUnavailable
-	}
-	var path, rowKind string
-	switch kind {
-	case "list":
-		if key != "0" {
-			return Page{}, ErrUnavailable
-		}
-		path, rowKind = "/playlists?playlistType=video", "playlist"
-	case "items":
-		if !validKey(key) {
-			return Page{}, ErrUnavailable
-		}
-		path, rowKind = "/playlists/"+key+"/items", "mixed"
-	default:
-		return Page{}, ErrUnavailable
-	}
-	q := Query{Kind: rowKind, Start: start, Size: size}
-	c, headers, err := a.media(ctx, s, path, &q)
-	if err != nil {
-		return Page{}, err
-	}
-	return c.page(q, headers)
-}
-
 func (c *container) page(q Query, headers http.Header) (Page, error) {
 	if c.Metadata == nil && (c.Size == nil || *c.Size != 0) {
 		return Page{}, ErrUnavailable
@@ -394,9 +366,6 @@ func (c *container) page(q Query, headers http.Header) (Page, error) {
 	for _, item := range rows {
 		mixedVideo := q.Kind == "mixed" && (item.Type == "movie" || item.Type == "show" || item.Type == "season" || item.Type == "episode")
 		allowed := item.Type == q.Kind || mixedVideo
-		if q.Kind == "playlist" && item.PlaylistType != "video" {
-			allowed = false
-		}
 		if allowed && validKey(item.RatingKey) && item.Title != "" {
 			p.Items = append(p.Items, item)
 		}

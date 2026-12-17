@@ -17,7 +17,6 @@ type Catalogue interface {
 	Genres(ctx context.Context, s Server, section string, start, size int) (Page, error)
 	Hub(ctx context.Context, s Server, hub, search string, start, size int) (Page, error)
 	Collections(ctx context.Context, s Server, kind, key string, start, size int) (Page, error)
-	Playlists(ctx context.Context, s Server, kind, key string, start, size int) (Page, error)
 	ItemDetails(ctx context.Context, s Server, key string) (Item, error)
 	Avatar(ctx context.Context, s Server, accountToken string) (io.ReadCloser, error)
 }
@@ -41,8 +40,16 @@ type Playback interface {
 // adapter (e.g. internal/plex, future internal/emby).
 type Provider interface {
 	Kind() string
+	CloseIdleConnections()
 	Catalogue
 	Playback
+}
+
+// FullPlaybackSource is an optional Provider capability returning both full
+// item metadata (credits, ratings, ClearLogo) and playback streams/extras in a
+// single server round-trip.
+type FullPlaybackSource interface {
+	FullPlaybackDetails(ctx context.Context, s Server, key string) (Item, PlaybackDetails, error)
 }
 
 // ChangeSource is an optional Provider capability for incremental delta sync.

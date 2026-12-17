@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -226,17 +227,24 @@ func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan
 // type-specific listing avoids one HTTP request for every show and season.
 func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope string, srv media.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
 	scans := make(map[string]*store.Scan, len(parents))
+	orderedKeys := make([]string, 0, len(parents))
 	for _, parent := range parents {
 		scan, err := db.Begin(ctx, store.List{Scope: scope, Server: srv.ClientIdentifier, Kind: kind, Key: parent.key, Section: section})
 		if err != nil {
 			return nil, err
 		}
 		scans[parent.key] = scan
+		orderedKeys = append(orderedKeys, parent.key)
+	}
+	sort.Strings(orderedKeys)
+	allScans := make([]*store.Scan, len(orderedKeys))
+	for i, k := range orderedKeys {
+		allScans[i] = scans[k]
 	}
 	success := false
 	defer func() {
 		if !success {
-			db.ClearUncommitted(context.Background())
+			_ = db.AbortBatch(context.Background(), allScans)
 		}
 	}()
 	start, size := 0, media.PageSize
@@ -283,10 +291,6 @@ func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope
 			return nil, errors.New("invalid bulk paging")
 		}
 		start, size = page.Next, page.Size
-	}
-	allScans := make([]*store.Scan, 0, len(scans))
-	for _, scan := range scans {
-		allScans = append(allScans, scan)
 	}
 	if err := db.FinishBatch(ctx, allScans); err != nil {
 		return nil, err

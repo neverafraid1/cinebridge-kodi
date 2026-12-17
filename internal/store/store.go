@@ -27,6 +27,7 @@ type Scan struct {
 	list       List
 	generation string
 	count      int
+	staged     []stagedItem
 }
 
 func Open(dir string) (*Store, error) {
@@ -52,22 +53,44 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	uri := (&url.URL{Scheme: "file", Path: absolute}).String()
-	db, err := sql.Open("sqlite", uri+"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(FAST)")
+	mmapPragma := ""
+	if ^uint(0)>>63 == 1 {
+		mmapPragma = "&_pragma=mmap_size(134217728)"
+	}
+	db, err := sql.Open("sqlite", uri+"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(FAST)&_pragma=journal_size_limit(16777216)"+mmapPragma)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
+	var hasItemMetaTbl, hasThumbCol int
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='item_meta'`).Scan(&hasItemMetaTbl)
+	if hasItemMetaTbl > 0 {
+		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('item_meta') WHERE name='thumb'`).Scan(&hasThumbCol)
+		if hasThumbCol == 0 {
+			if _, err = db.ExecContext(ctx, `DROP TABLE item_meta`); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+	}
 	schema := `PRAGMA journal_mode=WAL;
  PRAGMA synchronous=NORMAL;
  PRAGMA temp_store=MEMORY;
  PRAGMA cache_size=-16000;
+ PRAGMA journal_size_limit=16777216;
+ DROP TABLE IF EXISTS pending_scans;
+ DROP INDEX IF EXISTS lists_section;
+ DROP INDEX IF EXISTS items_rating;
+ DROP INDEX IF EXISTS credit_names_low;
+ DROP INDEX IF EXISTS item_meta_hub;
+ DROP INDEX IF EXISTS item_meta_sort_rating;
  CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
- CREATE INDEX IF NOT EXISTS lists_section ON lists(scope,server,kind,section);
- CREATE TABLE IF NOT EXISTS pending_scans (generation TEXT PRIMARY KEY);
+ CREATE INDEX IF NOT EXISTS lists_section_v2 ON lists(scope,server,section,kind);
+ CREATE TABLE IF NOT EXISTS pending_scan_lists (generation TEXT NOT NULL, scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(generation,scope,server,kind,key)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS items (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(scope,server,kind,key,generation,position));
- CREATE INDEX IF NOT EXISTS items_rating ON items(scope,server,rating_key);
+ CREATE INDEX IF NOT EXISTS items_rating_cov ON items(scope,server,rating_key,kind,key,generation);
  CREATE TABLE IF NOT EXISTS catalogue(scope TEXT NOT NULL, server TEXT NOT NULL, name TEXT NOT NULL, sections BLOB NOT NULL, PRIMARY KEY(scope,server));
  CREATE TABLE IF NOT EXISTS sync_preferences(scope TEXT NOT NULL,server TEXT NOT NULL,selection TEXT NOT NULL,PRIMARY KEY(scope,server));
  CREATE TABLE IF NOT EXISTS sync_sections (scope TEXT NOT NULL, server TEXT NOT NULL, section TEXT NOT NULL, marker TEXT NOT NULL, completed INTEGER NOT NULL, PRIMARY KEY(scope,server,section));
@@ -77,30 +100,41 @@ func Open(dir string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS credits_by_cast ON credit_items(scope,server,digest,work);
  CREATE TABLE IF NOT EXISTS credit_sets(scope TEXT, server TEXT, digest BLOB, data BLOB NOT NULL, PRIMARY KEY(scope,server,digest)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS credit_people(scope TEXT, server TEXT, person TEXT, digest BLOB, PRIMARY KEY(scope,server,person,digest)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS credit_names(id_seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, person TEXT NOT NULL, tag TEXT NOT NULL, tag_low TEXT NOT NULL, pid INTEGER NOT NULL DEFAULT 0, tag_key TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '', UNIQUE(scope,server,person));
+ CREATE VIRTUAL TABLE IF NOT EXISTS credit_names_fts USING fts5(tag_low, content='credit_names', content_rowid='id_seq', tokenize='trigram');
+ CREATE VIRTUAL TABLE IF NOT EXISTS credit_names_short_fts USING fts5(grams, content='', contentless_delete=1, detail='none', tokenize='unicode61');
+ CREATE TRIGGER IF NOT EXISTS credit_names_ai AFTER INSERT ON credit_names BEGIN INSERT INTO credit_names_fts(rowid, tag_low) VALUES (new.id_seq, new.tag_low); END;
+ CREATE TRIGGER IF NOT EXISTS credit_names_ad AFTER DELETE ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); END;
+ CREATE TRIGGER IF NOT EXISTS credit_names_au AFTER UPDATE OF tag_low ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); INSERT INTO credit_names_fts(rowid, tag_low) VALUES (new.id_seq, new.tag_low); END;
+ CREATE TABLE IF NOT EXISTS item_tags(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, section TEXT NOT NULL, tag_type TEXT NOT NULL, tag TEXT NOT NULL, rating_key TEXT NOT NULL, year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,section,tag_type,tag,rating_key)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS item_meta(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, section TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, title_sort TEXT NOT NULL DEFAULT '', title_low TEXT NOT NULL DEFAULT '', orig_title_low TEXT NOT NULL DEFAULT '', initial TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '', clear_logo TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, added_at INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0, in_progress INTEGER NOT NULL DEFAULT 0, is_uhd INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,key,position)) WITHOUT ROWID;
+ CREATE INDEX IF NOT EXISTS item_meta_rating ON item_meta(scope,server,rating_key,section,year);
+ CREATE INDEX IF NOT EXISTS item_meta_title ON item_meta(scope,server,kind,key,title_sort COLLATE NOCASE,position,watched,in_progress,is_uhd,initial);
+ CREATE INDEX IF NOT EXISTS item_meta_sort_rating_v2 ON item_meta(scope,server,kind,key,rating DESC,position,watched,in_progress,is_uhd,rating_key);
+ CREATE INDEX IF NOT EXISTS item_meta_sort_year ON item_meta(scope,server,kind,key,year DESC,position,watched,in_progress,is_uhd);
+ CREATE INDEX IF NOT EXISTS item_meta_sort_recent ON item_meta(scope,server,kind,key,added_at DESC,position,watched,in_progress,is_uhd);
+ CREATE INDEX IF NOT EXISTS item_meta_search ON item_meta(scope,server,kind,section,title_low,orig_title_low,rating_key,year);
  CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0);`
 	if _, err = db.ExecContext(ctx, schema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	// Only scan for orphaned staging rows if a previous write scan was interrupted.
-	var pending int
-	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM pending_scans`).Scan(&pending); err != nil {
+	if err = clearUncommittedDB(ctx, db); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if pending > 0 {
-		if _, err = db.ExecContext(ctx, `DELETE FROM items WHERE generation IN (SELECT generation FROM pending_scans) AND NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`); err != nil {
-			db.Close()
-			return nil, err
-		}
-		if _, err = db.ExecContext(ctx, `DELETE FROM pending_scans`); err != nil {
-			db.Close()
-			return nil, err
-		}
+	if err = backfillItemIndexes(ctx, db); err != nil {
+		db.Close()
+		return nil, err
 	}
+	if err = backfillCreditNames(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	_, _ = db.ExecContext(ctx, `PRAGMA optimize=0x10002`)
 	// One writer, bounded read-only snapshots. No reader queues behind a
 	// long catalogue import, even during list replacement.
-	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)")
+	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)"+mmapPragma)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -113,7 +147,10 @@ func Open(dir string) (*Store, error) {
 	}
 	return &Store{db: db, read: read}, nil
 }
-func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
+func (s *Store) Close() error {
+	_, _ = s.db.Exec(`PRAGMA optimize`)
+	return errors.Join(s.read.Close(), s.db.Close())
+}
 func valid(l List) bool {
 	return l.Scope != "" && l.Server != "" && (media.Query{Kind: l.Kind, Key: l.Key, Size: 1}).Valid()
 }
@@ -149,7 +186,7 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 		return err
 	}
 	defer stmt.Close()
-	mark, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO pending_scans(generation) VALUES(?)`)
+	mark, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO pending_scan_lists(generation,scope,server,kind,key) VALUES(?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -159,7 +196,8 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 		if scan == nil || !valid(scan.list) {
 			return errors.New("invalid scan")
 		}
-		if _, e := mark.ExecContext(ctx, scan.generation); e != nil {
+		l := scan.list
+		if _, e := mark.ExecContext(ctx, scan.generation, l.Scope, l.Server, l.Kind, l.Key); e != nil {
 			return e
 		}
 		for i, item := range batch.Items {
@@ -167,7 +205,6 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 			if e != nil {
 				return e
 			}
-			l := scan.list
 			if _, e = stmt.ExecContext(ctx, l.Scope, l.Server, l.Kind, l.Key, scan.generation, scan.count+i, item.RatingKey, data); e != nil {
 				return e
 			}
@@ -177,7 +214,16 @@ func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
 		return err
 	}
 	for _, batch := range batches {
-		batch.Scan.count += len(batch.Items)
+		scan := batch.Scan
+		if scan.list.Kind == "movie" || scan.list.Kind == "show" {
+			if scan.staged == nil {
+				scan.staged = make([]stagedItem, 0, len(batch.Items))
+			}
+			for i := range batch.Items {
+				scan.staged = append(scan.staged, stageFromMediaItem(scan.list.Kind, scan.count+i, &batch.Items[i]))
+			}
+		}
+		scan.count += len(batch.Items)
 	}
 	return nil
 }
@@ -211,7 +257,7 @@ func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
 			tx.Rollback()
 			return err
 		}
-		unmark, err := tx.PrepareContext(ctx, `DELETE FROM pending_scans WHERE generation=?`)
+		unmark, err := tx.PrepareContext(ctx, `DELETE FROM pending_scan_lists WHERE generation=?`)
 		if err != nil {
 			clean.Close()
 			upsert.Close()
@@ -227,6 +273,9 @@ func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
 				return errors.New("invalid scan")
 			}
 			l := scan.list
+			if l.Kind == "movie" || l.Kind == "show" {
+				l.Section = effectiveSection(l)
+			}
 			if _, err = upsert.ExecContext(ctx, l.Scope, l.Server, l.Kind, l.Key, scan.generation, scan.count, now, l.Section); err != nil {
 				unmark.Close()
 				clean.Close()
@@ -248,6 +297,20 @@ func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
 				tx.Rollback()
 				return err
 			}
+			if l.Kind == "movie" || l.Kind == "show" {
+				staged := scan.staged
+				if staged == nil {
+					staged = []stagedItem{}
+				}
+				if err = indexListTx(ctx, tx, l, scan.generation, staged); err != nil {
+					unmark.Close()
+					clean.Close()
+					upsert.Close()
+					tx.Rollback()
+					return err
+				}
+				scan.staged = nil
+			}
 		}
 		unmark.Close()
 		clean.Close()
@@ -262,17 +325,40 @@ func (s *Store) Abort(ctx context.Context, scan *Scan) error {
 	if scan == nil {
 		return nil
 	}
-	l := scan.list
+	return s.AbortBatch(ctx, []*Scan{scan})
+}
+
+func (s *Store) AbortBatch(ctx context.Context, scans []*Scan) error {
+	if len(scans) == 0 {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`, l.Scope, l.Server, l.Kind, l.Key, scan.generation); err != nil {
+	delItems, err := tx.PrepareContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`)
+	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_scans WHERE generation=?`, scan.generation); err != nil {
+	defer delItems.Close()
+	delPending, err := tx.PrepareContext(ctx, `DELETE FROM pending_scan_lists WHERE generation=?`)
+	if err != nil {
 		return err
+	}
+	defer delPending.Close()
+	for _, scan := range scans {
+		if scan == nil {
+			continue
+		}
+		l := scan.list
+		if _, err = delItems.ExecContext(ctx, l.Scope, l.Server, l.Kind, l.Key, scan.generation); err != nil {
+			return err
+		}
+		if _, err = delPending.ExecContext(ctx, scan.generation); err != nil {
+			return err
+		}
+		scan.staged = nil
 	}
 	return tx.Commit()
 }
@@ -348,7 +434,10 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"credit_people", "credit_items", "credit_sets", "items", "lists", "catalogue", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM credit_names_short_fts WHERE rowid IN (SELECT id_seq FROM credit_names WHERE scope=?)`, scope); err != nil {
+		return err
+	}
+	for _, table := range []string{"credit_names", "credit_people", "credit_items", "credit_sets", "item_meta", "item_tags", "pending_scan_lists", "items", "lists", "catalogue", "outbox", "sync_preferences", "sync_sections", "sync_delta"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope=?", scope); err != nil {
 			return err
 		}
@@ -463,6 +552,16 @@ func (s *Store) FinishSection(ctx context.Context, scope, server, section, marke
 				delItems.Close()
 				return err
 			}
+			if lk.Kind == "movie" || lk.Kind == "show" {
+				if _, err = tx.ExecContext(ctx, `DELETE FROM item_meta WHERE scope=? AND server=? AND kind=? AND key=?`, scope, server, lk.Kind, lk.Key); err != nil {
+					delItems.Close()
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `DELETE FROM item_tags WHERE scope=? AND server=? AND kind=? AND section=? AND NOT EXISTS (SELECT 1 FROM current_scan cs WHERE cs.kind=?)`, scope, server, lk.Kind, section, lk.Kind); err != nil {
+					delItems.Close()
+					return err
+				}
+			}
 		}
 		delItems.Close()
 	}
@@ -479,7 +578,7 @@ func (s *Store) FinishSection(ctx context.Context, scope, server, section, marke
 }
 
 func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]progress.Record, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict  , COALESCE((SELECT json_extract(items.data,'$.title') FROM items JOIN lists ON lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation WHERE items.scope=outbox.scope AND items.server=outbox.server AND items.rating_key=outbox.key LIMIT 1),'') FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
+	rows, err := s.read.QueryContext(ctx, `SELECT id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict FROM outbox WHERE scope=? AND server=? ORDER BY rowid`, scope, server)
 	if err != nil {
 		return nil, err
 	}
@@ -488,13 +587,18 @@ func (s *Store) PendingForScope(ctx context.Context, scope, server string) ([]pr
 	for rows.Next() {
 		var r progress.Record
 		var conflict int
-		if err = rows.Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &r.Title); err != nil {
+		if err = rows.Scan(&r.ID, &r.Scope, &r.Server, &r.Key, &r.State, &r.Seq, &r.Offset, &r.Duration, &r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict); err != nil {
 			return nil, err
 		}
 		r.Conflict = conflict != 0
 		records = append(records, r)
 	}
 	return records, rows.Err()
+}
+
+func (s *Store) ClearOutboxKey(ctx context.Context, scope, server, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM outbox WHERE scope=? AND server=? AND key=?`, scope, server, key)
+	return err
 }
 
 // UpdateWatchState updates all cached appearances of an item without replacing
@@ -508,8 +612,8 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 	defer tx.Rollback()
 	var delta int
 	var parentKey, grandparentKey string
-	if err = updateItemsTx(ctx, tx, scope, server, key, func(item *media.Item) {
-		if item.Type == "episode" && delta == 0 {
+	if err = updateItemsTx(ctx, tx, scope, server, key, false, func(item *media.Item, isActive bool) {
+		if isActive && item.Type == "episode" && delta == 0 {
 			wasWatched := item.ViewCount > 0
 			nowWatched := state.Count > 0
 			if wasWatched != nowWatched {
@@ -533,7 +637,7 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 			if ancestorKey == "" {
 				return nil
 			}
-			return updateItemsTx(ctx, tx, scope, server, ancestorKey, func(anc *media.Item) {
+			return updateItemsTx(ctx, tx, scope, server, ancestorKey, true, func(anc *media.Item, _ bool) {
 				if anc.ViewedLeafCount == nil && anc.LeafCount == nil {
 					return
 				}
@@ -567,37 +671,40 @@ func (s *Store) UpdateUserRating(ctx context.Context, scope, server, key string,
 	if rating < -1 || rating > 10 {
 		return errors.New("invalid rating")
 	}
-	return s.updateItems(ctx, scope, server, key, func(item *media.Item) {
+	return s.updateItems(ctx, scope, server, key, func(item *media.Item, _ bool) {
 		item.UserRating = float64(max(0, rating))
 	})
 }
 
-func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*media.Item)) error {
+func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*media.Item, bool)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = updateItemsTx(ctx, tx, scope, server, key, change); err != nil {
+	if err = updateItemsTx(ctx, tx, scope, server, key, false, change); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, change func(*media.Item)) error {
-	rows, err := tx.QueryContext(ctx, `SELECT kind,key,generation,position,data FROM items WHERE scope=? AND server=? AND rating_key=?`, scope, server, key)
+func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, activeOnly bool, change func(*media.Item, bool)) error {
+	rows, err := tx.QueryContext(ctx, `SELECT i.kind, i.key, i.generation, i.position, i.data, COALESCE(l.generation,'')
+ FROM items i
+ LEFT JOIN lists l ON l.scope=i.scope AND l.server=i.server AND l.kind=i.kind AND l.key=i.key
+ WHERE i.scope=? AND i.server=? AND i.rating_key=?`, scope, server, key)
 	if err != nil {
 		return err
 	}
 	type row struct {
-		kind, key, generation string
-		position              int
-		data                  []byte
+		kind, key, generation, activeGen string
+		position                         int
+		data                             []byte
 	}
 	var records []row
 	for rows.Next() {
 		var r row
-		if err = rows.Scan(&r.kind, &r.key, &r.generation, &r.position, &r.data); err != nil {
+		if err = rows.Scan(&r.kind, &r.key, &r.generation, &r.position, &r.data, &r.activeGen); err != nil {
 			rows.Close()
 			return err
 		}
@@ -609,11 +716,15 @@ func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, c
 	}
 	rows.Close()
 	for _, r := range records {
+		isActive := r.activeGen != "" && r.generation == r.activeGen
+		if activeOnly && !isActive {
+			continue
+		}
 		var item media.Item
 		if err = json.Unmarshal(r.data, &item); err != nil {
 			return err
 		}
-		change(&item)
+		change(&item, isActive)
 		b, e := json.Marshal(item)
 		if e != nil {
 			return e
@@ -621,36 +732,67 @@ func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, c
 		if _, e = tx.ExecContext(ctx, `UPDATE items SET data=? WHERE scope=? AND server=? AND kind=? AND key=? AND generation=? AND position=?`, b, scope, server, r.kind, r.key, r.generation, r.position); e != nil {
 			return e
 		}
+		if isActive && (r.kind == "movie" || r.kind == "show") {
+			watched, inProgress := watchFlags(r.kind, item.ViewCount, item.ViewOffset, item.LeafCount, item.ViewedLeafCount)
+			if _, e = tx.ExecContext(ctx, `UPDATE item_meta SET watched=?, in_progress=? WHERE scope=? AND server=? AND kind=? AND key=? AND position=? AND rating_key=?`, watched, inProgress, scope, server, r.kind, r.key, r.position, key); e != nil {
+				return e
+			}
+		}
 	}
 	return nil
 }
 
 func (s *Store) ClearUncommitted(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM items WHERE generation IN (SELECT generation FROM pending_scans) AND NOT EXISTS (SELECT 1 FROM lists WHERE lists.scope=items.scope AND lists.server=items.server AND lists.kind=items.kind AND lists.key=items.key AND lists.generation=items.generation)`); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_scans`); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return clearUncommittedDB(ctx, s.db)
 }
 
-// ForceSync clears only change markers, keeping the last complete catalogue readable.
-func (s *Store) ForceSync(ctx context.Context, scope, server string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+func clearUncommittedDB(ctx context.Context, db *sql.DB) error {
+	var hasNew int
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pending_scan_lists LIMIT 1)`).Scan(&hasNew); err != nil {
+		return err
+	}
+	if hasNew == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sync_sections WHERE scope=? AND server=?`, scope, server); err != nil {
+	rows, err := tx.QueryContext(ctx, `SELECT p.generation, p.scope, p.server, p.kind, p.key FROM pending_scan_lists p
+ WHERE NOT EXISTS (SELECT 1 FROM lists l WHERE l.scope=p.scope AND l.server=p.server AND l.kind=p.kind AND l.key=p.key AND l.generation=p.generation)`)
+	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sync_delta WHERE scope=? AND server=?`, scope, server); err != nil {
+	type orphan struct{ gen, scope, server, kind, key string }
+	var orphans []orphan
+	for rows.Next() {
+		var o orphan
+		if err = rows.Scan(&o.gen, &o.scope, &o.server, &o.kind, &o.key); err != nil {
+			rows.Close()
+			return err
+		}
+		orphans = append(orphans, o)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(orphans) > 0 {
+		del, err := tx.PrepareContext(ctx, `DELETE FROM items WHERE scope=? AND server=? AND kind=? AND key=? AND generation=?`)
+		if err != nil {
+			return err
+		}
+		for _, o := range orphans {
+			if _, err = del.ExecContext(ctx, o.scope, o.server, o.kind, o.key, o.gen); err != nil {
+				del.Close()
+				return err
+			}
+		}
+		del.Close()
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_scan_lists`); err != nil {
 		return err
 	}
 	return tx.Commit()

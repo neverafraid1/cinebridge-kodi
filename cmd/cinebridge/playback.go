@@ -54,7 +54,7 @@ func (a localImages) OpenImage(ctx context.Context, srv media.Server, path, meth
 	}
 	return nil, media.ErrUnavailable
 }
-func (p *player) artwork(dir string, s session, prov media.Provider) imageSource {
+func (p *player) artwork(dir string, s session, prov media.Provider) localImages {
 	return localImages{browseAPI{Provider: prov, cache: p.discovery, scope: s.Scope}, dir}
 }
 
@@ -113,6 +113,7 @@ type player struct {
 
 	imageCtx    context.Context
 	imageCancel context.CancelFunc
+	bgWrites    sync.WaitGroup
 	mu          sync.Mutex
 	sessions    map[string]*playbackSession
 	listener    net.Listener
@@ -185,11 +186,34 @@ func (p *player) clear() {
 }
 func (p *player) clearImages() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.imageCancel()
+	p.mu.Unlock()
+	p.bgWrites.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.imageCtx, p.imageCancel = context.WithCancel(context.Background())
 	p.order.Init()
 	p.images = map[string]imageSession{}
+}
+
+func (p *player) saveCreditsAsync(scope, serverID string, it media.Item) {
+	if p.db == nil || scope == "" || serverID == "" || it.RatingKey == "" {
+		return
+	}
+	p.mu.Lock()
+	bgCtx := p.imageCtx
+	if bgCtx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.bgWrites.Add(1)
+	p.mu.Unlock()
+	go func(row media.Item) {
+		defer p.bgWrites.Done()
+		c, stop := context.WithTimeout(bgCtx, 5*time.Second)
+		defer stop()
+		_ = p.db.SaveCredits(c, scope, serverID, []media.Item{row})
+	}(it)
 }
 
 // Caller holds p.mu.
@@ -248,7 +272,7 @@ func (p *player) imageKind(scope string, api imageSource, s media.Server, path s
 }
 
 // decoratePage proxies all artwork paths on a page using a single batched
-// ClearLogo lookup instead of per-item N+1 SQLite queries.
+// ClearLogo lookup, a single mutex lock, and per-page URL memoization.
 func (p *player) decoratePage(ctx context.Context, scope string, api imageSource, s media.Server, page *media.Page) {
 	if page == nil {
 		return
@@ -271,6 +295,80 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 	if len(parentKeys) > 0 && p.db != nil {
 		logos, _ = p.db.ClearLogos(ctx, scope, s.ClientIdentifier, parentKeys)
 	}
+	if api == nil || scope == "" || s.ClientIdentifier == "" {
+		return
+	}
+	mac := hmac.New(sha256.New, []byte(scope))
+	prefix := s.ClientIdentifier + "\x00"
+	idFor := func(path string) string {
+		if path == "" || strings.HasPrefix(path, "http://127.0.0.1:") || !api.ValidImagePath(path) {
+			return ""
+		}
+		mac.Reset()
+		mac.Write([]byte(prefix))
+		mac.Write([]byte(path))
+		var sum [32]byte
+		return fmt.Sprintf("%x", mac.Sum(sum[:0])[:16])
+	}
+
+	now := time.Now()
+	exp := now.Add(24 * time.Hour)
+	baseURL := "http://" + p.listener.Addr().String() + "/image/"
+	type memoKey struct {
+		path string
+		kind media.ImageKind
+	}
+	memo := make(map[memoKey]string, 64)
+
+	p.mu.Lock()
+	imgCtx := p.imageCtx
+	registerLocked := func(path string, kind media.ImageKind) string {
+		if path == "" {
+			return ""
+		}
+		if strings.HasPrefix(path, "http://127.0.0.1:") {
+			return path
+		}
+		mk := memoKey{path: path, kind: kind}
+		if cached, ok := memo[mk]; ok {
+			return cached
+		}
+		if kind == media.ImageLogo && (strings.HasPrefix(path, "/") && (strings.HasSuffix(path, ".png") || strings.HasSuffix(path, ".webp") || strings.HasSuffix(path, ".jpg"))) {
+			// Already a local cached logo file path (e.g. item.ClearLogo = localLogo).
+			if !api.ValidImagePath(path) {
+				memo[mk] = path
+				return path
+			}
+		}
+		id := idFor(path)
+		if id == "" {
+			memo[mk] = ""
+			return ""
+		}
+		if kind == media.ImageLogo {
+			if local := p.posters.LogoFile(scope, s.ClientIdentifier, id); local != "" {
+				memo[mk] = local
+				return local
+			}
+		}
+		if img, ok := p.images[id]; ok && now.After(img.expires) {
+			p.dropImage(id)
+		}
+		node := p.images[id].node
+		if node == nil {
+			if len(p.images) >= 20000 {
+				p.dropImage(p.order.Front().Value.(string))
+			}
+			node = p.order.PushBack(id)
+		} else {
+			p.order.MoveToBack(node)
+		}
+		p.images[id] = imageSession{scope: scope, node: node, server: s, api: api, path: path, kind: kind, expires: exp, ctx: imgCtx}
+		u := baseURL + id
+		memo[mk] = u
+		return u
+	}
+
 	for i := range page.Items {
 		item := &page.Items[i]
 		if item.ClearLogo == "" && len(logos) > 0 {
@@ -284,23 +382,23 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 				item.ClearLogo = logos[parentKey]
 			}
 		}
-		item.Thumb = p.imageKind(scope, api, s, item.Thumb, media.ImagePoster)
-		item.ClearLogo = p.logoURL(scope, api, s, item.ClearLogo)
-		item.Composite = p.imageKind(scope, api, s, item.Composite, media.ImagePoster)
-		item.Art = p.imageKind(scope, api, s, item.Art, media.ImageBackdrop)
-		item.ParentThumb = p.imageKind(scope, api, s, item.ParentThumb, media.ImagePoster)
-		item.GrandparentThumb = p.imageKind(scope, api, s, item.GrandparentThumb, media.ImagePoster)
-		item.ParentArt = p.imageKind(scope, api, s, item.ParentArt, media.ImageBackdrop)
-		item.GrandparentArt = p.imageKind(scope, api, s, item.GrandparentArt, media.ImageBackdrop)
+		item.Thumb = registerLocked(item.Thumb, media.ImagePoster)
+		item.ClearLogo = registerLocked(item.ClearLogo, media.ImageLogo)
+		item.Art = registerLocked(item.Art, media.ImageBackdrop)
+		item.ParentThumb = registerLocked(item.ParentThumb, media.ImagePoster)
+		item.GrandparentThumb = registerLocked(item.GrandparentThumb, media.ImagePoster)
+		item.ParentArt = registerLocked(item.ParentArt, media.ImageBackdrop)
+		item.GrandparentArt = registerLocked(item.GrandparentArt, media.ImageBackdrop)
 		for _, group := range item.CreditGroups() {
 			for j := range group {
-				group[j].Thumb = p.imageKind(scope, api, s, group[j].Thumb, media.ImageCast)
+				group[j].Thumb = registerLocked(group[j].Thumb, media.ImageCast)
 			}
 		}
 	}
 	for i := range page.People {
-		page.People[i].Thumb = p.imageKind(scope, api, s, page.People[i].Thumb, media.ImageCast)
+		page.People[i].Thumb = registerLocked(page.People[i].Thumb, media.ImageCast)
 	}
+	p.mu.Unlock()
 }
 func (p *player) close() { p.clear(); p.clearImages(); p.server.Close() }
 func (p *player) add(parent context.Context, api mediaSource, s media.Server, part, key, scope string, details media.PlaybackDetails, subtitles []media.Subtitle) (string, string, error) {
@@ -389,21 +487,19 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Connection", "close")
 		}
 		if image.kind == media.ImageLogo {
-			diskPath := p.posters.LogoFile(image.scope, image.server.ClientIdentifier, id)
-			if diskPath == "" {
-				diskPath = p.posters.LogoPath(image.scope, image.server.ClientIdentifier, id)
-			}
-			if file, err := os.Open(diskPath); err == nil {
-				defer file.Close()
-				if info, e := file.Stat(); e == nil && info.Mode().IsRegular() && info.Size() > 0 {
-					var head [512]byte
-					n, _ := file.Read(head[:])
-					_, _ = file.Seek(0, io.SeekStart)
-					w.Header().Set("Content-Type", http.DetectContentType(head[:n]))
-					w.Header().Set("X-Content-Type-Options", "nosniff")
-					w.Header().Set("Cache-Control", "private, max-age=86400")
-					http.ServeContent(w, r, filepath.Base(diskPath), info.ModTime(), file)
-					return
+			if diskPath := p.posters.LogoFile(image.scope, image.server.ClientIdentifier, id); diskPath != "" {
+				if file, err := os.Open(diskPath); err == nil {
+					defer file.Close()
+					if info, e := file.Stat(); e == nil && info.Mode().IsRegular() && info.Size() > 0 {
+						var head [512]byte
+						n, _ := file.Read(head[:])
+						_, _ = file.Seek(0, io.SeekStart)
+						w.Header().Set("Content-Type", http.DetectContentType(head[:n]))
+						w.Header().Set("X-Content-Type-Options", "nosniff")
+						w.Header().Set("Cache-Control", "private, max-age=86400")
+						http.ServeContent(w, r, filepath.Base(diskPath), info.ModTime(), file)
+						return
+					}
 				}
 			}
 			if r.Method == "GET" {
@@ -623,9 +719,6 @@ func (p *player) playingItem(scope, server, key string) bool {
 	return false
 }
 
-func comparisonID(r progress.Record, remote media.PlaybackDetails) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%d/%d/%d", r.ID, r.Seq, r.Offset, remote.ViewOffset, remote.ViewCount, remote.LastViewedAt))))
-}
 func (p *player) command(ctx context.Context, dir string, request serviceRequest) any {
 	s, err := readSession(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -648,17 +741,6 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 			} else {
 				return map[string]any{"status": "invalid"}
 			}
-		}
-	case "progress_resolve":
-		if len(request.Args) > 0 {
-			r, e := p.db.Pending(ctx, request.Args[0])
-			if errors.Is(e, store.ErrMissing) {
-				return map[string]any{"status": "invalid"}
-			}
-			if e != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-			key = r.Key
 		}
 	}
 	if key != "" {
@@ -708,19 +790,11 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 		if p.playingItem(s.Scope, s.LastServer, request.Args[1]) {
 			return map[string]any{"status": "busy"}
 		}
-		pending, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
-		if e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		for _, r := range pending {
-			if r.Key == request.Args[1] {
-				if p.db.Conflict(ctx, r.ID) != nil {
-					return map[string]any{"status": "storage_error"}
-				}
-			}
-		}
 		if e = api.MarkWatched(ctx, srv, request.Args[1], request.Args[2] == "watched"); e != nil {
 			return map[string]any{"status": statusFor(e)}
+		}
+		if p.db.ClearOutboxKey(ctx, s.Scope, s.LastServer, request.Args[1]) != nil {
+			return map[string]any{"status": "storage_error"}
 		}
 		item, e := api.ItemDetails(ctx, srv, request.Args[1])
 		if e != nil || p.db.UpdateWatchState(ctx, s.Scope, s.LastServer, item.RatingKey, progress.Snapshot{Offset: item.ViewOffset, Count: item.ViewCount, LastViewed: item.LastViewedAt}) != nil {
@@ -750,7 +824,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 				page := media.Page{Items: []media.Item{item}}
 				p.decoratePage(ctx, s.Scope, p.artwork(dir, s, prov), media.Server{Provider: s.providerKind(), ClientIdentifier: s.LastServer}, &page)
 				return map[string]any{"status": "item_details", "item": page.Items[0]}
-			} else if e != store.ErrMissing {
+			} else if !errors.Is(e, store.ErrMissing) {
 				return map[string]any{"status": "storage_error"}
 			}
 		}
@@ -795,7 +869,7 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 				if parent, err := api.ItemDetails(ctx, srv, d.GrandparentRatingKey); err == nil {
 					logo = parent.ClearLogo
 					if p.db != nil && parent.RatingKey != "" {
-						_ = p.db.SaveCredits(ctx, s.Scope, s.LastServer, []media.Item{parent})
+						p.saveCreditsAsync(s.Scope, s.LastServer, parent)
 					}
 				}
 			}
@@ -944,86 +1018,6 @@ func (p *player) command(ctx context.Context, dir string, request serviceRequest
 			return map[string]any{"status": "storage_error"}
 		}
 		return map[string]any{"status": "ok"}
-	}
-	if request.Action == "progress_compare" {
-		if len(request.Args) != 1 {
-			return map[string]any{"status": "invalid"}
-		}
-		r, e := p.db.Pending(ctx, request.Args[0])
-		if errors.Is(e, store.ErrMissing) {
-			return map[string]any{"status": "invalid"}
-		}
-		if e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		if r.Scope != s.Scope || r.Server != s.LastServer {
-			return map[string]any{"status": "invalid"}
-		}
-		api, srv, e := p.selectedServer(ctx, s, r.Server)
-		if e != nil {
-			return map[string]any{"status": statusFor(e)}
-		}
-		info, e := api.PlaybackDetails(ctx, srv, r.Key)
-		if e != nil {
-			return map[string]any{"status": statusFor(e)}
-		}
-		return map[string]any{"status": "progress_compare", "revision": comparisonID(r, info), "title": info.Title, "local": r.Offset, "remote": info.ViewOffset, "remoteWatched": info.ViewCount > 0}
-	}
-	if request.Action == "progress_resolve" {
-		if len(request.Args) != 3 {
-			return map[string]any{"status": "invalid"}
-		}
-		r, e := p.db.Pending(ctx, request.Args[0])
-		if errors.Is(e, store.ErrMissing) {
-			return map[string]any{"status": "invalid"}
-		}
-		if e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		if r.Scope != s.Scope || r.Server != s.LastServer {
-			return map[string]any{"status": "invalid"}
-		}
-		api, srv, e := p.selectedServer(ctx, s, r.Server)
-		if e != nil {
-			return map[string]any{"status": statusFor(e)}
-		}
-		info, e := api.PlaybackDetails(ctx, srv, r.Key)
-		if e != nil {
-			return map[string]any{"status": statusFor(e)}
-		}
-		if comparisonID(r, info) != request.Args[2] || p.playingItem(r.Scope, r.Server, r.Key) {
-			return map[string]any{"status": "changed"}
-		}
-		switch request.Args[1] {
-		case "remote":
-			if p.db.Ack(ctx, r.ID, r.Seq) != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-			if p.db.UpdateWatchState(ctx, r.Scope, r.Server, r.Key, progress.Snapshot{Offset: info.ViewOffset, Count: info.ViewCount, LastViewed: info.LastViewedAt}) != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-		case "local":
-			if e = api.Timeline(ctx, srv, r.Key, "stopped", r.Offset, r.Duration); e != nil {
-				return map[string]any{"status": statusFor(e)}
-			}
-			if p.db.Ack(ctx, r.ID, r.Seq) != nil {
-				return map[string]any{"status": "storage_error"}
-			}
-			if fresh, fe := api.PlaybackDetails(ctx, srv, r.Key); fe == nil {
-				if p.db.UpdateWatchState(ctx, r.Scope, r.Server, r.Key, progress.Snapshot{Offset: fresh.ViewOffset, Count: fresh.ViewCount, LastViewed: fresh.LastViewedAt}) != nil {
-					return map[string]any{"status": "storage_error"}
-				}
-			}
-		default:
-			return map[string]any{"status": "invalid"}
-		}
-	}
-	if request.Action == "progress_pending" || request.Action == "progress_resolve" {
-		records, e := p.db.PendingForScope(ctx, s.Scope, s.LastServer)
-		if e != nil {
-			return map[string]any{"status": "storage_error"}
-		}
-		return map[string]any{"status": "progress_pending", "records": records}
 	}
 
 	return map[string]any{"status": "invalid"}
