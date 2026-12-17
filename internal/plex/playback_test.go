@@ -78,7 +78,7 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 		t.Fatal("external image accepted")
 	}
 	part := selectedPart
-	res, err := a.OpenPart(context.Background(), s, part, "GET", "bytes=0-2")
+	res, err := a.OpenPart(context.Background(), s, part, "GET", "bytes=0-2", "Kodi/22.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +87,14 @@ func TestPlaybackDetailAndRange(t *testing.T) {
 	if res.StatusCode != 206 || string(body) != "abc" || seen != 1 {
 		t.Fatal(res.Status, string(body))
 	}
-	if _, err = a.OpenPart(context.Background(), s, "/library/parts/4/1/../../secret", "GET", ""); err == nil {
+	if _, err = a.OpenPart(context.Background(), s, "/library/parts/4/1/../../secret", "GET", "", ""); err == nil {
 		t.Fatal("invalid part accepted")
 	}
 	if _, _, _, err = a.SelectPlayback(context.Background(), s, "5", "8"); err == nil {
 		t.Fatal("unsafe media accepted")
 	}
 	s.ClientIdentifier = "wrong"
-	if _, err = a.OpenPart(context.Background(), s, part, "GET", ""); err == nil || seen != 1 {
+	if _, err = a.OpenPart(context.Background(), s, part, "GET", "", ""); err == nil || seen != 1 {
 		t.Fatal("identity bypass")
 	}
 	if strings.Contains(Extension(part), "/") {
@@ -310,5 +310,83 @@ func TestCreditsPartialBatchDoesNotAbort(t *testing.T) {
 	items, err := a.Credits(context.Background(), s, []string{"1", "2"})
 	if err != nil || len(items) != 1 || items[0].RatingKey != "1" {
 		t.Fatalf("partial batch should return surviving items without aborting: items=%+v err=%v", items, err)
+	}
+}
+
+func TestOpenPartAndSubtitleRedirectsAndSSRFGuard(t *testing.T) {
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") != "" || r.Header.Get("X-Plex-Client-Identifier") != "" {
+			t.Errorf("leaked Plex headers to cross-origin CDN: %v", r.Header)
+		}
+		if r.URL.Path == "/sub.srt" {
+			fmt.Fprint(w, "redirected-subtitle")
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer cdn.Close()
+
+	var gotPartUA string
+	plexSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/identity" {
+			fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"id"}}`)
+			return
+		}
+		if r.Header.Get("X-Plex-Token") != "secret-tok" {
+			t.Errorf("missing token on Plex request %s", r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/library/parts/1/2/cloud.mkv":
+			gotPartUA = r.Header.Get("User-Agent")
+			w.Header().Set("Location", cdn.URL+"/video.mkv?sign=abc")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case "/library/parts/1/2/evil.mkv":
+			w.Header().Set("Location", "file:///etc/passwd")
+			w.WriteHeader(http.StatusFound)
+		case "/library/streams/88.srt":
+			w.Header().Set("Location", cdn.URL+"/sub.srt")
+			w.WriteHeader(http.StatusFound)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer plexSrv.Close()
+
+	client := plexSrv.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	a := API{id: "cid", http: client, verified: &endpointCache{}}
+	s := Server{ClientIdentifier: "id", AccessToken: "secret-tok", Connections: []Connection{{URI: plexSrv.URL, Local: true}}}
+
+	res, err := a.OpenPart(context.Background(), s, "/library/parts/1/2/cloud.mkv", "GET", "bytes=0-1023", "Kodi/22.0-ARM64")
+	if err != nil {
+		t.Fatal("OpenPart 307 failed:", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusTemporaryRedirect || res.Header.Get("Location") != cdn.URL+"/video.mkv?sign=abc" {
+		t.Fatalf("unexpected redirect response: status=%d loc=%q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if gotPartUA != "Kodi/22.0-ARM64" {
+		t.Fatalf("User-Agent not forwarded to Plex: got %q", gotPartUA)
+	}
+
+	// Unsafe non-HTTP redirect scheme MUST be rejected.
+	if _, err := a.OpenPart(context.Background(), s, "/library/parts/1/2/evil.mkv", "GET", "", "Kodi/22.0"); err == nil {
+		t.Fatal("expected file:// redirect Location to be rejected")
+	}
+	// Remote server redirecting to loopback MUST be rejected.
+	remURL, _ := http.NewRequest("GET", "https://plex.example.com:32400/library/parts/1/2/a.mkv", nil)
+	if _, ok := resolveRedirectURL(remURL.URL, "http://127.0.0.1:8080/jsonrpc"); ok {
+		t.Fatal("expected remote->loopback redirect to be blocked")
+	}
+
+	// OpenSubtitle follows cross-origin 302 after stripping X-Plex-* headers.
+	subRes, err := a.OpenSubtitle(context.Background(), s, "/library/streams/88.srt", "GET")
+	if err != nil {
+		t.Fatal("OpenSubtitle 302 failed:", err)
+	}
+	subBytes, _ := io.ReadAll(subRes.Body)
+	subRes.Body.Close()
+	if string(subBytes) != "redirected-subtitle" {
+		t.Fatalf("unexpected subtitle body %q", string(subBytes))
 	}
 }

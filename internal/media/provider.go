@@ -26,7 +26,7 @@ type Catalogue interface {
 type Playback interface {
 	PlaybackDetails(ctx context.Context, s Server, key string) (PlaybackDetails, error)
 	SelectPlayback(ctx context.Context, s Server, key, version string) (PlaybackDetails, string, []Subtitle, error)
-	OpenPart(ctx context.Context, s Server, part, method, byteRange string) (*http.Response, error)
+	OpenPart(ctx context.Context, s Server, part, method, byteRange, userAgent string) (*http.Response, error)
 	OpenSubtitle(ctx context.Context, s Server, subtitle, method string) (*http.Response, error)
 	OpenImage(ctx context.Context, s Server, image, method string) (*http.Response, error)
 	Timeline(ctx context.Context, s Server, key, state string, offset, duration int64) error

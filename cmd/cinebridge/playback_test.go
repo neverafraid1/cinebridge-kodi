@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,13 +15,28 @@ import (
 )
 
 type proxyFake struct {
-	called   int
-	gotRange string
+	called      int
+	gotRange    string
+	gotUA       string
+	redirectURL string
+	redirectSt  int
 }
 
-func (f *proxyFake) OpenPart(_ context.Context, _ media.Server, _ string, _ string, r string) (*http.Response, error) {
+func (f *proxyFake) OpenPart(_ context.Context, _ media.Server, _ string, _ string, r, ua string) (*http.Response, error) {
 	f.called++
 	f.gotRange = r
+	f.gotUA = ua
+	if f.redirectURL != "" {
+		code := f.redirectSt
+		if code == 0 {
+			code = http.StatusFound
+		}
+		return &http.Response{
+			StatusCode: code,
+			Header:     http.Header{"Location": []string{f.redirectURL}},
+			Body:       http.NoBody,
+		}, nil
+	}
 	return &http.Response{StatusCode: 206, Header: http.Header{"Content-Range": []string{"bytes 1-3/10"}}, Body: io.NopCloser(strings.NewReader("abc"))}, nil
 }
 func (f *proxyFake) OpenImage(context.Context, media.Server, string, string) (*http.Response, error) {
@@ -207,5 +223,73 @@ func TestSyncPreferencesReadStoredSections(t *testing.T) {
 	res := m.preferences(ctx, ctx, dir, serviceRequest{Action: "sync_save", Args: []string{opts["revision"].(string), "selected", "1"}})
 	if res["status"] != "changed" {
 		t.Fatal(res)
+	}
+}
+
+func TestDirectRedirectBypassesProxyAndCachesSessionBurst(t *testing.T) {
+	var cdnHits int
+	var cdnUAs, cdnRanges []string
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnHits++
+		cdnUAs = append(cdnUAs, r.Header.Get("User-Agent"))
+		cdnRanges = append(cdnRanges, r.Header.Get("Range"))
+		w.Header().Set("Content-Range", "bytes 0-3/100")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("DATA"))
+	}))
+	defer cdn.Close()
+
+	p, err := newPlayer(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+
+	// Upstream returns 301 Moved Permanently: player MUST downgrade it to 302 (never permanent)
+	// and coalesce subsequent ffmpeg Range probes without re-hitting OpenPart!
+	source := &proxyFake{redirectURL: cdn.URL + "/signed.mkv?token=cdn123", redirectSt: http.StatusMovedPermanently}
+	srv := media.Server{ClientIdentifier: "id", AccessToken: "secret"}
+	_, stream, err := p.add(context.Background(), source, srv, "/library/parts/1/2/a.mkv", "5", "scope", media.PlaybackDetails{Duration: 1000}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req1, _ := http.NewRequest("GET", stream, nil)
+	req1.Header.Set("User-Agent", "Kodi/22.0")
+	req1.Header.Set("Range", "bytes=0-3")
+	res1, err := noFollow.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res1.Body.Close()
+	if res1.StatusCode != http.StatusFound || res1.Header.Get("Location") != source.redirectURL {
+		t.Fatalf("expected 301 downgraded to 302 -> %s, got %d -> %q", source.redirectURL, res1.StatusCode, res1.Header.Get("Location"))
+	}
+	if source.gotUA != "Kodi/22.0" {
+		t.Fatalf("expected Kodi UA forwarded to OpenPart, got %q", source.gotUA)
+	}
+
+	// Simulate Kodi/ffmpeg following the redirect directly to CDN across 3 Range seeks:
+	// OpenPart must NOT be hit again during the burst cache window!
+	for _, rng := range []string{"bytes=0-3", "bytes=99000-99999", "bytes=4096-8191"} {
+		req, _ := http.NewRequest("GET", stream, nil)
+		req.Header.Set("User-Agent", "Kodi/22.0")
+		req.Header.Set("Range", rng)
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusPartialContent || string(b) != "DATA" {
+			t.Fatalf("expected direct CDN 206 DATA, got %d %q", res.StatusCode, string(b))
+		}
+	}
+	if source.called != 1 {
+		t.Fatalf("expected session redirect cache to coalesce 4 probes into 1 OpenPart call, got %d", source.called)
+	}
+	if cdnHits != 3 || cdnRanges[1] != "bytes=99000-99999" || cdnUAs[0] != "Kodi/22.0" {
+		t.Fatalf("unexpected CDN hits=%d ranges=%v uas=%v", cdnHits, cdnRanges, cdnUAs)
 	}
 }

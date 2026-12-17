@@ -3,6 +3,8 @@ package plex
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -246,9 +248,50 @@ func playbackDetails(d rawDetails) (PlaybackDetails, error) {
 	return result, nil
 }
 
+func isRedirectStatus(code int) bool {
+	return code == http.StatusMovedPermanently ||
+		code == http.StatusFound ||
+		code == http.StatusSeeOther ||
+		code == http.StatusTemporaryRedirect ||
+		code == http.StatusPermanentRedirect
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+func resolveRedirectURL(base *url.URL, loc string) (*url.URL, bool) {
+	loc = strings.TrimSpace(loc)
+	if base == nil || loc == "" || len(loc) > 8192 {
+		return nil, false
+	}
+	u, err := base.Parse(loc)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, false
+	}
+	// Never allow a remote server to redirect Kodi or Go onto a local/loopback address.
+	if !isLoopbackHost(base.Hostname()) && isLoopbackHost(u.Hostname()) {
+		return nil, false
+	}
+	return u, true
+}
+
 // OpenPart verifies identity before sending the server token. Only a part key
-// previously selected from metadata is accepted; redirects are never followed.
-func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange string) (*http.Response, error) {
+// previously selected from metadata is accepted. If the server (or a 302 direct-link
+// proxy in front of it) responds with a valid HTTP(S) redirect, the sanitized
+// redirect response is returned so the player can stream directly from the target CDN
+// without forwarding X-Plex-Token across origins.
+func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange, userAgent string) (*http.Response, error) {
 	if s.AccessToken == "" || s.ClientIdentifier == "" {
 		return nil, ErrUnauthorized
 	}
@@ -262,34 +305,67 @@ func (a API) OpenPart(ctx context.Context, s Server, part, method, byteRange str
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, method, base+part, nil)
-		if err != nil {
+		curURL := base + part
+		failedEndpoint := false
+		for hop := 0; hop <= 1; hop++ {
+			req, err := http.NewRequestWithContext(ctx, method, curURL, nil)
+			if err != nil {
+				failedEndpoint = true
+				break
+			}
+			identify(req, a.id)
+			if ua := strings.TrimSpace(userAgent); ua != "" {
+				req.Header.Set("User-Agent", ua)
+			}
+			req.Header.Set("X-Plex-Token", s.AccessToken)
+			if byteRange != "" {
+				req.Header.Set("Range", byteRange)
+			}
+			client := *a.http
+			client.Timeout = 0
+			res, err := client.Do(req)
+			if err != nil {
+				if hop == 0 {
+					a.verified.drop(s.ClientIdentifier, base)
+				}
+				failedEndpoint = true
+				break
+			}
+			if res.StatusCode == 200 || res.StatusCode == 206 || res.StatusCode == 416 {
+				return res, nil
+			}
+			if isRedirectStatus(res.StatusCode) {
+				target, ok := resolveRedirectURL(req.URL, res.Header.Get("Location"))
+				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+				res.Body.Close()
+				if !ok {
+					return nil, ErrUnavailable
+				}
+				// Same-host unsigned Plex part upgrade (e.g. HTTP -> HTTPS) still needs X-Plex-Token header.
+				if hop == 0 && strings.EqualFold(target.Hostname(), req.URL.Hostname()) && partPath.MatchString(target.Path) && target.RawQuery == "" {
+					curURL = target.String()
+					continue
+				}
+				res.Header = res.Header.Clone()
+				res.Header.Set("Location", target.String())
+				res.Body = http.NoBody
+				return res, nil
+			}
+			res.Body.Close()
+			if res.StatusCode == 401 || res.StatusCode == 403 {
+				a.verified.drop(s.ClientIdentifier, base)
+				return nil, ErrUnauthorized
+			}
+			if res.StatusCode == http.StatusNotFound {
+				return nil, errNotFound
+			}
+			a.verified.drop(s.ClientIdentifier, base)
+			failedEndpoint = true
+			break
+		}
+		if failedEndpoint {
 			continue
 		}
-		identify(req, a.id)
-		req.Header.Set("X-Plex-Token", s.AccessToken)
-		if byteRange != "" {
-			req.Header.Set("Range", byteRange)
-		}
-		client := *a.http
-		client.Timeout = 0
-		res, err := client.Do(req)
-		if err != nil {
-			a.verified.drop(s.ClientIdentifier, base)
-			continue
-		}
-		if res.StatusCode == 200 || res.StatusCode == 206 || res.StatusCode == 416 {
-			return res, nil
-		}
-		res.Body.Close()
-		if res.StatusCode == 401 || res.StatusCode == 403 {
-			a.verified.drop(s.ClientIdentifier, base)
-			return nil, ErrUnauthorized
-		}
-		if res.StatusCode == http.StatusNotFound {
-			return nil, errNotFound
-		}
-		a.verified.drop(s.ClientIdentifier, base)
 	}
 	return nil, ErrUnavailable
 }
@@ -458,29 +534,64 @@ func (a API) OpenSubtitle(ctx context.Context, s Server, subtitle, method string
 		if !a.identifyServer(ctx, base, s) {
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, method, base+subtitle, nil)
-		if err != nil {
+		curURL := base + subtitle
+		curMethod := method
+		sendToken := true
+		failedEndpoint := false
+		for hop := 0; hop <= 3; hop++ {
+			req, err := http.NewRequestWithContext(ctx, curMethod, curURL, nil)
+			if err != nil {
+				failedEndpoint = true
+				break
+			}
+			if sendToken {
+				identify(req, a.id)
+				req.Header.Set("X-Plex-Token", s.AccessToken)
+			}
+			res, err := a.http.Do(req)
+			if err != nil {
+				if hop == 0 {
+					a.verified.drop(s.ClientIdentifier, base)
+				}
+				failedEndpoint = true
+				break
+			}
+			if res.StatusCode == 200 {
+				return res, nil
+			}
+			if isRedirectStatus(res.StatusCode) && hop < 3 {
+				target, ok := resolveRedirectURL(req.URL, res.Header.Get("Location"))
+				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+				res.Body.Close()
+				if !ok {
+					return nil, ErrUnavailable
+				}
+				if res.StatusCode == http.StatusSeeOther && curMethod != "HEAD" {
+					curMethod = "GET"
+				}
+				// Never leak X-Plex-Token or X-Plex-* headers across origins.
+				if !strings.EqualFold(target.Host, req.URL.Host) || !strings.EqualFold(target.Scheme, req.URL.Scheme) {
+					sendToken = false
+				}
+				curURL = target.String()
+				continue
+			}
+			res.Body.Close()
+			if hop == 0 && (res.StatusCode == 401 || res.StatusCode == 403) {
+				a.verified.drop(s.ClientIdentifier, base)
+				return nil, ErrUnauthorized
+			}
+			if res.StatusCode == http.StatusNotFound {
+				return nil, errNotFound
+			}
+			if hop == 0 {
+				a.verified.drop(s.ClientIdentifier, base)
+			}
+			return nil, ErrUnavailable
+		}
+		if failedEndpoint {
 			continue
 		}
-		identify(req, a.id)
-		req.Header.Set("X-Plex-Token", s.AccessToken)
-		res, err := a.http.Do(req)
-		if err != nil {
-			a.verified.drop(s.ClientIdentifier, base)
-			continue
-		}
-		if res.StatusCode == 200 {
-			return res, nil
-		}
-		res.Body.Close()
-		if res.StatusCode == 401 || res.StatusCode == 403 {
-			a.verified.drop(s.ClientIdentifier, base)
-			return nil, ErrUnauthorized
-		}
-		if res.StatusCode == http.StatusNotFound {
-			return nil, errNotFound
-		}
-		a.verified.drop(s.ClientIdentifier, base)
 	}
 	return nil, ErrUnavailable
 }

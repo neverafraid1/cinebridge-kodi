@@ -59,12 +59,19 @@ func (p *player) artwork(dir string, s session, prov media.Provider) localImages
 }
 
 type mediaSource interface {
-	OpenPart(context.Context, media.Server, string, string, string) (*http.Response, error)
+	OpenPart(context.Context, media.Server, string, string, string, string) (*http.Response, error)
 	OpenImage(context.Context, media.Server, string, string) (*http.Response, error)
 	OpenSubtitle(context.Context, media.Server, string, string) (*http.Response, error)
 	PlaybackDetails(context.Context, media.Server, string) (media.PlaybackDetails, error)
 	Timeline(context.Context, media.Server, string, string, int64, int64) error
 }
+
+type cachedRedirect struct {
+	location string
+	status   int
+	expires  time.Time
+}
+
 type playbackSession struct {
 	server    media.Server
 	api       mediaSource
@@ -77,6 +84,68 @@ type playbackSession struct {
 	cancel    context.CancelFunc
 	ctx       context.Context
 	expires   time.Time
+	redirMu   sync.Mutex
+	redirects map[string]cachedRedirect
+}
+
+func redirectCacheTTL(cc string) time.Duration {
+	const (
+		minBurstTTL = 15 * time.Second
+		defaultTTL  = 2 * time.Minute
+	)
+	lower := strings.ToLower(cc)
+	if strings.Contains(lower, "no-store") || strings.Contains(lower, "no-cache") {
+		return minBurstTTL
+	}
+	for _, part := range strings.Split(lower, ",") {
+		part = strings.TrimSpace(part)
+		if val, ok := strings.CutPrefix(part, "max-age="); ok {
+			if secs, err := strconv.Atoi(strings.Trim(val, `"`)); err == nil {
+				d := time.Duration(secs) * time.Second
+				if d < minBurstTTL {
+					return minBurstTTL
+				}
+				if d < defaultTTL {
+					return d
+				}
+			}
+		}
+	}
+	return defaultTTL
+}
+
+func (ps *playbackSession) lookupRedirect(method, ua string) (string, int, bool) {
+	ps.redirMu.Lock()
+	defer ps.redirMu.Unlock()
+	if ps.redirects == nil {
+		return "", 0, false
+	}
+	k := method + "\x00" + ua
+	entry, ok := ps.redirects[k]
+	if !ok {
+		return "", 0, false
+	}
+	if time.Now().After(entry.expires) {
+		delete(ps.redirects, k)
+		return "", 0, false
+	}
+	return entry.location, entry.status, true
+}
+
+func (ps *playbackSession) storeRedirect(method, ua, location string, status int, ttl time.Duration) {
+	ps.redirMu.Lock()
+	defer ps.redirMu.Unlock()
+	if ps.redirects == nil {
+		ps.redirects = make(map[string]cachedRedirect, 2)
+	}
+	if len(ps.redirects) >= 8 {
+		clear(ps.redirects)
+	}
+	ps.redirects[method+"\x00"+ua] = cachedRedirect{
+		location: location,
+		status:   status,
+		expires:  time.Now().Add(ttl),
+	}
 }
 type imageSession struct {
 	scope   string
@@ -763,12 +832,36 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
-	res, err := s.api.OpenPart(ctx, s.server, s.part, r.Method, r.Header.Get("Range"))
+	ua := r.Header.Get("User-Agent")
+	if loc, code, ok := s.lookupRedirect(r.Method, ua); ok {
+		w.Header().Set("Location", loc)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		return
+	}
+	res, err := s.api.OpenPart(ctx, s.server, s.part, r.Method, r.Header.Get("Range"), ua)
 	if err != nil {
 		http.Error(w, "media unavailable", 502)
 		return
 	}
 	defer res.Body.Close()
+	if loc := res.Header.Get("Location"); loc != "" && (res.StatusCode == http.StatusMovedPermanently ||
+		res.StatusCode == http.StatusFound ||
+		res.StatusCode == http.StatusSeeOther ||
+		res.StatusCode == http.StatusTemporaryRedirect ||
+		res.StatusCode == http.StatusPermanentRedirect) {
+		// Never forward permanent 301/308 codes to Kodi for expiring signed CDN links;
+		// preserve 307 when upstream sent 307/308, otherwise emit 302.
+		outCode := http.StatusFound
+		if res.StatusCode == http.StatusTemporaryRedirect || res.StatusCode == http.StatusPermanentRedirect {
+			outCode = http.StatusTemporaryRedirect
+		}
+		s.storeRedirect(r.Method, ua, loc, outCode, redirectCacheTTL(res.Header.Get("Cache-Control")))
+		w.Header().Set("Location", loc)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(outCode)
+		return
+	}
 	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"} {
 		if v := res.Header.Get(key); v != "" {
 			w.Header().Set(key, v)
