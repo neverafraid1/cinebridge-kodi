@@ -3,6 +3,7 @@ import ast
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
@@ -10,7 +11,20 @@ import zipfile
 root = Path(__file__).resolve().parent
 addon = root / "plugin.video.cinebridge"
 assert ET.parse(addon / "addon.xml").getroot().get("id") == addon.name
-sources = [addon / name for name in ("addon.xml", "playback.py", "service.py", "cinema.py", "presentation.py", "bridge.py", "i18n.py", "prefs.py", "overlay.py")]
+sources = [addon / name for name in (
+    "addon.xml",
+    "playback.py",
+    "service.py",
+    "cinema.py",
+    "cinema_modal.py",
+    "cinema_wall.py",
+    "cinema_detail.py",
+    "presentation.py",
+    "bridge.py",
+    "i18n.py",
+    "prefs.py",
+    "overlay.py",
+)]
 for path in sources[1:]:
     ast.parse(path.read_text(encoding="utf-8"))
 ET.parse(addon / "resources/settings.xml")
@@ -47,6 +61,18 @@ try:
     subprocess.run([go_bin, "build", "-tags", "sqlite_fts5", "-trimpath",
                     "-ldflags=-s -w -linkmode external -extldflags -static",
                     "-o", str(binary_tmp), "./cmd/cinebridge"], cwd=root, check=True, env=env)
+    elf = binary_tmp.read_bytes()
+    if len(elf) < 64 or elf[:4] != b"\x7fELF" or elf[4] != 2 or elf[5] != 1:
+        raise RuntimeError("Built binary is not a 64-bit little-endian ELF executable")
+    e_machine = struct.unpack_from("<H", elf, 18)[0]
+    e_phoff = struct.unpack_from("<Q", elf, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", elf, 54)
+    if e_machine != 183 or e_phoff == 0 or e_phentsize < 56 or e_phnum == 0:
+        raise RuntimeError(f"Unexpected ELF64 AArch64 header (machine={e_machine}, phnum={e_phnum})")
+    for idx in range(e_phnum):
+        p_type = struct.unpack_from("<I", elf, e_phoff + idx * e_phentsize)[0]
+        if p_type in (2, 3):  # PT_DYNAMIC=2, PT_INTERP=3
+            raise RuntimeError(f"ARM64 binary is not purely static (found program header type {p_type})")
     listing = subprocess.check_output([
         go_bin, "list", "-tags", "sqlite_fts5", "-deps", "-f",
         "{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}{{end}}",

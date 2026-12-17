@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Zig (ARM64 static SQLite cross-compiler)
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ruff
+        run: python3 -m pip install --upgrade pip ruff
+
+      - name: Check Go formatting (gofmt)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Files not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run Go static analysis (go vet)
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: "-O3 -DSQLITE_ENABLE_FTS5"
+        run: go vet -tags sqlite_fts5 ./...
+
+      - name: Run Go unit tests with race detector
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: "-O3 -DSQLITE_ENABLE_FTS5"
+        run: go test -race -tags sqlite_fts5 -count=1 ./...
+
+      - name: Run Python static checks (Ruff)
+        run: ruff check --select E9,F63,F7,F82,F811 plugin.video.cinebridge tests *.py
+
+      - name: Run Python unit & skin audit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build ARM64 Kodi add-on & repository artifacts
+        run: |
+          python3 package.py
+          python3 -c '
+          import struct, zipfile
+          elf = open("dist/cinebridge", "rb").read()
+          assert elf[:4] == b"\x7fELF" and elf[4] == 2 and elf[5] == 1
+          assert struct.unpack_from("<H", elf, 18)[0] == 183
+          phoff = struct.unpack_from("<Q", elf, 32)[0]
+          phentsize, phnum = struct.unpack_from("<HH", elf, 54)
+          ptypes = {struct.unpack_from("<I", elf, phoff + i * phentsize)[0] for i in range(phnum)}
+          assert 2 not in ptypes and 3 not in ptypes, f"Dynamic ELF segments found: {ptypes}"
+          with zipfile.ZipFile("dist/cinebridge-linux-arm64.zip") as z:
+              assert z.testzip() is None
+              names = set(z.namelist())
+              for req in ("addon.xml", "cinebridge", "cinema.py", "cinema_modal.py", "cinema_wall.py", "cinema_detail.py", "service.py", "playback.py", "bridge.py", "overlay.py"):
+                  assert f"plugin.video.cinebridge/{req}" in names, f"Missing {req} in ZIP"
+          '
+          python3 repository_build.py

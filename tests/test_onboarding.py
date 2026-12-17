@@ -37,6 +37,10 @@ class DirectEntryTests(unittest.TestCase):
         self.assertIsNotNone(settings.find(".//setting[@id='cinema_startup']"))
         self.assertIsNotNone(settings.find(".//setting[@id='cinema_startup_delay']"))
 
+        pkg_src = (ADDON_ROOT.parent / "package.py").read_text(encoding="utf-8")
+        for py_file in sorted(ADDON_ROOT.glob("*.py")):
+            self.assertIn(f'"{py_file.name}"', pkg_src, f"{py_file.name} missing from package.py sources")
+
     def _base_modules(self, bridge_call, dialog_cls, link_result="linked"):
         class DummyWindowXML:
             def __init__(self, *args, **kwargs):
@@ -392,6 +396,75 @@ class DirectEntryTests(unittest.TestCase):
             self.assertTrue(win.play_sync_pending)
             self.assertEqual(win.play_sync_seen, "new:2")
             self.assertTrue(win._wake.is_set())
+
+            # JUMP rail -> Left -> WALL must keep jumped row on Row 0 (no extend(-1)) and focus target_pos!
+            win.screen = "wall"
+            win.wall_cols = 7
+            win.focus_request = None
+            win.pending_tab = win.pending_wall_mode = win.pending_season = win.pending_scrub = None
+            win.pending_rail = None
+            win.wall_art = win.wall_logo = ""
+            win.pending_wallart = None
+            jumped_rows = [{"ratingKey": f"k{84 + i}", "type": "movie", "title": f"M{i}"} for i in range(42)]
+            win.bind(cinema.WALL, jumped_rows, 2)
+            win.sources[cinema.WALL] = {"kind": "movie", "key": "1", "start": 84, "next": 126, "target": {}}
+            win.jump_target_pos = 2
+            win.jobs = {}
+            extend_calls = []
+            win.extend = lambda ctrl, direction, step_offset=0: extend_calls.append((ctrl, direction, step_offset))
+
+            class FakeAct:
+                def __init__(self, aid):
+                    self._aid = aid
+                def getId(self):
+                    return self._aid
+
+            # Simulate Kodi C++ <onleft>200</onleft> snapping panel cursor to col 6 of row 1 (pos 13) before Python onAction:
+            win.focus = cinema.JUMP
+            win.getFocusId = lambda: cinema.WALL
+            cur_panel_pos = [13]
+            def fake_selected(cid):
+                if cid == cinema.WALL:
+                    win.positions[cinema.WALL] = cur_panel_pos[0]
+                    return jumped_rows[cur_panel_pos[0]]
+                return None
+            win.selected = fake_selected
+            win.onAction(FakeAct(1))  # Left from JUMP onto WALL
+            self.assertEqual(extend_calls, [])
+            self.assertEqual(win.positions[cinema.WALL], 2)
+            self.assertEqual(controls[cinema.WALL].selected, 2)
+
+            # Moving Left inside Row 0 (pos 3 -> pos 2) or Up from Row 1 -> Row 0 (pos 9 -> pos 2) must NOT trigger extend(-1)
+            win.positions[cinema.WALL] = 3
+            cur_panel_pos[0] = 2
+            win.onAction(FakeAct(1))
+            self.assertEqual(extend_calls, [])
+
+            win.positions[cinema.WALL] = 9
+            cur_panel_pos[0] = 2
+            win.onAction(FakeAct(3))
+            self.assertEqual(extend_calls, [])
+
+            # Pressing Up while ALREADY on Row 0 (old_pos=2 -> pos=2) DOES trigger extend(WALL, -1, step_offset=-7)
+            win.positions[cinema.WALL] = 2
+            cur_panel_pos[0] = 2
+            win.onAction(FakeAct(3))
+            self.assertEqual(extend_calls, [(cinema.WALL, -1, -7)])
+
+            # Rapid Right -> Left bounce on top LIBRARIES bar back onto active_tab MUST clear pending_tab!
+            controls[cinema.LIBRARIES] = FakeControl()
+            tabs = [{"key": "home", "title": "首页"}, {"key": "1", "title": "电影"}]
+            win.active_tab = "home"
+            win.bind(cinema.LIBRARIES, tabs, 0)
+            win.focus = cinema.LIBRARIES
+            win.getFocusId = lambda: cinema.LIBRARIES
+            cur_tab_pos = [1]
+            win.selected = lambda cid: tabs[cur_tab_pos[0]] if cid == cinema.LIBRARIES else None
+            win.onAction(FakeAct(2))  # Right onto "1" -> arms pending_tab
+            self.assertIsNotNone(win.pending_tab)
+            cur_tab_pos[0] = 0
+            win.onAction(FakeAct(1))  # Left back onto active "home" within 140ms -> clears pending_tab!
+            self.assertIsNone(win.pending_tab)
 
 
 if __name__ == "__main__":

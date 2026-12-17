@@ -1,9 +1,14 @@
 """Full-screen remote UI. Kodi owns focus and rendering, Go owns the catalogue."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import sys
 import threading
 import time
+
+_ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
+if _ADDON_DIR not in sys.path:
+    sys.path.insert(0, _ADDON_DIR)
 
 import xbmc
 import xbmcaddon
@@ -11,26 +16,17 @@ import xbmcgui
 import xbmcvfs
 
 import bridge
+from cinema_detail import DetailController
+from cinema_modal import ModalController
+from cinema_wall import WallController
 import playback
-import prefs
 from presentation import (
-    audio_only_format,
-    badges,
     brief_specs,
-    dynamic_range,
     identity,
-    media_badges,
-    media_info_sheet,
-    people,
     person_initials,
     primary_rating,
-    quality,
     remaining_text,
     short_plot,
-    stream_label,
-    stream_row,
-    version_label,
-    visual_width,
 )
 from i18n import tr
 
@@ -264,6 +260,20 @@ def _make_cinema_monitor(on_play_sync):
 
 
 class Cinema(xbmcgui.WindowXML):
+    card = staticmethod(card)
+    _card_watch_props = staticmethod(_card_watch_props)
+    title = staticmethod(title)
+    facts = staticmethod(facts)
+    season_progress_text = staticmethod(season_progress_text)
+    read = staticmethod(read)
+    _format_error = staticmethod(_format_error)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.modals = ModalController(self)
+        self.wall_view = WallController(self)
+        self.detail_view = DetailController(self)
+
     def start(self, home):
         self.server = home["server"]
         self.home = home
@@ -305,6 +315,7 @@ class Cinema(xbmcgui.WindowXML):
         self.reduce_motion = bool(xbmcaddon.Addon().getSettingBool("reduce_motion"))
         self.wall_total = 0
         self.wall_refocus = True
+        self.jump_target_pos = None
         self.hero_art = self.detail_art = self.wall_art = self.wall_logo = ""
         self.art_slot = 0
         self.track_key = None
@@ -583,62 +594,14 @@ class Cinema(xbmcgui.WindowXML):
         self.toast_until = time.monotonic() + duration
         self._notify()
 
-    def open_modal(self, title_text, items, on_select, preselect=0, subtitle="", mode="list", body="", keep_focus=False, anchor="center"):
-        norm = [x if isinstance(x, dict) else {"label": str(x)} for x in items]
-        if self.modal and (keep_focus or self.modal.get("return_focus")):
-            ret = self.modal["return_focus"]
-        else:
-            cur = self.getFocusId()
-            ret = cur if (cur and cur not in (MODAL, MODAL_SCROLL)) else self.focus
-        if not ret or ret in (MODAL, MODAL_SCROLL):
-            ret = self.focus if (self.focus and self.focus not in (MODAL, MODAL_SCROLL)) else self._fallback_focus()
-        if mode == "text":
-            anchor = "text"
-        anchored_sub = bool(subtitle and anchor not in ("center", "text"))
-        if anchored_sub:
-            if len(norm) > 6:
-                rows_bucket = "6plus_sub"
-            elif len(norm) == 6:
-                rows_bucket = "6_sub"
-            else:
-                rows_bucket = str(max(2, len(norm) + 1))
-        else:
-            rows_bucket = "6plus" if len(norm) > 6 else str(max(2, len(norm)))
-        self.modal = dict(mode=mode, items=norm, on_select=on_select, return_focus=ret, anchor=anchor)
-        self.text("modal_anchor", anchor)
-        self.text("modal_rows", rows_bucket)
-        self.text("modal_title", title_text)
-        self.text("modal_sub", subtitle)
-        self.text("modal_body", body)
-        self.text("modal", "yes")
-        self.bind(MODAL, norm, preselect)
-        self.focus_on(MODAL)
+    def open_modal(self, *args, **kwargs):
+        return self.modals.open_modal(*args, **kwargs)
 
-    def open_text_modal(self, title_text, body, subtitle="", keep_focus=False):
-        self.open_modal(
-            title_text,
-            [{"label": tr("关闭"), "centered": True, "accent": True}],
-            lambda _idx: self.close_modal(),
-            preselect=0,
-            subtitle=subtitle,
-            mode="text",
-            body=body,
-            keep_focus=keep_focus,
-            anchor="text",
-        )
+    def open_text_modal(self, *args, **kwargs):
+        return self.modals.open_text_modal(*args, **kwargs)
 
-    def close_modal(self, refocus=True):
-        self.modal_seq += 1
-        if not self.modal:
-            return
-        ret = self.modal["return_focus"]
-        self.modal = None
-        for key in ("modal", "modal_anchor", "modal_rows",
-                    "modal_title", "modal_sub", "modal_body"):
-            self.text(key, "")
-        self.bind(MODAL, [])
-        if refocus and ret:
-            self.focus_on(ret)
+    def close_modal(self, *args, **kwargs):
+        return self.modals.close_modal(*args, **kwargs)
 
     def onInit(self):
         self.window_id = xbmcgui.getCurrentWindowId()
@@ -678,6 +641,7 @@ class Cinema(xbmcgui.WindowXML):
                     lambda path: self.text("avatar", path))
         self.text("screen", "home")
         self.text("wall_tabbed", "")
+        self.text("wall_at_top", "yes")
         self._bind_top_tabs(self.home.get("sections", []), active_key="home")
         self.focus_on(LIBRARIES if self.rows.get(LIBRARIES) else 101)
         self.load_home(initial=True)
@@ -830,12 +794,14 @@ class Cinema(xbmcgui.WindowXML):
             try:
                 result = future.result()
             except playback.RequestError as err:
-                xbmc.log(f"CineBridge job {control!r} failed: {err!r}", xbmc.LOGWARNING)
+                safe = bridge.redact_sensitive(repr(err)) if hasattr(bridge, "redact_sensitive") else repr(err)
+                xbmc.log(f"CineBridge job {control!r} failed: {safe}", xbmc.LOGWARNING)
                 self.toast(str(err))
                 continue
             except (OSError, bridge.BackendError) as err:
                 status = err.status if isinstance(err, bridge.BackendError) else "network_error"
-                xbmc.log(f"CineBridge job {control!r} failed: {err!r}", xbmc.LOGWARNING)
+                safe = bridge.redact_sensitive(repr(err)) if hasattr(bridge, "redact_sensitive") else repr(err)
+                xbmc.log(f"CineBridge job {control!r} failed: {safe}", xbmc.LOGWARNING)
                 if status in ("reauth", "corrupt_session", "storage_error"):
                     self.toast(_format_error(err), 3.5)
                 elif control in (CONTINUE, RECENT, TOP_UNWATCHED):
@@ -996,65 +962,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.pending_hero = None
 
     def open_search_popover(self):
-        recents = prefs.recent_searches()
-        items = [
-            {"label": tr("输入搜索词…"), "sub": tr("搜索片名或演员"), "accent": True},
-            {"label": tr("4K"), "sub": tr("筛选")},
-            {"label": tr("高分未看"), "sub": tr("排序")},
-        ]
-        for term in recents:
-            items.append({"label": term, "sub": tr("最近搜索")})
-
-        def picked(idx):
-            if idx < 0 or idx >= len(items):
-                return
-            origin = (self.modal or {}).get("return_focus") or 101
-            if idx == 0:
-                self.close_modal(refocus=False)
-                term = xbmcgui.Dialog().input(tr("搜索标题"), "")
-                term = term.strip()
-                if term:
-                    prefs.add_recent_search(term)
-                    self.pending_origin_focus = origin
-                    self.open_wall(search=term, origin_focus=origin)
-                else:
-                    self.focus_on(origin)
-                return
-            if idx == 1:
-                self.close_modal(refocus=False)
-                sec = self._first_section("movie")
-                if sec:
-                    self.pending_origin_focus = origin
-                    self.open_wall(section=sec, initial_filter="uhd", origin_focus=origin)
-                else:
-                    self.focus_on(origin)
-                return
-            if idx == 2:
-                self.close_modal(refocus=False)
-                if self.rows.get(TOP_UNWATCHED):
-                    if self.screen != "home" and self.rows.get(LIBRARIES):
-                        self.positions[LIBRARIES] = 0
-                        try:
-                            self.getControl(LIBRARIES).selectItem(0)
-                        except RuntimeError:
-                            pass
-                        self.activate_tab(self.rows[LIBRARIES][0], focus_content=False)
-                    self.focus_on(TOP_UNWATCHED)
-                else:
-                    sec = self._first_section("movie")
-                    if sec:
-                        self.pending_origin_focus = origin
-                        self.open_wall(section=sec, initial_filter="unwatched", initial_sort="rating", origin_focus=origin)
-                    else:
-                        self.focus_on(origin)
-                return
-            term = recents[idx - 3]
-            self.close_modal(refocus=False)
-            prefs.add_recent_search(term)
-            self.pending_origin_focus = origin
-            self.open_wall(search=term, origin_focus=origin)
-
-        self.open_modal(tr("搜索"), items, picked, anchor="top")
+        return self.modals.open_search_popover()
 
     def _first_section(self, preferred_type="movie"):
         sections = self.home.get("sections") or []
@@ -1157,6 +1065,7 @@ class Cinema(xbmcgui.WindowXML):
             self.pending_opts = self.pending_scrub = self.pending_rail = None
             self.pending_season = self.pending_wall_mode = None
         self.detail_art = ""
+        self.jump_target_pos = None
         self.text("empty", "")
         if parent:
             (
@@ -1244,1756 +1153,165 @@ class Cinema(xbmcgui.WindowXML):
             if self.filter in ("unwatched", "watched", "progress"):
                 self.reload_wall(focus_wall=False)
 
-    # ── Library / Search / Actor / Collection Wall ─────────────────────────
+    # ── Composed Screen & Modal Delegations ────────────────────────────────
 
-    def open_wall(self, section=None, search="", actor="", person="", thumb="",
-                  collection_key="", collection_title="", initial_filter="", initial_sort="",
-                  origin_focus=None):
-        if initial_filter == "unwatched":
-            wall_mode = "unwatched"
-        elif initial_filter == "uhd":
-            wall_mode = "uhd"
-        else:
-            wall_mode = "all"
-        spec = dict(
-            section=section, wall_mode=wall_mode,
-            collection_key=collection_key, collection_title=collection_title,
-            search=search, sort=initial_sort, filter=initial_filter,
-            genre="", genre_title="",
-            actor=actor, actor_id=person, actor_thumb=thumb,
-        )
-        self._load_wall(spec, enter=True, tabbed=False, focus_wall=True,
-                        origin_focus=origin_focus if origin_focus is not None else self.getFocusId())
+    def open_wall(self, *args, **kwargs):
+        return self.wall_view.open_wall(*args, **kwargs)
 
-    def _commit_wall(self, spec, page, letters_reply, enter=False, tabbed=False, focus_wall=True):
-        sec = spec["section"]
-        wall_mode = spec["wall_mode"]
-        col_key = spec["collection_key"]
-        if col_key:
-            kind, key = "collection_items", col_key
-        elif sec and wall_mode == "collections":
-            kind, key = "collections", sec["key"]
-        elif sec:
-            kind, key = sec["type"], sec["key"]
-        else:
-            kind, key = ("actor" if spec["actor"] else "search"), ""
-        self.section = spec["section"]
-        self.wall_mode = spec["wall_mode"]
-        self.wall_tabbed = bool(tabbed)
-        self.text("wall_tabbed", "yes" if self.wall_tabbed else "")
-        self.collection_key = spec["collection_key"]
-        self.collection_title = spec["collection_title"]
-        self.search = spec["search"]
-        self.sort = spec["sort"]
-        self.filter = spec["filter"]
-        self.genre = spec["genre"]
-        self.genre_title = spec["genre_title"]
-        self.actor = spec["actor"]
-        self.actor_id = spec["actor_id"]
-        self.actor_thumb = spec["actor_thumb"]
-        self._set_detail_backdrop("")
-        cur_focus = self.getFocusId()
-        if not focus_wall and cur_focus not in (LIBRARIES, 101, 103, WALL_MODES, MODAL, MODAL_SCROLL):
-            focus_wall = True
-        with self._lock:
-            self.pending_wallart = self.pending_scrub = self.pending_rail = self.pending_wall_mode = None
-        self.wall_refocus = True
-        self.text("scrub_label", "")
+    def _commit_wall(self, *args, **kwargs):
+        return self.wall_view._commit_wall(*args, **kwargs)
 
-        rows = page.get("items") or []
-        people_hits = (page.get("people") or []) if kind == "search" else []
-        self.bind(PEOPLE, people_hits)
-        letters = (letters_reply.get("letters") or []) if letters_reply else []
-        total = page.get("total")
-        if total is None and letters_reply and letters_reply.get("total") is not None:
-            total = letters_reply["total"]
-        self.wall_total = total or len(rows)
-        self.sources[WALL] = dict(kind=kind, key=key, start=page.get("start", 0), next=page.get("next", 0), target={})
-        self.wall_header()
-        self.bind(WALL, rows, 0)
-        self.bind(JUMP, letters if len(letters) > 1 else [])
-        self.ensure_scrub()
-
-        if rows:
-            self.text("empty", "")
-            self.wall_highlight(rows[0], immediate=True)
-            self.sync_wall_rail()
-            target_focus = WALL
-        else:
-            self.wall_art = self.wall_logo = ""
-            self.text("wallart", "")
-            self.text("walllogo", "")
-            self.text("empty", "" if people_hits else tr("暂无内容"))
-            target_focus = PEOPLE if people_hits else (WALL_MODES if self.rows.get(WALL_MODES) else 203)
-
-        if enter or tabbed:
-            self.text("screen", "wall")
-        self._clear_loading()
-        self.pending_origin_focus = None
-        if focus_wall:
-            self.focus_on(target_focus)
-        elif cur_focus == WALL_MODES and self.rows.get(WALL_MODES):
-            self.focus_on(WALL_MODES)
-
-    def _load_wall(self, spec, enter=False, tabbed=False, focus_wall=True, origin_focus=None):
-        sec = spec["section"]
-        wall_mode = spec["wall_mode"]
-        col_key = spec["collection_key"]
-        size = self.wall_batch()
-        if col_key:
-            kind, key = "collection_items", col_key
-            page_args = ("collections", self.server, "items", col_key, "0", str(size))
-        elif sec and wall_mode == "collections":
-            kind, key = "collections", sec["key"]
-            page_args = ("collections", self.server, "list", sec["key"], "0", str(size))
-        elif sec:
-            kind, key = sec["type"], sec["key"]
-            page_args = ("shelf", self.server, kind, key, "0", str(size),
-                         spec["search"], spec["sort"], spec["filter"], spec["genre"])
-        else:
-            kind, key = ("actor" if spec["actor"] else "search"), ""
-            page_args = ("hub", self.server, kind, "0", str(size), spec["actor"] or spec["search"])
-            if spec["actor_id"]:
-                page_args += (spec["actor_id"],)
-        want_letters = bool(sec and not col_key and wall_mode != "collections" and spec["sort"] in ("", "title"))
-        letters_args = ("letters", self.server, sec["type"], sec["key"],
-                        spec["search"], spec["sort"], spec["filter"], spec["genre"]) if want_letters else None
-        srv = self.server
-
-        def fetch():
-            page = read(*page_args)["page"]
-            if not letters_args:
-                return page, None
-            if page.get("hasLetters"):
-                return page, {"letters": page.get("letters") or [], "total": page.get("total")}
-            return page, read(*letters_args)
-
-        def commit(result):
-            page, letters_reply = result
-            if self.server != srv:
-                return
-            if tabbed and sec and self.active_tab != sec["key"]:
-                return
-            if enter:
-                self.navigate("wall", show=False, origin_focus=origin_focus)
-            elif tabbed:
-                self.screen = "wall"
-            elif self.screen != "wall":
-                return
-            if sec and not col_key and wall_mode == "all" and not any((spec["search"], spec["sort"], spec["filter"], spec["genre"])):
-                self.wall_cache[(srv, sec["key"])] = (time.monotonic(), page, letters_reply)
-            self._commit_wall(spec, page, letters_reply, enter=enter, tabbed=tabbed, focus_wall=focus_wall)
-
-        self._cancel_jobs((WALL, JUMP))
-        self._schedule_loading(0.15)
-        self.submit("open_screen", fetch, commit)
+    def _load_wall(self, *args, **kwargs):
+        return self.wall_view._load_wall(*args, **kwargs)
 
     def _bind_wall_modes(self):
-        if not self.section or self.collection_key:
-            self.text("wall_modes_n", "")
-            self.bind(WALL_MODES, [])
-            return
-        modes = [
-            {"id": "all", "label": tr("全部"), "active": self.wall_mode == "all"},
-            {"id": "unwatched", "label": tr("未看"), "active": self.wall_mode == "unwatched"},
-        ]
-        if self.section.get("type") == "movie":
-            modes.append({"id": "uhd", "label": tr("4K"), "active": self.wall_mode == "uhd"})
-        modes.append({"id": "collections", "label": tr("合集"), "active": self.wall_mode == "collections"})
-        active_idx = next((i for i, m in enumerate(modes) if m["active"]), 0)
-        self.text("wall_modes_n", str(len(modes)))
-        self.bind(WALL_MODES, modes, active_idx)
+        return self.wall_view._bind_wall_modes()
 
     def _set_active_wall_mode(self, mode_id):
-        modes = self.rows.get(WALL_MODES) or []
-        try:
-            ctrl = self.getControl(WALL_MODES)
-        except (RuntimeError, AttributeError):
-            ctrl = None
-        for i, row in enumerate(modes):
-            is_act = row.get("id") == mode_id
-            row["active"] = is_act
-            if ctrl is not None:
-                try:
-                    ctrl.getListItem(i).setProperty("active", "1" if is_act else "")
-                except RuntimeError:
-                    pass
+        return self.wall_view._set_active_wall_mode(mode_id)
 
-    def _apply_wall_mode(self, mode, focus_wall=False):
-        with self._lock:
-            self.pending_wall_mode = None
-        if not mode or mode == self.wall_mode:
-            if focus_wall and self.rows.get(WALL):
-                self.focus_on(WALL)
-            return
-        self.wall_mode = mode
-        if mode == "all":
-            self.filter = ""
-        elif mode == "unwatched":
-            self.filter = "unwatched"
-        elif mode == "uhd":
-            self.filter = "uhd"
-        elif mode == "collections":
-            self.filter = ""
-            self.search = ""
-            self.sort = ""
-            self.genre = ""
-            self.genre_title = ""
-        self._set_active_wall_mode(mode)
-        self.reload_wall(focus_wall=focus_wall)
+    def _apply_wall_mode(self, *args, **kwargs):
+        return self.wall_view._apply_wall_mode(*args, **kwargs)
 
     def wall_header(self):
-        self.text("empty", "")
-        heading = self.collection_title or (self.section["title"] if self.section else self.actor or self.search)
-        self.text("heading", heading)
-        is_sec = bool(self.section and not self.collection_key)
-        self.text("local", "yes" if is_sec else "")
-        self.text("can_shuffle", "yes" if (is_sec and self.wall_mode != "collections") else "")
-        self.text("isactor", "yes" if self.actor else "")
-        self.text("wall_back", "yes" if (self.actor or self.collection_key) else "")
-        self.text("actorthumb", self.actor_thumb if self.actor else "")
-        self.text("has_sort", "yes" if self.sort else "")
-        self.text("has_filter", "yes" if (self.filter or self.genre) else "")
-        self.text("has_wallsearch", "yes" if (is_sec and self.search) else "")
-        action = "清除搜索" if is_sec and self.search else "搜索"
-        self.text("wallsearch", tr("返回" if (self.actor or self.collection_key) else action))
-        self.text("query", "  ·  ".join(x for x in (
-            self.search if is_sec else "",
-            self.genre_title if is_sec else "",
-            tr({"title": "标题", "recent": "最近添加", "rating": "评分", "year": "年份"}.get(self.sort, "")),
-            tr({"watched": "已观看", "unwatched": "未观看", "uhd": "4K"}.get(self.filter, "")),
-        ) if x))
-        self._update_wall_count()
-        self._bind_wall_modes()
+        return self.wall_view.wall_header()
 
     def _update_wall_count(self):
-        if self.wall_total > 0:
-            self.text("wall_count", tr("共 {n} 部").format(n=self.wall_total))
-        else:
-            self.text("wall_count", "")
+        return self.wall_view._update_wall_count()
 
-    def reload_wall(self, focus_wall=True):
-        spec = dict(
-            section=self.section, wall_mode=self.wall_mode,
-            collection_key=self.collection_key, collection_title=self.collection_title,
-            search=self.search, sort=self.sort, filter=self.filter,
-            genre=self.genre, genre_title=self.genre_title,
-            actor=self.actor, actor_id=self.actor_id, actor_thumb=self.actor_thumb,
-        )
-        self._load_wall(spec, enter=False, tabbed=self.wall_tabbed, focus_wall=focus_wall)
+    def reload_wall(self, *args, **kwargs):
+        return self.wall_view.reload_wall(*args, **kwargs)
 
-    def wall_highlight(self, row, immediate=False):
-        art = "" if self.reduce_motion else (row.get("art") or row.get("grandparentArt") or row.get("parentArt") or "")
-        logo = row.get("clearLogo") or ""
-        if art != self.wall_art or logo != self.wall_logo:
-            # Always debounce invisible 1x1 GPU pre-warming so active wall scrolling
-            # never triggers fanart/logo decode spikes.
-            delay = 0.30 if immediate else 0.50
-            with self._lock:
-                self.pending_wallart = (time.monotonic() + delay, art, logo)
-            self._notify()
-        else:
-            with self._lock:
-                self.pending_wallart = None
+    def wall_highlight(self, *args, **kwargs):
+        return self.wall_view.wall_highlight(*args, **kwargs)
 
     def wall_batch(self):
-        return (50 // self.wall_cols) * self.wall_cols
+        return self.wall_view.wall_batch()
 
     def set_wall_cols(self, cols):
-        if cols not in WALL_DENSITIES:
-            return
-        self.wall_cols = cols
-        self.wall_cache.clear()
-        self.text("cols", str(cols))
-        xbmcaddon.Addon().setSettingInt("wall_columns", cols)
-        if self.screen == "wall" and self.rows.get(WALL):
-            pos = self.positions.get(WALL, 0)
-            self.bind(WALL, self.rows[WALL], pos)
-            self.ensure_scrub()
+        return self.wall_view.set_wall_cols(cols)
 
-    def choose_density(self, keep_focus=False):
-        items = [{"label": tr("{n} 列").format(n=n), "checked": n == self.wall_cols} for n in WALL_DENSITIES]
-        pre = WALL_DENSITIES.index(self.wall_cols)
-        def picked(idx):
-            if 0 <= idx < len(WALL_DENSITIES):
-                self.set_wall_cols(WALL_DENSITIES[idx])
-                self.close_modal()
-        self.open_modal(tr("每行海报数"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
-
-    def shuffle_wall(self, origin_focus=None):
-        if not self.section or self.wall_mode == "collections":
-            self._restore_lost_focus()
-            return
-        sec = self.section
-        args = ("random", self.server, sec["type"], sec["key"], self.search, self.filter, self.genre)
-        def done(reply):
-            self._clear_loading()
-            if self.screen != "wall" or self.section != sec:
-                return
-            if reply.get("status") == "empty" or not reply.get("item"):
-                self.toast(tr("未找到可随机播放的影片"))
-                self._restore_lost_focus()
-                return
-            self.detail(reply["item"], origin_focus=origin_focus)
-        self._schedule_loading(0.12)
-        self.submit("shuffle", lambda: read(*args, allowed=("random", "empty")), done)
+    def shuffle_wall(self, *args, **kwargs):
+        return self.wall_view.shuffle_wall(*args, **kwargs)
 
     def ensure_scrub(self):
-        if self.wall_total > self.wall_batch():
-            if len(self.rows.get(SCRUB) or []) != SCRUB_STEPS:
-                self.bind(SCRUB, [{"step": i} for i in range(SCRUB_STEPS)])
-        elif self.rows.get(SCRUB):
-            self.bind(SCRUB, [])
+        return self.wall_view.ensure_scrub()
 
     def sync_wall_rail(self):
-        src = self.sources.get(WALL)
-        if not src:
-            return
-        pos = self.positions.get(WALL, 0)
-        global_idx = src.get("start", 0) + pos
-        letters = self.rows.get(JUMP) or []
-        if letters and self.getFocusId() != JUMP:
-            active_i = 0
-            for i, entry in enumerate(letters):
-                if entry["offset"] <= global_idx:
-                    active_i = i
-                else:
-                    break
-            if self.positions.get(JUMP) != active_i:
-                self.positions[JUMP] = active_i
-                self.getControl(JUMP).selectItem(active_i)
-        if self.wall_total > self.wall_batch() and self.rows.get(SCRUB) and self.getFocusId() != SCRUB:
-            step = min(SCRUB_STEPS - 1, max(0, round(global_idx * (SCRUB_STEPS - 1) / max(1, self.wall_total - 1))))
-            if self.positions.get(SCRUB) != step:
-                self.positions[SCRUB] = step
-                self.getControl(SCRUB).selectItem(step)
+        return self.wall_view.sync_wall_rail()
 
-    def jump_wall(self, offset, refocus_wall=True):
-        src = self.sources.get(WALL)
-        if not src:
-            return
-        max_start = max(0, self.wall_total - 1) if self.wall_total else offset
-        offset = max(0, min(offset, max_start))
-        # Align page start to a multiple of wall_cols so reverse-prepending never
-        # shifts items horizontally into different columns.
-        cols = max(1, self.wall_cols)
-        page_start = (offset // cols) * cols
-        target_pos = offset - page_start
-        self.wall_refocus = refocus_wall
-        self.pages(WALL, src["kind"], src["key"], target={"pos": target_pos}, start=page_start, clear=False)
+    def jump_wall(self, *args, **kwargs):
+        return self.wall_view.jump_wall(*args, **kwargs)
 
-    def commit_rail_jump(self, source, refocus_wall=False):
-        if source == JUMP:
-            row = self.selected(JUMP)
-            if row:
-                self.jump_wall(row["offset"], refocus_wall=refocus_wall)
-        elif source == SCRUB and self.wall_total > 0:
-            self.selected(SCRUB)
-            step = self.positions.get(SCRUB, 0)
-            offset = round(step * max(0, self.wall_total - self.wall_cols) / max(1, SCRUB_STEPS - 1))
-            self.text("scrub_label", f"{offset + 1} / {self.wall_total}")
-            self.jump_wall(offset, refocus_wall=refocus_wall)
+    def commit_rail_jump(self, *args, **kwargs):
+        return self.wall_view.commit_rail_jump(*args, **kwargs)
 
-    def pages(self, control, kind, key, target=None, start=0, clear=True):
-        if clear:
-            self.bind(control, [])
-        source = dict(kind=kind, key=key, start=start, next=start, target=target or {})
-        self.sources[control] = source
-        self.extend(control, 0)
+    def pages(self, *args, **kwargs):
+        return self.wall_view.pages(*args, **kwargs)
 
-    def extend(self, control, direction):
-        src = self.sources[control]
-        size = self.wall_batch() if control == WALL else BATCH[control]
-        if direction > 0:
-            start = src["next"]
-        elif direction < 0:
-            start = max(0, src["start"] - size)
-            size = src["start"] - start
-        else:
-            start = src["start"]
-        if src["kind"] in ("search", "actor"):
-            args = ("hub", self.server, src["kind"], str(start), str(size), self.actor or self.search)
-            if self.actor_id:
-                args += (self.actor_id,)
-        elif src["kind"] == "collections":
-            args = ("collections", self.server, "list", src["key"], str(start), str(size))
-        elif src["kind"] == "collection_items":
-            args = ("collections", self.server, "items", src["key"], str(start), str(size))
-        else:
-            filters = (self.search, self.sort, self.filter, self.genre) if control == WALL else ()
-            if not direction and control in (SEASONS, EPISODES):
-                field = "parentRatingKey" if control == SEASONS else "ratingKey"
-                filters = (src["target"].get(field) or "auto",)
-            args = ("shelf" if control == WALL else "page", self.server, src["kind"], src["key"], str(start), str(size), *filters)
-        self.submit(control, lambda: read(*args)["page"],
-                    lambda page, s=src: self.merge(control, page, direction, s))
+    def extend(self, *args, **kwargs):
+        return self.wall_view.extend(*args, **kwargs)
 
-    def merge(self, control, page, direction, expected_src=None):
-        src = self.sources.get(control)
-        if src is None or (expected_src is not None and src is not expected_src):
-            return
-        if control == WALL and not direction and src["kind"] == "search":
-            people_hits = page.get("people") or []
-            self.bind(PEOPLE, people_hits)
-        fresh = page.get("items") or []
-        rows = self.rows.get(control, [])
-        limit = max(self.wall_batch() * 40, 2000) if control == WALL else BATCH[control] * 6
-        pos = self.positions.get(control, 0)
-        if direction:
-            self.selected(control)
-            pos = self.positions.get(control, pos)
-        else:
-            rows = []
-            pos = 0
-            src["start"] = page.get("start", src["start"])
-        append_in_place = False
-        if direction < 0:
-            if pos + len(fresh) >= limit:
-                return
-            rows = fresh + rows
-            pos += len(fresh)
-            src["start"] = page["start"]
-            if len(rows) > limit:
-                rows = rows[:limit]
-                src["next"] = src["start"] + len(rows)
-        else:
-            if pos < len(rows) + len(fresh) - limit:
-                return
-            src["next"] = page.get("next", 0)
-            if direction > 0 and rows and fresh and len(rows) + len(fresh) <= limit:
-                append_in_place = True
-            rows = rows + fresh
-            if len(rows) > limit:
-                chunk = (self.wall_batch() * 12) if control == WALL else BATCH[control] * 2
-                trim = max(len(rows) - limit, min(chunk, max(0, pos)))
-                src["start"] += trim
-                rows = rows[trim:]
-                pos = max(0, pos - trim)
-        if not rows:
-            if control != WALL or self.screen == "wall":
-                has_people = control == WALL and bool(self.rows.get(PEOPLE))
-                self.text("empty", "" if has_people else tr("暂无内容"))
-                if has_people:
-                    self.focus_on(PEOPLE)
-            if control == EPISODES:
-                self.focus_on(SEASONS)
-            elif control == SEASONS and self.screen == "detail":
-                self.focus_on(CAST if self.rows.get(CAST) else (RELATED if self.rows.get(RELATED) else 302))
-            return
-        if not direction and control == WALL:
-            want_pos = (src.get("target") or {}).pop("pos", 0)
-            pos = min(max(0, want_pos), len(rows) - 1)
-        if not direction and control != WALL:
-            src["start"] = page["start"]
-            target = src["target"]
-            field = "parentRatingKey" if control == SEASONS else "ratingKey"
-            match = next((i for i, r in enumerate(rows) if r["ratingKey"] == (page.get("focusKey") or target.get(field))), None)
-            if match is None:
-                if control == SEASONS:
-                    match = next((i for i, r in enumerate(rows) if r.get("index") != 0 and
-                                  (r.get("viewedLeafCount") or 0) < (r.get("leafCount") or 1)), 0)
-                else:
-                    match = next((i for i, r in enumerate(rows) if r.get("viewOffset")), None)
-                    if match is None:
-                        match = next((i for i, r in enumerate(rows) if not r.get("viewCount")), 0)
-            pos = match
-            if control == SEASONS:
-                for i, r in enumerate(rows):
-                    r["active"] = (i == pos)
-        if control != WALL or self.screen == "wall":
-            self.text("empty", "")
-        if append_in_place:
-            self.selected(control)
-            live_pos = min(max(0, self.positions.get(control, pos)), len(rows) - 1)
-            self.rows[control] = rows
-            if hasattr(self, "_dom_gen"):
-                self._dom_gen[control] = self._dom_gen.get(control, 0) + 1
-            view = self.getControl(control)
-            view.addItems([card(r, control) for r in fresh])
-            # Kodi 22 resets <panel> cursor to 0 on addItems(); restore live_pos immediately.
-            view.selectItem(live_pos)
-            self.positions[control] = live_pos
-        else:
-            self.bind(control, rows, pos)
-        if not direction:
-            if control == SEASONS:
-                self.season(rows[pos], src["target"])
-            elif control == EPISODES:
-                self.text("season_progress", season_progress_text(
-                    self.active_season, rows, page.get("total"),
-                    complete=src["start"] == 0 and not src["next"]))
-                self.describe(rows[pos], immediate_art=not self.detail_art)
-                self.focus_on(EPISODES)
-            elif self.screen == "wall":
-                if page.get("total") is not None:
-                    self.wall_total = page["total"]
-                    self._update_wall_count()
-                    self.ensure_scrub()
-                self.wall_highlight(rows[pos], immediate=True)
-                self.sync_wall_rail()
-                if self.wall_refocus:
-                    self.focus_on(WALL)
-                self.wall_refocus = True
-        elif control == WALL and self.screen == "wall":
-            self.sync_wall_rail()
-
-    # ── Detail Page ────────────────────────────────────────────────────────
+    def merge(self, *args, **kwargs):
+        return self.wall_view.merge(*args, **kwargs)
 
     def _set_active_season(self, season_key):
-        seasons = self.rows.get(SEASONS) or []
-        try:
-            ctrl = self.getControl(SEASONS)
-        except (RuntimeError, AttributeError):
-            ctrl = None
-        for i, row in enumerate(seasons):
-            is_act = row.get("ratingKey") == season_key
-            row["active"] = is_act
-            if ctrl is not None:
-                try:
-                    ctrl.getListItem(i).setProperty("active", "1" if is_act else "")
-                except RuntimeError:
-                    pass
+        return self.detail_view._set_active_season(season_key)
 
     def _bind_cast(self, cast):
-        capped = (cast or [])[:MAX_CAST_ITEMS]
-        existing = self.rows.get(CAST) or []
-        sig_new = [(c.get("tag"), c.get("role"), c.get("thumb")) for c in capped]
-        sig_old = [(c.get("tag"), c.get("role"), c.get("thumb")) for c in existing]
-        if existing and sig_new == sig_old:
-            self.rows[CAST] = capped
-            return
-        self.selected(CAST)
-        pos = self.positions.get(CAST, 0) if existing else 0
-        self.bind(CAST, capped, pos)
+        return self.detail_view._bind_cast(cast)
 
-    def season(self, row, target=None, focus_episodes=True):
-        with self._lock:
-            self.pending_season = None
-        target_ep = (target or {}).get("ratingKey", "")
-        season_key = row["ratingKey"]
-        series_key = (self.series or {}).get("ratingKey")
-        self._set_active_season(season_key)
+    def season(self, *args, **kwargs):
+        return self.detail_view.season(*args, **kwargs)
 
-        def fetch():
-            local = read("detail_local", self.server, "season", season_key, "", target_ep,
-                         allowed=("detail_local", "miss"))
-            if local.get("status") == "detail_local":
-                return local, True
-            return read("detail_bundle", self.server, "season", season_key, "", target_ep), False
-
-        def commit(result):
-            bundle, is_local = result
-            if self.screen != "detail" or not self.series or self.series.get("ratingKey") != series_key:
-                return
-            self.active_season = row
-            self._set_active_season(season_key)
-            self.text("empty", "")
-            ep_page = bundle.get("episodes") or {}
-            episodes = ep_page.get("items") or []
-            e_idx = min(max(0, bundle.get("episodeIndex") or 0), len(episodes) - 1) if episodes else 0
-            self.sources[EPISODES] = dict(
-                kind="episode", key=season_key,
-                start=ep_page.get("start", 0), next=ep_page.get("next", 0), target={},
-            )
-            self.bind(EPISODES, episodes, e_idx)
-            self.text("season_progress", season_progress_text(
-                row, episodes, ep_page.get("total"),
-                complete=ep_page.get("start", 0) == 0 and not ep_page.get("next"),
-            ))
-            active_row = episodes[e_idx] if episodes else self.series
-            if is_local:
-                self._prepare_local_tracks(active_row)
-                self.describe(active_row, immediate_art=True, fetch_opts=False)
-                if active_row and active_row.get("type") == "episode" and active_row.get("ratingKey"):
-                    self.load_play_options(active_row["ratingKey"])
-            else:
-                self._prepare_tracks_from_bundle(active_row, bundle)
-                self.describe(active_row, immediate_art=True, fetch_opts=False)
-            if focus_episodes:
-                self.focus_on(EPISODES if episodes else SEASONS)
-
-        self._cancel_jobs((EPISODES, 307))
-        with self._lock:
-            self.pending_opts = None
-        self.submit("open_season", fetch, commit)
-
-    def detail(self, row, origin_focus=None):
-        kind = row["type"]
-        key = row["ratingKey"]
-        target_season = ""
-        target_ep = ""
-        if kind == "episode" and row.get("grandparentRatingKey") and row.get("parentRatingKey"):
-            kind = "show"
-            key = row["grandparentRatingKey"]
-            target_season = row["parentRatingKey"]
-            target_ep = row["ratingKey"]
-        elif kind == "season" and row.get("parentRatingKey"):
-            kind = "show"
-            key = row["parentRatingKey"]
-            target_season = row["ratingKey"]
-        elif kind == "show":
-            hint = self.resume_hint.get(key) or {}
-            target_season = hint.get("parentRatingKey", "")
-            target_ep = hint.get("ratingKey", "")
-
-        if origin_focus is None:
-            origin_focus = self.getFocusId()
-        srv = self.server
-
-        def fetch():
-            local = read("detail_local", srv, kind, key, target_season, target_ep,
-                         allowed=("detail_local", "miss"))
-            if local.get("status") == "detail_local":
-                return local, True
-            return read("detail_bundle", srv, kind, key, target_season, target_ep), False
-
-        self._schedule_loading(0.12)
-        self.submit("open_screen", fetch,
-                    lambda res: self._commit_detail(res[0], kind, row, origin_focus, is_local=res[1]))
+    def detail(self, *args, **kwargs):
+        return self.detail_view.detail(*args, **kwargs)
 
     def _prepare_local_tracks(self, row):
-        self.track_key = row.get("ratingKey") if row else None
-        self.tracks, self.version = {}, None
-        self.default_version, self.default_tracks = None, {}
-        self.cached_versions = []
-        self.active_audio_stream = None
-        self.trailer = None
-        self.text("has_trailer", "")
-        self.text("sub_empty", "")
-        first_media = ((row or {}).get("Media") or [None])[0]
-        placeholder_audio = audio_only_format(first_media) if first_media else ""
-        self.text("audio_active", placeholder_audio or tr("音轨"))
-        self.text("sub_active", tr("字幕"))
+        return self.detail_view._prepare_local_tracks(row)
 
     def _prepare_tracks_from_bundle(self, row, bundle):
-        self.track_key = row.get("ratingKey")
-        self.tracks, self.version = {}, None
-        self.default_version, self.default_tracks = None, {}
-        self.cached_versions = bundle.get("versions") or []
-        self.active_audio_stream = None
-        extras = bundle.get("extras") or []
-        self.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
-        self.text("has_trailer", "yes" if self.trailer else "")
-        self.update_active_tracks(refresh_media=False)
+        return self.detail_view._prepare_tracks_from_bundle(row, bundle)
 
-    def _enrich_detail(self, kind, item_key, play_key, want_related):
-        srv = self.server
+    def _enrich_detail(self, *args, **kwargs):
+        return self.detail_view._enrich_detail(*args, **kwargs)
 
-        def apply(reply):
-            if self.screen != "detail":
-                return
-            anchor = (self.series or self.current or {}).get("ratingKey")
-            if anchor != item_key:
-                return
-            if reply.get("item"):
-                upd = reply["item"]
-                target_dict = None
-                if self.series and self.series.get("ratingKey") == item_key:
-                    target_dict = self.series
-                elif self.current and self.current.get("ratingKey") == item_key:
-                    target_dict = self.current
-                if target_dict is not None:
-                    for fld in (
-                        "Role", "GuestStar", "Director", "Writer", "Producer", "fullCredits",
-                        "Rating", "ratingImage", "audienceRatingImage", "Media", "Genre",
-                        "Collection", "studio", "tagline", "contentRating",
-                    ):
-                        if fld in upd:
-                            target_dict[fld] = upd[fld]
-                if self.current:
-                    cast = people(self.current, self.series or {})
-                    if cast:
-                        self._bind_cast(cast)
-                        self.update_facts(self.current, self.series or {}, self._props.get("logo", ""))
-            logo = reply.get("clearLogo") or ""
-            if logo and not logo.startswith("http"):
-                # Persist newly warmed ClearLogo for subsequent visits without
-                # hot-swapping text title -> ClearLogo mid-view on an open page.
-                if self.series:
-                    self.series["clearLogo"] = logo
-                elif self.current:
-                    self.current["clearLogo"] = logo
-            col = (reply.get("collection") or {}).get("items") or []
-            if col and not self.rows.get(COLLECTION):
-                self.collection_tag = reply.get("collectionTag") or self.collection_tag
-                self.text("col_title", self.collection_tag)
-                self.bind(COLLECTION, col)
-            rel = (reply.get("related") or {}).get("items") or []
-            if rel and not self.rows.get(RELATED):
-                self.bind(RELATED, rel)
-            if play_key and self.track_key == play_key:
-                extras = reply.get("extras") or []
-                self.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
-                self.text("has_trailer", "yes" if self.trailer else "")
-                self.cached_versions = reply.get("versions") or []
-                self.update_active_tracks(refresh_media=True)
-                if self.current and len(self.cached_versions) > 1:
-                    self.update_facts(self.current, self.series or {}, self._props.get("logo", ""))
-
-        self.submit("detail_enrich", lambda: read("detail_enrich", srv, kind, item_key, play_key or "", "1" if want_related else "0"), apply)
-
-    def _commit_detail(self, bundle, kind, fallback_row, origin_focus, is_local=False):
-        was_detail = self.screen == "detail"
-        if was_detail and xbmc.getCondVisibility("Control.IsVisible(301)"):
-            self.setFocusId(301)
-        self.navigate("detail", show=False, origin_focus=origin_focus)
-        self.text("empty", "")
-        self.text("logo", "")
-        with self._lock:
-            self.pending_art = self.pending_cast = self.pending_opts = self.pending_season = None
-        self.detail_art = ""
-
-        item = dict(bundle.get("item") or fallback_row or {})
-        logo_override = bundle.get("clearLogo") or ""
-        if logo_override and not logo_override.startswith("http"):
-            item["clearLogo"] = logo_override
-        elif (item.get("clearLogo") or "").startswith("http"):
-            item["clearLogo"] = ""
-
-        is_series = kind in ("show", "season")
-        self.series = item if is_series else None
-        self.active_season = None
-        self.collection_tag = bundle.get("collectionTag") or ""
-        self.text("series", "yes" if is_series else "")
-        self.text("col_title", self.collection_tag)
-        self.bind(COLLECTION, (bundle.get("collection") or {}).get("items") or [])
-        self.bind(RELATED, (bundle.get("related") or {}).get("items") or [])
-
-        if is_series:
-            seasons_page = bundle.get("seasons")
-            seasons = (seasons_page or {}).get("items") or []
-            s_idx = min(max(0, bundle.get("seasonIndex") or 0), len(seasons) - 1) if seasons else 0
-            if kind == "show":
-                for i, s_row in enumerate(seasons):
-                    s_row["active"] = (i == s_idx)
-                if seasons_page is not None:
-                    self.sources[SEASONS] = dict(
-                        kind="season", key=item["ratingKey"],
-                        start=seasons_page.get("start", 0), next=seasons_page.get("next", 0), target={},
-                    )
-                self.bind(SEASONS, seasons, s_idx)
-                self.active_season = seasons[s_idx] if seasons else None
-            else:
-                one_season = dict(fallback_row, active=True)
-                self.bind(SEASONS, [one_season], 0)
-                self.active_season = one_season
-
-            ep_page = bundle.get("episodes")
-            episodes = (ep_page or {}).get("items") or []
-            e_idx = min(max(0, bundle.get("episodeIndex") or 0), len(episodes) - 1) if episodes else 0
-            if self.active_season and ep_page is not None:
-                self.sources[EPISODES] = dict(
-                    kind="episode", key=self.active_season["ratingKey"],
-                    start=ep_page.get("start", 0), next=ep_page.get("next", 0), target={},
-                )
-                self.bind(EPISODES, episodes, e_idx)
-                self.text("season_progress", season_progress_text(
-                    self.active_season, episodes, ep_page.get("total"),
-                    complete=ep_page.get("start", 0) == 0 and not ep_page.get("next"),
-                ))
-            else:
-                self.bind(EPISODES, [])
-                self.text("season_progress", season_progress_text(self.active_season))
-
-            active_row = episodes[e_idx] if episodes else item
-            target_focus = (
-                EPISODES if episodes else
-                SEASONS if seasons else
-                CAST if people(active_row, self.series or {}) else
-                RELATED if self.rows.get(RELATED) else 302
-            )
-        else:
-            self.bind(SEASONS, [])
-            self.bind(EPISODES, [])
-            self.text("season_progress", "")
-            active_row = item
-            target_focus = 301
-
-        if is_local:
-            self._prepare_local_tracks(active_row)
-        else:
-            self._prepare_tracks_from_bundle(active_row, bundle)
-        self.describe(active_row, immediate_art=True, fetch_opts=False)
-        self._clear_loading()
-        self.text("screen", "detail")
-        self.focus_on(target_focus)
-        if is_local:
-            play_key = bundle.get("playKey") or (active_row.get("ratingKey") if active_row and active_row.get("type") in ("movie", "episode") else "")
-            self._enrich_detail(kind, item["ratingKey"], play_key, want_related=not bool(self.rows.get(RELATED)))
+    def _commit_detail(self, *args, **kwargs):
+        return self.detail_view._commit_detail(*args, **kwargs)
 
     def _refresh_series_in_place(self):
-        if not self.series or not self.series.get("ratingKey"):
-            return
-        srv = self.server
-        show_key = self.series["ratingKey"]
-        season_key = (self.active_season or {}).get("ratingKey", "")
-        ep_key = (self.current or {}).get("ratingKey", "")
-
-        def fetch():
-            local = read("detail_local", srv, "show", show_key, season_key, ep_key,
-                         allowed=("detail_local", "miss"))
-            if local.get("status") == "detail_local":
-                return local, True
-            return read("detail_bundle", srv, "show", show_key, season_key, ep_key), False
-
-        def commit(res):
-            bundle, is_local = res
-            if self.screen != "detail" or not self.series or self.series.get("ratingKey") != show_key:
-                return
-            if bundle.get("item"):
-                for fld in ("viewCount", "viewOffset", "viewedLeafCount", "leafCount", "userRating"):
-                    self.series.pop(fld, None)
-                self.series.update(bundle["item"])
-                self._sync_item_watch_state(self.series)
-            seasons_page = bundle.get("seasons") or {}
-            seasons = seasons_page.get("items") or []
-            if seasons:
-                s_idx = min(max(0, bundle.get("seasonIndex") or 0), len(seasons) - 1)
-                for i, s_row in enumerate(seasons):
-                    s_row["active"] = (i == s_idx)
-                self.active_season = seasons[s_idx]
-                self.sources[SEASONS] = dict(
-                    kind="season", key=show_key,
-                    start=seasons_page.get("start", 0), next=seasons_page.get("next", 0), target={},
-                )
-                self.bind(SEASONS, seasons, s_idx)
-            ep_page = bundle.get("episodes") or {}
-            episodes = ep_page.get("items") or []
-            e_idx = min(max(0, bundle.get("episodeIndex") or 0), len(episodes) - 1) if episodes else 0
-            if self.active_season:
-                self.sources[EPISODES] = dict(
-                    kind="episode", key=self.active_season["ratingKey"],
-                    start=ep_page.get("start", 0), next=ep_page.get("next", 0), target={},
-                )
-            self.bind(EPISODES, episodes, e_idx)
-            self.text("season_progress", season_progress_text(
-                self.active_season, episodes, ep_page.get("total"),
-                complete=ep_page.get("start", 0) == 0 and not ep_page.get("next"),
-            ))
-            active_row = episodes[e_idx] if episodes else self.series
-            if is_local:
-                self._prepare_local_tracks(active_row)
-            else:
-                self._prepare_tracks_from_bundle(active_row, bundle)
-            self.describe(active_row, immediate_art=not self.detail_art, fetch_opts=is_local)
-
-        self.submit("open_season", fetch, commit)
+        return self.detail_view._refresh_series_in_place()
 
     def refresh_title(self, key):
-        def update(item):
-            self._sync_item_watch_state(item)
-            if self.screen != "detail" or not self.current:
-                return
-            if self.series and self.series.get("ratingKey") == key:
-                self.series.update(item)
-                self.describe(self.current, immediate_art=not self.detail_art)
-                return
-            if self.current.get("ratingKey") != key:
-                return
-            for field in ("viewOffset", "viewCount", "userRating"):
-                self.current.pop(field, None)
-            self.current.update(item)
-            self.describe(self.current, immediate_art=not self.detail_art)
-        self.submit("details", lambda: read("item_details", self.server, key)["item"], update)
+        return self.detail_view.refresh_title(key)
 
-    def describe(self, row, immediate_art=False, fetch_opts=True):
-        self.current = row
-        show = self.series or {}
-        hero_name = (show.get("title") if self.series else row.get("title")) or row.get("title", "")
-        self.text("title", hero_name)
-        self.text("longtitle", "yes" if visual_width(hero_name) > 22 else "")
-        eyebrow = (show.get("originalTitle") if self.series else row.get("originalTitle")) or ""
-        self.text("eyebrow", eyebrow if eyebrow != hero_name else "")
-        raw_logo = row.get("clearLogo") or show.get("clearLogo") or ""
-        logo = raw_logo if (raw_logo and not raw_logo.startswith("http")) else ""
-        self.text("logo", logo)
-        self.update_facts(row, show, logo)
-        watched = bool(row.get("viewCount"))
-        self.text("is_watched", "yes" if watched else "")
-        self.text("watch_label", tr("标为未观看") if watched else tr("标为已观看"))
-        self.text("is_rated", "yes" if row.get("userRating") else "")
-        self.text("rate_label", tr("设置评分"))
-
-        if fetch_opts and row.get("ratingKey") != self.track_key:
-            self.track_key = row.get("ratingKey")
-            self.tracks, self.version = {}, None
-            self.default_version, self.default_tracks = None, {}
-            self.cached_versions, self.active_audio_stream = [], None
-            self.trailer = None
-            self.text("has_trailer", "")
-            self.text("sub_empty", "")
-            # Show instant audio-only placeholder from row metadata while scrolling episodes.
-            first_media = (row.get("Media") or [None])[0]
-            placeholder_audio = audio_only_format(first_media) if first_media else ""
-            self.text("audio_active", placeholder_audio or tr("音轨"))
-            self.text("sub_active", tr("字幕"))
-            if row["type"] in ("movie", "episode") and self.track_key:
-                if immediate_art:
-                    with self._lock:
-                        self.pending_opts = None
-                    self.load_play_options(self.track_key)
-                else:
-                    with self._lock:
-                        self.pending_opts = (time.monotonic() + 0.12, self.track_key)
-                    self._notify()
-
-        self.media_info(row, show)
-        summary = " ".join((row.get("summary") or show.get("summary") or "").split())
-        plot, clipped = short_plot(summary, max_units=54, max_lines=3)
-        self.text("plot", plot)
-        self.text("clipped", "yes" if clipped else "")
-        resuming = bool(row.get("viewOffset"))
-        self.text("play", tr("继续观看") if resuming else tr("播放"))
-        self.text("resuming", "yes" if resuming else "")
-        if resuming and row.get("duration"):
-            pct = max(3, min(97, int(100 * row["viewOffset"] / row["duration"])))
-            self.text("play_progress", str(pct))
-        else:
-            self.text("play_progress", "")
-        self.text("restart", tr("从头播放"))
-        self.text("playable", "yes" if row["type"] in ("episode", "movie") else "")
-        self.text("poster", show.get("thumb") or row.get("thumb"))
-        if self.screen == "detail" and not self.modal:
-            cur_f = self.getFocusId()
-            if not resuming and (self.focus == 305 or cur_f == 305):
-                self.focus_on(301)
-            elif not clipped and (self.focus == 302 or cur_f == 302):
-                self.focus_on(self._fallback_focus())
-
-        art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art") or ""
-        if immediate_art or not self.detail_art:
-            with self._lock:
-                self.pending_art = None
-            self._set_detail_backdrop(art)
-        elif art != self.detail_art:
-            with self._lock:
-                self.pending_art = (time.monotonic() + 0.12, art)
-            self._notify()
-        else:
-            with self._lock:
-                self.pending_art = None
-
-        cast = people(row, show)[:MAX_CAST_ITEMS]
-        if cast != self.rows.get(CAST):
-            if immediate_art or not self.rows.get(CAST):
-                with self._lock:
-                    self.pending_cast = None
-                self._bind_cast(cast)
-            else:
-                with self._lock:
-                    self.pending_cast = (time.monotonic() + 0.12, cast)
-                self._notify()
-        else:
-            with self._lock:
-                self.pending_cast = None
+    def describe(self, *args, **kwargs):
+        return self.detail_view.describe(*args, **kwargs)
 
     def update_facts(self, row, show, logo):
-        rem = remaining_text(row)
-        base = facts(row, versions_count=len(self.cached_versions))
-        parts = []
-        if logo:
-            name = (show.get("title") if self.series else row.get("title")) or ""
-            if name:
-                parts.append(f"[B][COLOR FFF5F7FA]{name}[/COLOR][/B]")
-        if self.series and row.get("type") == "episode":
-            ep_title = title(row)
-            if not logo:
-                ep_title = f"[B][COLOR FFF5F7FA]{ep_title}[/COLOR][/B]"
-            parts.append(ep_title)
-        if base:
-            parts.append(base)
-        if rem:
-            parts.append(rem)
-        self.text("facts", "   ·   ".join(parts))
+        return self.detail_view.update_facts(row, show, logo)
 
     def load_play_options(self, key):
-        def apply(reply):
-            if self.screen != "detail" or self.track_key != key:
-                return
-            logo = reply.get("clearLogo") or ""
-            if logo and not logo.startswith("http"):
-                if self.series:
-                    self.series["clearLogo"] = logo
-                elif self.current:
-                    self.current["clearLogo"] = logo
-            extras = reply.get("extras") or []
-            self.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
-            self.text("has_trailer", "yes" if self.trailer else "")
-            self.cached_versions = reply.get("versions") or []
-            self.update_active_tracks()
-            if self.current and len(self.cached_versions) > 1:
-                self.update_facts(self.current, self.series or {}, self._props.get("logo", ""))
-        self.submit(307, lambda: read("play_options", self.server, key), apply)
+        return self.detail_view.load_play_options(key)
 
-    def update_active_tracks(self, refresh_media=True):
-        versions = self.cached_versions
-        if not versions:
-            self.text("audio_active", tr("音轨"))
-            self.text("sub_active", tr("字幕"))
-            self.text("sub_empty", "")
-            return
-        version = next((v for v in versions if v["id"] == self.version), None) or versions[0]
-        streams = version.get("streams") or []
-        audios = [s for s in streams if s.get("streamType") == 2]
-        subs = [s for s in streams if s.get("streamType") == 3]
-
-        # Apply per-series sticky track memory when switching episodes.
-        series_key = (self.series or {}).get("ratingKey")
-        if series_key:
-            if "audio" not in self.tracks and audios:
-                sticky_a = prefs.match_series_track(series_key, "audio", audios, server=self.server)
-                if sticky_a:
-                    self.tracks["audio"] = sticky_a
-            if "subtitle" not in self.tracks and subs:
-                sticky_s = prefs.match_series_track(series_key, "subtitle", subs, server=self.server)
-                if sticky_s:
-                    self.tracks["subtitle"] = sticky_s
-
-        audio_sel = self.tracks.get("audio")
-        audio_s = next((s for s in audios if str(s["id"]) == audio_sel), None) if audio_sel else None
-        if not audio_s:
-            audio_s = next((s for s in audios if s.get("selected")), None) or (audios[0] if audios else None)
-
-        sub_sel = self.tracks.get("subtitle")
-        if sub_sel == "off":
-            sub_s = None
-            sub_text = tr("关闭")
-        elif sub_sel:
-            sub_s = next((s for s in subs if str(s["id"]) == sub_sel), None)
-            sub_text = stream_label(sub_s, "subtitle") if sub_s else tr("关闭")
-        else:
-            sub_s = next((s for s in subs if s.get("selected")), None)
-            sub_text = stream_label(sub_s, "subtitle") if sub_s else (tr("关闭") if subs else tr("无字幕"))
-
-        self.text("audio_active", stream_label(audio_s, "audio") if audio_s else tr("无音轨"))
-        self.text("sub_active", sub_text)
-        self.text("sub_empty", "yes" if not subs else "")
-
-        # Always compute default_tracks for the resolved version so selecting one
-        # track (audio or subtitle) never discards the other default track on play.
-        defaults = {}
-        if audio_s:
-            defaults["audio"] = str(audio_s["id"])
-        if subs:
-            defaults["subtitle"] = str(sub_s["id"]) if sub_s else "off"
-        self.default_tracks = defaults
-        self.default_version = version["id"] if (len(versions) == 1 and not self.version) else None
-
-        self.active_audio_stream = audio_s
-        if refresh_media and self.current:
-            self.media_info(self.current, self.series or {})
+    def update_active_tracks(self, *args, **kwargs):
+        return self.detail_view.update_active_tracks(*args, **kwargs)
 
     def media_info(self, row, show):
-        score_rows = badges(row, show)[:8]
-        self.text("has340", "yes" if score_rows else "")
-        for i in range(8):
-            prefix = f"r{i}."
-            if i < len(score_rows):
-                item = score_rows[i]
-                self.text(prefix + "icon", item["icon"])
-                self.text(prefix + "wide", "yes" if item["icon"] in ("pb-imdb.png", "pb-tmdb.png") else "")
-                self.text(prefix + "val", item["title"])
-                self.text(prefix + "series", "yes" if item["series"] else "")
-                if i < 7:
-                    self.text(prefix + "more", "yes" if i + 1 < len(score_rows) else "")
-            else:
-                for k in ("icon", "wide", "val", "series"):
-                    self.text(prefix + k, "")
-                if i < 7:
-                    self.text(prefix + "more", "")
-        versions = row.get("Media") or []
-        chosen = next((v for v in versions if self.version and str(v.get("id")) == str(self.version)), None)
-        base_media = chosen or (versions[0] if versions else {})
-        media = dict(base_media)
-        if self.cached_versions:
-            cached = next((v for v in self.cached_versions if self.version and str(v.get("id")) == str(self.version)), None) or self.cached_versions[0]
-            if cached:
-                merged = dict(base_media)
-                merged.update({k: v for k, v in cached.items() if v not in (None, "", 0)})
-                if not merged.get("dynamicRange"):
-                    dr = dynamic_range(cached) or dynamic_range(base_media)
-                    if dr:
-                        merged["dynamicRange"] = dr
-                media = merged
-        res, hdr = quality(media)
-        vcodec, acodec, channels = media_badges(media, self.active_audio_stream)
-        self.text("resolution", res)
-        self.text("dynamic", hdr)
-        self.text("vcodec", vcodec)
-        self.text("acodec", acodec)
-        self.text("channels", channels)
-        if acodec in ("pb-a-atmos.png", "pb-a-truehd.png", "pb-a-ddp.png", "pb-a-dd.png"):
-            audio_pill = "pb-pill-dolby-58.png"
-        elif acodec in ("pb-a-dtshdma.png", "pb-a-dtsx.png", "pb-a-dts.png"):
-            audio_pill = "pb-pill-dts-58.png"
-        else:
-            audio_pill = "pb-glass-pill-58.png"
-        self.text("audio_pill", audio_pill)
-        self.text("has_specs", "yes" if any((res, hdr, vcodec, acodec, channels)) else "")
+        return self.detail_view.media_info(row, show)
 
-    def choose_track(self, kind, keep_focus=False):
-        key = self.track_key
-        def choose(versions):
-            if self.screen != "detail" or self.track_key != key:
-                return
-            self.cached_versions = versions
-            if not versions:
-                self.toast(tr("此项目没有可直接播放的单文件版本。"))
-                return
+    def choose_track(self, *args, **kwargs):
+        return self.detail_view.choose_track(*args, **kwargs)
 
-            def open_version_picker(on_picked, keep_f=False):
-                items = []
-                pre = 0
-                for i, v in enumerate(versions):
-                    is_cur = v["id"] == self.version
-                    if is_cur:
-                        pre = i
-                    items.append({"label": version_label(v), "checked": is_cur})
-                def picked(idx):
-                    if 0 <= idx < len(versions):
-                        on_picked(versions[idx])
-                self.open_modal(tr("选择版本"), items, picked, preselect=pre, keep_focus=keep_f)
+    def choose_density(self, *args, **kwargs):
+        return self.modals.choose_density(*args, **kwargs)
 
-            def open_stream_picker(version, keep_f=False):
-                streams = [v for v in version.get("streams", []) if v["streamType"] == (2 if kind == "audio" else 3)]
-                if not streams and len(versions) <= 1:
-                    self.toast(tr("无可用音轨" if kind == "audio" else "无可用字幕"))
-                    return
-                previous = self.tracks.get(kind, "")
-                default_s = next((v for v in streams if v.get("selected")), None)
-                if not default_s and kind == "audio" and streams:
-                    default_s = streams[0]
-                default_id = str(default_s["id"]) if default_s else ("off" if kind == "subtitle" else "")
-                valid_ids = {str(v["id"]) for v in streams}
-                if kind == "subtitle":
-                    valid_ids.add("off")
-                active_id = previous if previous in valid_ids else default_id
+    def choose_genre(self, *args, **kwargs):
+        return self.modals.choose_genre(*args, **kwargs)
 
-                items = []
-                ids = []
-                stream_by_id = {}
-                if kind == "subtitle":
-                    off_sub = tr("默认") if default_id == "off" else ""
-                    items.append({"label": tr("关闭"), "sub": off_sub, "checked": active_id == "off"})
-                    ids.append("off")
-                for v in streams:
-                    sid = str(v["id"])
-                    stream_by_id[sid] = v
-                    main, meta = stream_row(v, kind)
-                    if sid == default_id and tr("默认") not in meta:
-                        meta = " · ".join(x for x in (meta, tr("默认")) if x)
-                    items.append({"label": main, "sub": meta, "checked": sid == active_id})
-                    ids.append(sid)
-                if len(versions) > 1:
-                    items.append({"label": tr("选择版本"), "sub": version_label(version), "accent": True})
-                    ids.append("__version__")
-                pre = ids.index(active_id) if active_id in ids else 0
-                sub = version_label(version)
+    def open_sort_menu(self, *args, **kwargs):
+        return self.modals.open_sort_menu(*args, **kwargs)
 
-                def picked(idx):
-                    if idx < 0 or idx >= len(ids):
-                        return
-                    if ids[idx] == "__version__":
-                        def swapped(v_new):
-                            if v_new["id"] != version["id"]:
-                                self.version = v_new["id"]
-                                self.tracks = {}
-                                self.update_active_tracks()
-                            open_stream_picker(v_new, keep_f=True)
-                        open_version_picker(swapped, keep_f=True)
-                        return
-                    self.version = version["id"]
-                    chosen_id = ids[idx]
-                    self.tracks[kind] = chosen_id
-                    series_key = (self.series or {}).get("ratingKey")
-                    if series_key:
-                        if chosen_id == "off":
-                            prefs.remember_series_track(series_key, kind, off=True, server=self.server)
-                        else:
-                            prefs.remember_series_track(series_key, kind, stream=stream_by_id.get(chosen_id), server=self.server)
-                    self.update_active_tracks()
-                    self.close_modal()
-
-                drop_anchor = ("audio_series" if self.series else "audio_movie") if kind == "audio" else ("sub_series" if self.series else "sub_movie")
-                self.open_modal(tr("音轨" if kind == "audio" else "字幕"), items, picked, preselect=pre, subtitle=sub, keep_focus=keep_f, anchor=drop_anchor)
-
-            version = next((v for v in versions if v["id"] == self.version), None)
-            if not version and len(versions) > 1:
-                open_version_picker(lambda v: open_stream_picker(v, keep_f=True), keep_f=keep_focus)
-                return
-            open_stream_picker(version or versions[0], keep_f=keep_focus)
-
-        if self.cached_versions:
-            choose(self.cached_versions)
-        else:
-            self.submit(306, lambda: read("play_options", self.server, key)["versions"], choose)
-
-    # ── Menus, Settings & Actions ──────────────────────────────────────────
-
-    def choose_genre(self, keep_focus=False):
-        if not self.section:
-            return
-        section = self.section
-        seq = self.modal_seq
-        def pick(page):
-            if self.screen != "wall" or self.section != section or self.modal_seq != seq:
-                return
-            items = page.get("items") or []
-            if not items:
-                self.toast(tr("暂无内容"))
-                return
-            labels = [tr("全部类型")] + [entry["title"] for entry in items]
-            keys = [""] + [entry["ratingKey"] for entry in items]
-            preselect = keys.index(self.genre) if self.genre in keys else 0
-            rows = [{"label": lbl, "checked": keys[i] == self.genre} for i, lbl in enumerate(labels)]
-            def picked(choice):
-                if choice < 0 or choice >= len(keys):
-                    return
-                self.genre = keys[choice]
-                self.genre_title = "" if choice == 0 else labels[choice]
-                if self.wall_mode == "collections":
-                    self.wall_mode = "all"
-                self.pending_origin_focus = (self.modal or {}).get("return_focus")
-                self.close_modal(refocus=False)
-                self.reload_wall()
-            self.open_modal(tr("按类型筛选"), rows, picked, preselect=preselect, keep_focus=keep_focus, anchor="top")
-        self.submit(202, lambda: read("genres", self.server, section["type"], section["key"], "0", "50")["page"], pick)
-
-    def open_sort_menu(self, keep_focus=False):
-        options = (("", "默认"), ("title", "标题"), ("year", "年份"), ("recent", "最近添加"), ("rating", "评分"))
-        keys = [x[0] for x in options]
-        pre = keys.index(self.sort) if self.sort in keys else 0
-        items = [{"label": tr(x[1]), "checked": x[0] == self.sort} for x in options]
-        def picked(choice):
-            if 0 <= choice < len(keys):
-                self.sort = keys[choice]
-                if self.wall_mode == "collections":
-                    self.wall_mode = "all"
-                self.pending_origin_focus = (self.modal or {}).get("return_focus")
-                self.close_modal(refocus=False)
-                self.reload_wall()
-        self.open_modal(tr("排序"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
-
-    def open_filter_menu(self, keep_focus=False):
-        options = [
-            ("", "全部", ""),
-            ("unwatched", "未观看", ""),
-            ("watched", "已观看", ""),
-        ]
-        if self.section and self.section.get("type") == "movie":
-            options.append(("uhd", "4K", ""))
-        options.extend([
-            ("__genre__", "按类型筛选", self.genre_title),
-            ("__density__", "每行海报数", tr("{n} 列").format(n=self.wall_cols)),
-        ])
-        if self.search or self.sort or self.filter or self.genre:
-            options.append(("__clear__", "清除搜索与筛选", ""))
-        keys = [x[0] for x in options]
-        pre = keys.index(self.filter) if self.filter in keys else 0
-        items = [{"label": tr(x[1]), "sub": x[2], "checked": x[0] == self.filter} for x in options]
-        def picked(choice):
-            if choice < 0 or choice >= len(keys):
-                return
-            kind = keys[choice]
-            if kind == "__genre__":
-                self.choose_genre(keep_focus=True)
-            elif kind == "__density__":
-                self.choose_density(keep_focus=True)
-            elif kind == "__clear__":
-                self.search = self.sort = self.filter = self.genre = self.genre_title = ""
-                self.wall_mode = "all"
-                self.pending_origin_focus = (self.modal or {}).get("return_focus")
-                self.close_modal(refocus=False)
-                self.reload_wall()
-            else:
-                self.filter = kind
-                self.wall_mode = kind if kind in ("unwatched", "uhd") else "all"
-                self.pending_origin_focus = (self.modal or {}).get("return_focus")
-                self.close_modal(refocus=False)
-                self.reload_wall()
-        self.open_modal(tr("筛选"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
+    def open_filter_menu(self, *args, **kwargs):
+        return self.modals.open_filter_menu(*args, **kwargs)
 
     def context_menu(self):
-        control = self.getFocusId()
-        row = None
-        if self.screen == "home" and control in (CONTINUE, RECENT, TOP_UNWATCHED):
-            row = self.selected(control)
-        elif self.screen == "wall" and control == WALL:
-            row = self.selected(WALL)
-        elif self.screen == "detail":
-            row = self.selected(control) if control in (EPISODES, COLLECTION, RELATED) else self.current
-        if not row or not row.get("ratingKey"):
-            return
-        kind = row.get("type")
-        actions = []
-        if self.screen == "home" and control == CONTINUE and kind == "episode":
-            actions.append((tr("前往剧集"), lambda origin: self.detail(row, origin_focus=origin), "nav"))
-        elif (self.screen in ("home", "wall") or (self.screen == "detail" and control in (COLLECTION, RELATED))) and kind != "collection":
-            actions.append((tr("详情"), lambda origin: self.detail(row, origin_focus=origin), "nav"))
-        if kind in ("movie", "episode"):
-            if self.screen == "home" or (self.screen == "detail" and control == EPISODES):
-                actions.append((tr("从头播放"), lambda _o: self.play(row, False), "stay"))
-            if self.screen == "detail" and control == EPISODES:
-                actions.append((tr("音轨"), lambda _o: self.choose_track("audio", keep_focus=True), "modal"))
-                actions.append((tr("字幕"), lambda _o: self.choose_track("subtitle", keep_focus=True), "modal"))
-            if self.screen == "detail" and control not in (COLLECTION, RELATED):
-                use_cached = row.get("ratingKey") == self.track_key
-                actions.append((tr("媒体信息"), lambda _o: self.open_text_modal(
-                    tr("媒体信息"),
-                    media_info_sheet(row, self.cached_versions if use_cached else None, version_id=self.version if use_cached else None),
-                    subtitle=title(row), keep_focus=True,
-                ), "modal"))
-            watched = bool(row.get("viewCount"))
-            actions.append((tr("标为未观看") if watched else tr("标为已观看"),
-                            lambda _o: self.toggle_watched(row, "unwatched" if watched else "watched"), "stay"))
-        if kind in ("movie", "show", "episode"):
-            actions.append((tr("设置评分"), lambda _o: self.rate_item(row, keep_focus=True), "modal"))
-        if self.screen == "wall" and self.section and not self.collection_key:
-            actions.append((tr("排序"), lambda _o: self.open_sort_menu(keep_focus=True), "modal"))
-            actions.append((tr("筛选"), lambda _o: self.open_filter_menu(keep_focus=True), "modal"))
-            if self.wall_mode != "collections":
-                actions.append((tr("随便看"), lambda origin: self.shuffle_wall(origin_focus=origin), "nav"))
-        if not actions:
-            return
-        items = [{"label": label} for label, _, _ in actions]
-        def picked(idx):
-            if idx < 0 or idx >= len(actions):
-                return
-            origin = (self.modal or {}).get("return_focus") or control
-            _, fn, mode = actions[idx]
-            if mode == "nav":
-                self.pending_origin_focus = origin
-                self.close_modal(refocus=False)
-            elif mode == "stay":
-                self.close_modal(refocus=True)
-            fn(origin)
-        self.open_modal(title(row), items, picked)
+        return self.modals.context_menu()
 
     def _sync_item_watch_state(self, src_row):
-        if not src_row or not src_row.get("ratingKey"):
-            return
-        key = src_row["ratingKey"]
-        if getattr(self, "screen", "") != "wall":
-            self._wall_watch_dirty = True
-
-        def apply_fields(target):
-            for fld in ("viewCount", "viewOffset", "progress", "duration", "leafCount", "viewedLeafCount", "lastViewedAt"):
-                if fld in src_row and src_row[fld] is not None:
-                    target[fld] = src_row[fld]
-                elif fld in ("viewCount", "viewOffset", "progress"):
-                    target.pop(fld, None)
-
-        for cid in (WALL, EPISODES, SEASONS, COLLECTION, RELATED):
-            rows = self.rows.get(cid)
-            if not rows:
-                continue
-            hits = []
-            for idx, r in enumerate(rows):
-                if r.get("ratingKey") == key:
-                    apply_fields(r)
-                    hits.append((idx, r))
-            if not hits:
-                continue
-            updated_in_place = True
-            try:
-                ctrl = self.getControl(cid)
-                size_fn = getattr(ctrl, "size", None)
-                ctrl_len = size_fn() if callable(size_fn) else len(rows)
-                for idx, r in hits:
-                    if idx < 0 or idx >= ctrl_len:
-                        raise ValueError("listitem index out of range")
-                    li = ctrl.getListItem(idx)
-                    if li is None:
-                        raise ValueError("missing listitem")
-                    w_prop, p_prop = _card_watch_props(r)
-                    li.setProperty("watched", w_prop)
-                    li.setProperty("progress", p_prop)
-            except (RuntimeError, AttributeError, ValueError, TypeError):
-                updated_in_place = False
-            if not updated_in_place:
-                self.bind(cid, rows, self.positions.get(cid, 0))
-        for _scr, _foc, parent in self.stack:
-            if not parent:
-                continue
-            lists = parent[-1]
-            for _cid, entry in lists.items():
-                for r in entry[0]:
-                    if r.get("ratingKey") == key:
-                        apply_fields(r)
+        return self.modals._sync_item_watch_state(src_row)
 
     def _propagate_watch_state(self, key, watched):
-        self._sync_item_watch_state({"ratingKey": key, "viewCount": 1 if watched else 0})
+        return self.modals._propagate_watch_state(key, watched)
 
     def toggle_watched(self, row, state):
-        key = row["ratingKey"]
-        was_watched = bool(row.get("viewCount"))
-        now_watched = state == "watched"
-        def done(reply):
-            row["viewCount"] = 1 if now_watched else 0
-            row.pop("viewOffset", None)
-            row.pop("progress", None)
-            self.toast(tr("观看状态已保存，本地缓存稍后更新。") if reply.get("status") == "saved_cache_error" else tr("已更新观看状态"))
-            self.wall_cache.clear()
-            self.load_home(initial=False)
-            self._propagate_watch_state(key, now_watched)
-            if self.screen == "wall" and self.filter in ("unwatched", "watched", "progress"):
-                self.reload_wall(focus_wall=False)
-            elif self.screen == "detail" and self.current:
-                if row.get("type") == "episode" and was_watched != now_watched:
-                    delta = 1 if now_watched else -1
-                    if self.active_season:
-                        cur_v = int(self.active_season.get("viewedLeafCount") or 0)
-                        total_l = int(self.active_season.get("leafCount") or len(self.rows.get(EPISODES) or []))
-                        self.active_season["viewedLeafCount"] = max(0, min(total_l, cur_v + delta))
-                        if self.rows.get(SEASONS):
-                            self.bind(SEASONS, self.rows[SEASONS], self.positions.get(SEASONS, 0))
-                        ep_src = self.sources.get(EPISODES) or {}
-                        ep_rows = self.rows.get(EPISODES) or []
-                        self.text("season_progress", season_progress_text(
-                            self.active_season, ep_rows,
-                            complete=bool(ep_rows) and ep_src.get("start", 0) == 0 and not ep_src.get("next")))
-                    if self.series and self.series.get("leafCount"):
-                        s_cur = int(self.series.get("viewedLeafCount") or 0)
-                        s_tot = int(self.series["leafCount"])
-                        self.series["viewedLeafCount"] = max(0, min(s_tot, s_cur + delta))
-                        self._sync_item_watch_state(self.series)
-                self.describe(self.current, immediate_art=True)
-        self.submit("watch", lambda: read("watch_mark", self.server, key, state, allowed=("ok", "saved_cache_error")), done)
+        return self.modals.toggle_watched(row, state)
 
-    def rate_item(self, row, keep_focus=False):
-        key = row["ratingKey"]
-
-        def show_picker():
-            choices = [tr("清除评分")] + [f"{value / 2:.1f} ★" for value in range(1, 11)]
-            current = row.get("userRating")
-            preselect = max(0, min(10, round(float(current)))) if current else 0
-            items = [{"label": lbl, "checked": i == preselect and (i > 0 or not current)} for i, lbl in enumerate(choices)]
-            def picked(choice):
-                if choice < 0 or choice >= len(choices):
-                    return
-                self.close_modal()
-                score = -1 if choice == 0 else choice
-                def done(reply):
-                    if score < 0:
-                        row.pop("userRating", None)
-                    else:
-                        row["userRating"] = float(score)
-                    self.toast(tr("评分已保存，本地缓存稍后更新。") if reply.get("status") == "saved_cache_error" else tr("评分已保存"))
-                    if self.screen == "detail" and self.current:
-                        self.describe(self.current, immediate_art=True)
-                self.submit("rate", lambda: read("rating_set", self.server, key, str(score), allowed=("ok", "saved_cache_error")), done)
-            self.open_modal(tr("设置评分"), items, picked, preselect=preselect, subtitle=title(row), keep_focus=keep_focus)
-
-        if "userRating" not in row and "Media" not in row and "summary" not in row:
-            seq = self.modal_seq
-            def loaded(item):
-                if self.modal_seq != seq and not keep_focus:
-                    return
-                if item and "userRating" in item:
-                    row["userRating"] = item["userRating"]
-                show_picker()
-            self.submit("modal", lambda: read("item_details", self.server, key)["item"], loaded)
-            return
-        show_picker()
+    def rate_item(self, *args, **kwargs):
+        return self.modals.rate_item(*args, **kwargs)
 
     def open_account_menu(self):
-        items = [
-            {"label": tr("同步范围")},
-            {"label": tr("同步状态")},
-            {"label": tr("切换服务器")},
-            {"label": tr("插件设置")},
-            {"label": tr("退出登录")},
-        ]
-        def picked(choice):
-            if choice == 0:
-                self.open_sync_settings(keep_focus=True)
-            elif choice == 1:
-                self.show_sync_status(keep_focus=True)
-            elif choice == 2:
-                self.switch_server(keep_focus=True)
-            elif choice == 3:
-                self.open_plugin_settings(keep_focus=True)
-            elif choice == 4:
-                self.close_modal()
-                if not xbmcgui.Dialog().yesno("CineBridge", tr("清除本机授权、服务器选择、媒体缓存和待发送的观看进度？")):
-                    return
-                def logged_out(_reply):
-                    self.alive = False
-                    self._notify()
-                    self.close()
-                self.submit("logout", lambda: read("logout", allowed=("login",)), logged_out)
-        self.open_modal(self.home.get("name") or "CineBridge", items, picked, anchor="top")
+        return self.modals.open_account_menu()
 
-    def choose_startup_delay(self, keep_focus=False):
-        addon = xbmcaddon.Addon()
-        try:
-            current = max(0, min(30, int(addon.getSettingInt("cinema_startup_delay"))))
-        except (AttributeError, TypeError, ValueError):
-            current = 0
-        options = (0, 3, 5, 10, 15, 30)
-        if current not in options:
-            options = tuple(sorted(options + (current,)))
-        items = [
-            {
-                "label": tr("立即") if sec == 0 else tr("{n} 秒").format(n=sec),
-                "checked": sec == current,
-            }
-            for sec in options
-        ]
-        pre = options.index(current)
+    def choose_startup_delay(self, *args, **kwargs):
+        return self.modals.choose_startup_delay(*args, **kwargs)
 
-        def picked(idx):
-            if 0 <= idx < len(options):
-                addon.setSettingInt("cinema_startup_delay", options[idx])
-                self.open_plugin_settings(keep_focus=True, preselect=1)
+    def open_plugin_settings(self, *args, **kwargs):
+        return self.modals.open_plugin_settings(*args, **kwargs)
 
-        self.open_modal(tr("启动延迟"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
+    def open_sync_settings(self, *args, **kwargs):
+        return self.modals.open_sync_settings(*args, **kwargs)
 
-    def open_plugin_settings(self, keep_focus=False, preselect=0):
-        addon = xbmcaddon.Addon()
+    def show_sync_status(self, *args, **kwargs):
+        return self.modals.show_sync_status(*args, **kwargs)
 
-        def delay_label():
-            try:
-                sec = max(0, min(30, int(addon.getSettingInt("cinema_startup_delay"))))
-            except (AttributeError, TypeError, ValueError):
-                sec = 0
-            return tr("立即") if sec == 0 else tr("{n} 秒").format(n=sec)
-
-        def render(pre=0):
-            auto_start = addon.getSettingBool("cinema_startup")
-            prefetch = addon.getSettingBool("prefetch_posters")
-            items = [
-                {
-                    "label": tr("开机自动进入影院"),
-                    "sub": tr("已开启") if auto_start else tr("已关闭"),
-                    "checked": auto_start,
-                },
-                {
-                    "label": tr("启动延迟"),
-                    "sub": delay_label(),
-                },
-                {
-                    "label": tr("预加载海报缩略图"),
-                    "sub": tr("已开启") if prefetch else tr("已关闭"),
-                    "checked": prefetch,
-                },
-                {
-                    "label": tr("媒体库每行海报数"),
-                    "sub": tr("{n} 列").format(n=self.wall_cols),
-                },
-                {
-                    "label": tr("减弱动态效果（防眩晕）"),
-                    "sub": tr("已开启") if self.reduce_motion else tr("已关闭"),
-                    "checked": self.reduce_motion,
-                },
-            ]
-
-            def picked(idx):
-                if idx == 0:
-                    addon.setSettingBool("cinema_startup", not addon.getSettingBool("cinema_startup"))
-                    render(pre=0)
-                elif idx == 1:
-                    self.choose_startup_delay(keep_focus=True)
-                elif idx == 2:
-                    addon.setSettingBool("prefetch_posters", not addon.getSettingBool("prefetch_posters"))
-                    render(pre=2)
-                elif idx == 3:
-                    self.choose_density(keep_focus=True)
-                elif idx == 4:
-                    self.reduce_motion = not self.reduce_motion
-                    addon.setSettingBool("reduce_motion", self.reduce_motion)
-                    self.text("reduce_motion", "yes" if self.reduce_motion else "")
-                    render(pre=4)
-
-            self.open_modal(tr("插件设置"), items, picked, preselect=pre, keep_focus=True if pre or keep_focus else False, anchor="top")
-
-        render(preselect)
-
-    def open_sync_settings(self, keep_focus=False):
-        seq = self.modal_seq
-        def pick(options):
-            if self.modal_seq != seq:
-                return
-            libraries = options.get("sections") or []
-            selected = options["selected"]
-            current = 0 if selected is None else (1 if selected else 2)
-            modes = [tr("全部媒体库（包括以后新增的库）"), tr("指定媒体库"), tr("仅在线浏览")]
-            mode_items = [{"label": lbl, "checked": i == current} for i, lbl in enumerate(modes)]
-
-            def save_sync(mode_idx, keys):
-                self.close_modal()
-                def saved(reply):
-                    if reply.get("status") == "changed":
-                        self.toast(tr("未保存，请重新打开同步设置。"))
-                        return
-                    self.toast(tr("同步范围已保存。"))
-                    self.wall_cache.clear()
-                    self.load_home(initial=False)
-                self.submit("sync", lambda: read("sync_save", options["revision"], ("all", "selected", "none")[mode_idx], *keys, allowed=("ok", "changed")), saved)
-
-            def open_library_multiselect():
-                picked_keys = {lib["key"] for lib in libraries if selected is None or lib["key"] in selected}
-                def render(pre=0):
-                    sub = tr("已选 {n} / {total} 项").format(n=len(picked_keys), total=len(libraries))
-                    rows = [{"label": tr("保存"), "centered": True, "accent": True}]
-                    for lib in libraries:
-                        kind_lbl = tr("电影") if lib["type"] == "movie" else tr("剧集")
-                        rows.append({
-                            "label": lib["title"],
-                            "sub": kind_lbl,
-                            "checked": lib["key"] in picked_keys,
-                        })
-                    def toggled(idx):
-                        if idx == 0:
-                            if not picked_keys:
-                                self.toast(tr("请至少选择一个库，或使用仅在线浏览。"))
-                                return
-                            save_sync(1, [lib["key"] for lib in libraries if lib["key"] in picked_keys])
-                            return
-                        lib = libraries[idx - 1]
-                        if lib["key"] in picked_keys:
-                            picked_keys.remove(lib["key"])
-                        else:
-                            picked_keys.add(lib["key"])
-                        render(pre=idx)
-                    self.open_modal(tr("选择要同步的媒体库"), rows, toggled, preselect=pre, subtitle=sub, keep_focus=True)
-                render(0)
-
-            def mode_picked(choice):
-                if choice < 0 or choice >= len(modes):
-                    return
-                if choice == 1:
-                    open_library_multiselect()
-                else:
-                    save_sync(choice, [])
-
-            self.open_modal(tr("同步范围"), mode_items, mode_picked, preselect=current, subtitle=options.get("name", ""), keep_focus=keep_focus, anchor="top")
-        self.submit("modal", lambda: read("sync_options"), pick)
-
-    def show_sync_status(self, keep_focus=False):
-        seq = self.modal_seq
-        def show(data):
-            if self.modal_seq != seq:
-                return
-            labels = {
-                "online": tr("仅在线浏览"), "idle": tr("尚未开始"), "running": tr("正在同步"),
-                "complete": tr("同步完成"), "error": tr("本轮同步失败，可手动重试"),
-            }
-            lines = [labels.get(data.get("state"), tr("同步状态未知"))]
-            if data.get("state") in ("running", "complete", "error"):
-                lines.append(tr("本轮已处理 {lists} 个列表、{items} 个条目").format(
-                    lists=data.get("lists", 0), items=data.get("items", 0)))
-            if "websocket" in data:
-                lines.append(tr("实时连接已建立" if data["websocket"] else "实时连接未建立"))
-            self.open_text_modal(tr("同步状态"), "\n\n".join(lines), subtitle=self.home.get("name") or "", keep_focus=keep_focus)
-        self.submit("modal", lambda: read("sync_status"), show)
-
-    def switch_server(self, keep_focus=False):
-        seq = self.modal_seq
-        def pick(data):
-            if self.modal_seq != seq:
-                return
-            servers = data.get("servers") or []
-            if not servers:
-                self.close_modal()
-                self.toast(tr("无法连接 Plex，请检查网络。"))
-                return
-            rows = []
-            preselect = 0
-            for i, srv in enumerate(servers):
-                label = srv["name"]
-                if sum(1 for other in servers if other["name"] == srv["name"]) > 1:
-                    label += " · " + srv["id"][-6:]
-                is_cur = srv["id"] == self.server
-                if is_cur:
-                    preselect = i
-                tags = []
-                if srv.get("offline"):
-                    tags.append(tr("离线"))
-                rows.append({"label": label, "sub": " · ".join(tags), "checked": is_cur})
-            def picked(choice):
-                if choice < 0 or choice >= len(servers):
-                    return
-                if servers[choice]["id"] == self.server:
-                    self.close_modal()
-                    return
-                target = servers[choice]["id"]
-                self.close_modal(refocus=True)
-                def switched(home):
-                    if self.modal:
-                        self.close_modal(refocus=False)
-                    with self._lock:
-                        all_keys = list(self.jobs.keys())
-                    self._cancel_jobs(all_keys)
-                    self._clear_loading()
-                    for key in (CONTINUE, RECENT, TOP_UNWATCHED, WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED):
-                        self.sources.pop(key, None)
-                        if key in self.rows:
-                            self.bind(key, [])
-                    self.resume_hint.clear()
-                    self.section = self.current = self.series = self.active_season = None
-                    self.wall_total = 0
-                    self.server = home["server"]
-                    self.home = home
-                    self.home_initialized = False
-                    self.wall_cache.clear()
-                    self.wall_tabbed = False
-                    self.stack.clear()
-                    self.screen = "home"
-                    self.track_key = None
-                    self.tracks, self.version = {}, None
-                    self.cached_versions, self.active_audio_stream = [], None
-                    self.hero_art = self.detail_art = self.wall_art = self.wall_logo = ""
-                    self._set_detail_backdrop("")
-                    with self._lock:
-                        self.pending_hero = self.pending_art = self.pending_wallart = None
-                        self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
-                        self.pending_season = self.pending_wall_mode = None
-                    self.text("screen", "home")
-                    self.text("wall_tabbed", "")
-                    self.text("server", home.get("name"))
-                    for prop in ("hero", "herologo", "feature", "featureinfo", "featureplot"):
-                        self.text(prop, "")
-                    self._bind_top_tabs(home.get("sections", []), active_key="home")
-                    self.submit("avatar", lambda: read("avatar", self.server).get("path"),
-                                lambda path: self.text("avatar", path))
-                    self.focus_on(LIBRARIES if self.rows[LIBRARIES] else 101)
-                    self.load_home(initial=True)
-                    if home.get("chooseSync"):
-                        self.open_sync_settings()
-                self.submit("modal", lambda: read("select", target, allowed=("sections",)), switched)
-            self.open_modal(tr("选择 Plex 服务器"), rows, picked, preselect=preselect, keep_focus=keep_focus)
-        self.submit("modal", lambda: read("servers", allowed=("servers", "unavailable")), pick)
+    def switch_server(self, *args, **kwargs):
+        return self.modals.switch_server(*args, **kwargs)
 
     # ── Input & Playback ───────────────────────────────────────────────────
 
     def _quick_play_focused(self):
-        control = self.getFocusId()
-        row = None
-        if self.screen == "home" and control in (CONTINUE, RECENT, TOP_UNWATCHED):
-            row = self.selected(control)
-        elif self.screen == "wall" and control == WALL:
-            row = self.selected(WALL)
-        elif self.screen == "detail":
-            if control in (EPISODES, COLLECTION, RELATED):
-                row = self.selected(control)
-            else:
-                row = self.current
-        if not row or not row.get("ratingKey"):
-            return
-        kind = row.get("type")
-        if kind in ("movie", "episode"):
-            self.play(row, resume=True)
-        elif kind == "show":
-            key = row["ratingKey"]
-            def resolved(reply):
-                if not self.alive or xbmc.Player().isPlaying():
-                    return
-                if reply.get("status") == "empty" or not reply.get("item"):
-                    self.toast(tr("该剧暂无可播放分集"))
-                    return
-                self.play(reply["item"], resume=True)
-            self.submit("next_up", lambda: read("next_up", self.server, key, allowed=("next_up", "empty")), resolved)
+        return self.detail_view._quick_play_focused()
 
     def onAction(self, action):
         key = action.getId()
@@ -3023,6 +1341,7 @@ class Cinema(xbmcgui.WindowXML):
         if self.focus_request or key not in NAV_ACTIONS:
             return
         self.back_exit_until = 0
+        prev_focus = self.focus
         control = self.getFocusId()
         self.focus = control
         if control != LIBRARIES:
@@ -3051,26 +1370,33 @@ class Cinema(xbmcgui.WindowXML):
                     return
         if control not in self.rows:
             return
+        old_pos = self.positions.get(control, 0)
         row = self.selected(control)
         if not row:
             return
         if control == LIBRARIES:
-            if key in (1, 2) and row.get("key") != self.active_tab:
+            if key in (1, 2):
+                is_other = row.get("key") != self.active_tab
                 with self._lock:
-                    self.pending_tab = (time.monotonic() + 0.14, row)
-                self._notify()
+                    self.pending_tab = (time.monotonic() + 0.14, row) if is_other else None
+                if is_other:
+                    self._notify()
             return
         if control == WALL_MODES:
-            if key in (1, 2) and row.get("id") != self.wall_mode:
+            if key in (1, 2):
+                is_other = row.get("id") != self.wall_mode
                 with self._lock:
-                    self.pending_wall_mode = (time.monotonic() + 0.16, row["id"])
-                self._notify()
+                    self.pending_wall_mode = (time.monotonic() + 0.16, row["id"]) if is_other else None
+                if is_other:
+                    self._notify()
             return
         if control == SEASONS:
-            if key in (1, 2) and row.get("ratingKey") != (self.active_season or {}).get("ratingKey"):
+            if key in (1, 2):
+                is_other = row.get("ratingKey") != (self.active_season or {}).get("ratingKey")
                 with self._lock:
-                    self.pending_season = (time.monotonic() + 0.18, row)
-                self._notify()
+                    self.pending_season = (time.monotonic() + 0.18, row) if is_other else None
+                if is_other:
+                    self._notify()
             return
         if control in (CONTINUE, RECENT, TOP_UNWATCHED):
             self.highlight(row)
@@ -3081,6 +1407,20 @@ class Cinema(xbmcgui.WindowXML):
             if ps:
                 self.commit_rail_jump(ps[1], refocus_wall=True)
                 return
+            if prev_focus in (JUMP, SCRUB) and key == 1:
+                wall_rows = self.rows.get(WALL) or []
+                target = self.jump_target_pos
+                self.jump_target_pos = None
+                if target is not None and 0 <= target < len(wall_rows):
+                    self.positions[WALL] = target
+                    try:
+                        self.getControl(WALL).selectItem(target)
+                    except RuntimeError:
+                        pass
+                    row = wall_rows[target]
+                self.wall_highlight(row)
+                return
+            self.jump_target_pos = None
             self.wall_highlight(row)
             with self._lock:
                 self.pending_rail = time.monotonic() + 0.15
@@ -3107,130 +1447,28 @@ class Cinema(xbmcgui.WindowXML):
         if control in self.sources and control not in self.jobs:
             src, pos = self.sources[control], self.positions[control]
             margin = self.wall_cols * 4 if control == WALL else MARGIN[control]
-            rev_margin = self.wall_cols * 2 if control == WALL else MARGIN[control]
             if pos >= len(self.rows[control]) - margin and src["next"]:
                 self.extend(control, 1)
-            elif pos < rev_margin and src["start"] and (control != WALL or key in (1, 3, 5, 104)):
-                self.extend(control, -1)
+            elif src["start"]:
+                if control == WALL:
+                    cols = max(1, self.wall_cols)
+                    if key == 3 and old_pos < cols and pos == old_pos:
+                        self.extend(WALL, -1, step_offset=-cols)
+                    elif key == 1 and old_pos == 0 and pos == 0:
+                        self.extend(WALL, -1, step_offset=-1)
+                    elif key in (5, 104) and pos < cols * 2:
+                        self.extend(WALL, -1, step_offset=-cols * 2)
+                elif pos < MARGIN[control]:
+                    self.extend(control, -1)
 
-    def play(self, row, resume=True):
-        series_key = row.get("grandparentRatingKey") or ((self.series or {}).get("ratingKey") if row.get("type") == "episode" else "")
-        version = None
-        tracks = None
-        if self.screen == "detail" and row["ratingKey"] == self.track_key:
-            ver = self.version or self.default_version
-            if ver:
-                merged = dict(self.default_tracks)
-                merged.update(self.tracks)
-                version = ver
-                tracks = merged
-        server = self.server
-
-        def work():
-            return playback.prepare_playback(
-                server,
-                row["ratingKey"],
-                row=row,
-                resume=resume,
-                version=version,
-                tracks=tracks,
-                series_key=series_key,
-            )
-
-        def done(prepared):
-            if not prepared:
-                return
-            result, should_resume, explicit_tracks, resolved_series = prepared
-            self._arm_playback_refresh()
-            try:
-                playback.play_prepared(
-                    result,
-                    server,
-                    row=row,
-                    resume=should_resume,
-                    explicit_tracks=explicit_tracks,
-                    series_key=resolved_series,
-                )
-            except playback.RequestError as err:
-                self.refresh_after_play = False
-                self.toast(str(err))
-
-        self.submit("play", work, done)
+    def play(self, *args, **kwargs):
+        return self.detail_view.play(*args, **kwargs)
 
     def play_trailer(self):
-        if not self.trailer or not self.trailer.get("ratingKey"):
-            self.toast(tr("该片暂无预告片"))
-            return
-        trailer = dict(self.trailer)
-        server = self.server
-
-        def work():
-            return playback.prepare_playback(
-                server,
-                trailer["ratingKey"],
-                row=trailer,
-                resume=False,
-                is_trailer=True,
-            )
-
-        def done(prepared):
-            if not prepared:
-                return
-            result, _, _, _ = prepared
-            try:
-                playback.play_prepared(result, server, row=trailer, resume=False, is_trailer=True)
-            except playback.RequestError as err:
-                self.toast(str(err))
-
-        self.submit("play", work, done)
+        return self.detail_view.play_trailer()
 
     def start_season_queue(self):
-        if not self.current or EPISODES not in self.sources:
-            return
-        server = self.server
-        season_key = self.sources[EPISODES]["key"]
-        first_key = self.current["ratingKey"]
-        series_key = (self.series or {}).get("ratingKey") or self.current.get("grandparentRatingKey") or ""
-
-        def work():
-            rows = playback.collect_season_queue(server, season_key, first_key=first_key)
-            if not rows:
-                return None
-            first = rows[0]
-            prepared = playback.prepare_playback(
-                server,
-                first["ratingKey"],
-                row=first,
-                resume=True,
-                series_key=series_key or first.get("grandparentRatingKey") or "",
-                queued=True,
-            )
-            if not prepared:
-                return None
-            return rows, prepared
-
-        def done(payload):
-            if not payload:
-                return
-            rows, (result, should_resume, explicit_tracks, resolved_series) = payload
-            playback.set_play_queue(server, rows[1:], series_key=resolved_series)
-            self._arm_playback_refresh()
-            try:
-                playback.play_prepared(
-                    result,
-                    server,
-                    row=rows[0],
-                    resume=should_resume,
-                    explicit_tracks=explicit_tracks,
-                    series_key=resolved_series,
-                    clear_queue=False,
-                )
-            except playback.RequestError as err:
-                self.refresh_after_play = False
-                playback.clear_play_queue()
-                self.toast(str(err))
-
-        self.submit("play", work, done)
+        return self.detail_view.start_season_queue()
 
     def onClick(self, control):
         if self.modal:
@@ -3421,7 +1659,7 @@ def _wait_for_ready(initial=None):
     finally:
         try:
             dlg.close()
-        except Exception:
+        except (AttributeError, RuntimeError):
             pass
 
 
@@ -3516,7 +1754,8 @@ def main():
         except playback.RequestError as err:
             xbmcgui.Dialog().ok("CineBridge", str(err))
         except (OSError, ValueError) as err:
-            xbmc.log(f"CineBridge sync_settings failed: {err!r}", xbmc.LOGERROR)
+            safe = bridge.redact_sensitive(repr(err)) if hasattr(bridge, "redact_sensitive") else repr(err)
+            xbmc.log(f"CineBridge sync_settings failed: {safe}", xbmc.LOGERROR)
             xbmcgui.Dialog().ok("CineBridge", tr("无法启动 CineBridge 或请求超时。"))
         return
     is_startup = len(sys.argv) > 1 and sys.argv[1] == "startup"
@@ -3524,7 +1763,8 @@ def main():
     try:
         home = _ensure_ready(is_startup=is_startup)
     except (OSError, ValueError) as err:
-        xbmc.log(f"CineBridge startup home call failed: {err!r}", xbmc.LOGERROR)
+        safe = bridge.redact_sensitive(repr(err)) if hasattr(bridge, "redact_sensitive") else repr(err)
+        xbmc.log(f"CineBridge startup home call failed: {safe}", xbmc.LOGERROR)
         xbmcgui.Dialog().notification("CineBridge", tr("读取失败，请重试。"))
         return
     if not home:

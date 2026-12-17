@@ -18,11 +18,13 @@ class Language(unittest.TestCase):
             self.assertEqual(module.tr("退出登录"), "Sign out")
             language[0] = "zh"
             self.assertEqual(module.tr("退出登录"), "退出登录")
-            for filename in ("playback.py", "service.py", "cinema.py", "presentation.py", "overlay.py"):
-                tree = ast.parse((root / filename).read_text())
+            for path in sorted(root.glob("*.py")):
+                if path.name == "i18n.py":
+                    continue
+                tree = ast.parse(path.read_text(encoding="utf-8"))
                 used = {n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call)
                         and isinstance(n.func, ast.Name) and n.func.id == "tr"
                         and n.args and isinstance(n.args[0], ast.Constant)}
-                self.assertFalse(used - module._EN.keys(), filename)
+                self.assertFalse(used - module._EN.keys(), path.name)
 
 if __name__ == "__main__": unittest.main()

@@ -1548,10 +1548,11 @@
         <onright condition="!String.IsEmpty(Window.Property(pb.has204))">204</onright>
         <onright condition="String.IsEmpty(Window.Property(pb.has204)) + !String.IsEmpty(Window.Property(pb.has205))">205</onright>
         <onright condition="String.IsEmpty(Window.Property(pb.has204)) + String.IsEmpty(Window.Property(pb.has205))">noop</onright>
-        <onup condition="!String.IsEmpty(Window.Property(pb.has208))">208</onup>
-        <onup condition="String.IsEmpty(Window.Property(pb.has208)) + !String.IsEmpty(Window.Property(pb.has206))">206</onup>
-        <onup condition="String.IsEmpty(Window.Property(pb.has208)) + String.IsEmpty(Window.Property(pb.has206)) + !String.IsEmpty(Window.Property(pb.local))">201</onup>
-        <onup condition="String.IsEmpty(Window.Property(pb.has208)) + String.IsEmpty(Window.Property(pb.has206)) + String.IsEmpty(Window.Property(pb.local))">203</onup>
+        <onup condition="String.IsEmpty(Window.Property(pb.wall_at_top))">noop</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + !String.IsEmpty(Window.Property(pb.has208))">208</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + !String.IsEmpty(Window.Property(pb.has206))">206</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + String.IsEmpty(Window.Property(pb.has206)) + !String.IsEmpty(Window.Property(pb.local))">201</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + String.IsEmpty(Window.Property(pb.has206)) + String.IsEmpty(Window.Property(pb.local))">203</onup>
         <ondown>noop</ondown>
         <visible>!String.IsEmpty(Window.Property(pb.has200))</visible>
         <orientation>vertical</orientation>
