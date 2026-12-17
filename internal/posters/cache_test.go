@@ -29,6 +29,19 @@ func TestPosterBounds(t *testing.T) {
 	if _, err := thumbnail(strings.NewReader("invalid")); err == nil {
 		t.Fatal("invalid image accepted")
 	}
+	// Test ultra-high-res 2400x3600 (8.64MP > old 6MP limit) poster downscaling.
+	var hiRes bytes.Buffer
+	if err := jpeg.Encode(&hiRes, image.NewGray(image.Rect(0, 0, 2400, 3600)), &jpeg.Options{Quality: 50}); err != nil {
+		t.Fatal(err)
+	}
+	hiThumb, err := thumbnail(&hiRes)
+	if err != nil {
+		t.Fatalf("expected 2400x3600 poster to thumbnail cleanly, got %v", err)
+	}
+	if cfg2, e := jpeg.DecodeConfig(bytes.NewReader(hiThumb)); e != nil || cfg2.Width != 360 || cfg2.Height != 540 {
+		t.Fatal(cfg2, e)
+	}
+
 	b := Batch{dir: t.TempDir(), used: Limit}
 	if err := b.Save(context.Background(), strings.Repeat("a", 32), nil); !errors.Is(err, ErrSpace) {
 		t.Fatal(err)
@@ -144,20 +157,41 @@ func TestPosterFileInMemoryIndexAndOpportunisticSave(t *testing.T) {
 	if got := c.PosterFile("a", "s", id1); got != p1 {
 		t.Fatalf("PosterFile id1=%q want %q", got, p1)
 	}
-	if _, err := c.SavePoster("a", "s", id2, raw); err != nil {
+	p2, err := c.SavePoster("a", "s", id2, raw)
+	if err != nil || p2 == "" {
 		t.Fatal("SavePoster id2:", err)
 	}
-	if _, err := c.SavePoster("a", "s", id3, raw); !errors.Is(err, ErrSpace) {
-		t.Fatalf("expected ErrSpace at posterLimit, got %v", err)
+	// Make id1 older than id2 so SavePoster LRU evicts id1 and retains id2.
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(p1, old, old); err != nil {
+		t.Fatal(err)
 	}
-	// Begin with keep={id2} should evict id1 from both disk and in-memory posterFiles.
+	p3, err := c.SavePoster("a", "s", id3, raw)
+	if err != nil || p3 == "" {
+		t.Fatalf("expected SavePoster LRU eviction to succeed, got %v", err)
+	}
+	if got := c.PosterFile("a", "s", id1); got != "" {
+		t.Fatalf("oldest poster id1 should have been evicted by LRU, got %q", got)
+	}
+	if got := c.PosterFile("a", "s", id2); got != p2 {
+		t.Fatalf("newer poster id2 should have been retained, got %q", got)
+	}
+	if got := c.PosterFile("a", "s", id3); got != p3 {
+		t.Fatalf("new poster id3 missing, got %q", got)
+	}
+	// Begin with keep={id2} should evict id3 from both disk and in-memory posterFiles.
 	if _, err := c.Begin(context.Background(), "a", "s", map[string]bool{id2: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.PosterFile("a", "s", id1); got != "" {
-		t.Fatalf("evicted poster id1 still returned by PosterFile: %q", got)
+	if got := c.PosterFile("a", "s", id3); got != "" {
+		t.Fatalf("evicted poster id3 still returned by PosterFile: %q", got)
 	}
 	if got := c.PosterFile("a", "s", id2); got == "" {
 		t.Fatal("retained poster id2 missing from PosterFile")
+	}
+	// When posterLimit is smaller than a single block, SavePoster returns ErrSpace.
+	c.posterLimit = 1024
+	if _, err := c.SavePoster("a", "s", id1, raw); !errors.Is(err, ErrSpace) {
+		t.Fatalf("expected ErrSpace below 1-block limit, got %v", err)
 	}
 }

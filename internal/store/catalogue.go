@@ -476,6 +476,43 @@ func (s *Store) PosterPaths(ctx context.Context, scope, server string) ([]string
 	return paths, nil
 }
 
+// LogoPaths reads ClearLogo paths for committed movies and TV shows from
+// item_meta (zero JSON blob reads).
+func (s *Store) LogoPaths(ctx context.Context, scope, server string) ([]string, error) {
+	selected, _, err := s.Selection(ctx, scope, server)
+	if err != nil {
+		return nil, err
+	}
+	_, libs, err := s.Libraries(ctx, scope, server)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, lib := range libs {
+		if !selected.Includes(lib.Key) || (lib.Type != "movie" && lib.Type != "show") {
+			continue
+		}
+		rows, err := s.read.QueryContext(ctx, `SELECT clear_logo FROM item_meta
+ WHERE scope=? AND server=? AND kind=? AND key=? AND section=? AND clear_logo<>'' ORDER BY position`, scope, server, lib.Type, lib.Key, lib.Key)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var path string
+			if err = rows.Scan(&path); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			paths = append(paths, path)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return paths, nil
+}
+
 // Filmography searches only published movie and series lists in selected
 // libraries using indexed credit_people / item_tags / item_meta tables
 // (zero full-list scans even while full credits are mid-sync).

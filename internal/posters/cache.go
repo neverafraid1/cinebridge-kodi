@@ -27,10 +27,16 @@ import (
 )
 
 const (
-	Limit     = 512 << 20
-	LogoLimit = 96 << 20
-	Reserve   = 1 << 30
-	maxInput  = 6 << 20
+	MinPosterLimit = 256 << 20
+	Limit          = 512 << 20
+	MaxPosterLimit = 2 << 30
+
+	MinLogoLimit = 64 << 20
+	LogoLimit    = 96 << 20
+	MaxLogoLimit = 256 << 20
+
+	Reserve  = 1536 << 20
+	maxInput = 16 << 20
 )
 
 var ErrSpace = errors.New("poster space limit reached")
@@ -53,18 +59,92 @@ type Cache struct {
 	hashes        sync.Map
 }
 
+func adaptiveBudget(dir string, currentUsed, ratioDiv, minCap, defaultCap, maxCap int64) int64 {
+	var st syscall.Statfs_t
+	probe := dir
+	for probe != "" && probe != "." && probe != "/" {
+		if syscall.Statfs(probe, &st) == nil {
+			avail := uint64(st.Bavail) * uint64(st.Bsize)
+			const maxInt = int64(^uint64(0) >> 1)
+			var availBytes int64
+			if avail > uint64(maxInt) {
+				availBytes = maxInt
+			} else {
+				availBytes = int64(avail)
+			}
+			headroom := availBytes - Reserve
+			if maxInt-headroom > currentUsed {
+				headroom += currentUsed
+			} else {
+				headroom = maxInt
+			}
+			if headroom <= 0 {
+				return 0
+			}
+			budget := headroom / ratioDiv
+			if budget < minCap {
+				budget = minCap
+			}
+			if budget > maxCap {
+				budget = maxCap
+			}
+			if budget > headroom {
+				budget = headroom
+			}
+			return budget
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	return defaultCap
+}
+
+func (c *Cache) logoCapLocked() int64 {
+	if c.logoLimit > 0 {
+		return c.logoLimit
+	}
+	return adaptiveBudget(c.logos, c.logoUsed, 50, MinLogoLimit, LogoLimit, MaxLogoLimit)
+}
+
 func (c *Cache) logoCap() int64 {
 	if c.logoLimit > 0 {
 		return c.logoLimit
 	}
-	return LogoLimit
+	c.logoMu.Lock()
+	used := c.logoUsed
+	c.logoMu.Unlock()
+	return adaptiveBudget(c.logos, used, 50, MinLogoLimit, LogoLimit, MaxLogoLimit)
+}
+
+func (c *Cache) posterCapLocked() int64 {
+	if c.posterLimit > 0 {
+		return c.posterLimit
+	}
+	return adaptiveBudget(c.root, c.posterUsed, 10, MinPosterLimit, Limit, MaxPosterLimit)
 }
 
 func (c *Cache) posterCap() int64 {
 	if c.posterLimit > 0 {
 		return c.posterLimit
 	}
-	return Limit
+	c.posterMu.Lock()
+	used := c.posterUsed
+	c.posterMu.Unlock()
+	return adaptiveBudget(c.root, used, 10, MinPosterLimit, Limit, MaxPosterLimit)
+}
+
+// LogoSpace reports whether background idle prefetch has headroom to warm more
+// ClearLogos without triggering background LRU churn.
+func (c *Cache) LogoSpace() bool {
+	c.logoMu.Lock()
+	c.initLogoUsageLocked()
+	used := c.logoUsed
+	limit := c.logoCapLocked()
+	c.logoMu.Unlock()
+	return limit > 0 && used < limit*7/8
 }
 
 func New(profile string) *Cache {
@@ -133,6 +213,10 @@ func (c *Cache) LogoFile(scope, server, id string) string {
 		return ""
 	}
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		if time.Since(info.ModTime()) > 24*time.Hour {
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
+		}
 		return path
 	}
 	c.logoMu.Lock()
@@ -216,7 +300,7 @@ func (c *Cache) evictLogosLocked(needed int64) {
 	c.logoFiles = files
 	c.logoInit = true
 	// Evict oldest files down to 7/8 of logoCap (or enough for needed) to avoid thrashing.
-	limit := c.logoCap()
+	limit := c.logoCapLocked()
 	target := limit * 7 / 8
 	if limit-needed < target {
 		target = limit - needed
@@ -247,7 +331,7 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) (string, error) 
 		return "", fs.ErrInvalid
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 {
 		return "", fs.ErrInvalid
 	}
 	var ext string
@@ -284,7 +368,7 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) (string, error) 
 	if info, se := os.Stat(target); se == nil && info.Mode().IsRegular() {
 		replacedBlocks += blocks(info.Size())
 	}
-	limit := c.logoCap()
+	limit := c.logoCapLocked()
 	delta := newBlocks - replacedBlocks
 	if delta > 0 && c.logoUsed+delta > limit {
 		c.evictLogosLocked(newBlocks)
@@ -370,6 +454,10 @@ func (c *Cache) PosterFile(scope, server, id string) string {
 		return ""
 	}
 	if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		if time.Since(info.ModTime()) > 24*time.Hour {
+			now := time.Now()
+			_ = os.Chtimes(target, now, now)
+		}
 		return target
 	}
 	c.posterMu.Lock()
@@ -397,8 +485,67 @@ func (c *Cache) HasPosterFile(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+func (c *Cache) evictPostersLocked(needed int64) {
+	type posterEntry struct {
+		path  string
+		size  int64
+		mtime time.Time
+	}
+	accountHash := c.cachedHash("account")
+	var entries []posterEntry
+	var total int64
+	files := make(map[string]struct{}, 1024)
+	_ = filepath.WalkDir(c.root, func(p string, d fs.DirEntry, e error) error {
+		if e != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".partial-") {
+			return nil
+		}
+		if info, ie := d.Info(); ie == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			sz := blocks(info.Size())
+			total += sz
+			if strings.HasSuffix(name, ".jpg") {
+				files[p] = struct{}{}
+				if filepath.Base(filepath.Dir(p)) != accountHash {
+					entries = append(entries, posterEntry{path: p, size: sz, mtime: info.ModTime()})
+				}
+			}
+		}
+		return nil
+	})
+	c.posterUsed = total
+	c.posterFiles = files
+	c.posterInit = true
+	limit := c.posterCapLocked()
+	target := limit * 7 / 8
+	if limit-needed < target {
+		target = limit - needed
+	}
+	if target < 0 {
+		target = 0
+	}
+	if c.posterUsed <= target {
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].mtime.Before(entries[j].mtime) })
+	for _, entry := range entries {
+		if c.posterUsed <= target {
+			break
+		}
+		if os.Remove(entry.path) == nil {
+			delete(c.posterFiles, entry.path)
+			c.posterUsed -= entry.size
+			if c.posterUsed < 0 {
+				c.posterUsed = 0
+			}
+		}
+	}
+}
+
 // SavePoster opportunistically downscales and stores an online-fetched poster
-// when within disk and cache capacity limits.
+// when within disk reserve, evicting oldest cached posters via LRU if needed.
 func (c *Cache) SavePoster(scope, server, id string, raw []byte) (string, error) {
 	if len(raw) == 0 || len(raw) > maxInput {
 		return "", fs.ErrInvalid
@@ -409,16 +556,11 @@ func (c *Cache) SavePoster(scope, server, id string, raw []byte) (string, error)
 	}
 	c.posterMu.Lock()
 	c.initPosterUsageLocked()
-	if _, ok := c.posterFiles[target]; ok {
-		c.posterMu.Unlock()
+	_, already := c.posterFiles[target]
+	c.posterMu.Unlock()
+	if already {
 		if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			return target, nil
-		}
-	} else {
-		full := c.posterUsed >= c.posterCap()
-		c.posterMu.Unlock()
-		if full {
-			return "", ErrSpace
 		}
 	}
 	data, err := thumbnail(bytes.NewReader(raw))
@@ -442,9 +584,13 @@ func (c *Cache) SavePoster(scope, server, id string, raw []byte) (string, error)
 		c.posterMu.Unlock()
 		return target, nil
 	}
-	if c.posterUsed+newBlocks > c.posterCap() {
-		c.posterMu.Unlock()
-		return "", ErrSpace
+	limit := c.posterCapLocked()
+	if c.posterUsed+newBlocks > limit {
+		c.evictPostersLocked(newBlocks)
+		if c.posterUsed+newBlocks > limit {
+			c.posterMu.Unlock()
+			return "", ErrSpace
+		}
 	}
 	c.posterMu.Unlock()
 	tmp, err := os.CreateTemp(dir, ".partial-")
@@ -652,7 +798,7 @@ func thumbnail(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	w, h := config.Width, config.Height
-	if w <= 0 || h <= 0 || w > 4096 || h > 4096 || w*h > 6_000_000 {
+	if w <= 0 || h <= 0 || w > 8192 || h > 8192 || w*h > 25_000_000 {
 		return nil, fs.ErrInvalid
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))

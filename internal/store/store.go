@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,13 +14,71 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
-	_ "modernc.org/sqlite"
 )
+
+type sqliteConnector struct {
+	dsn string
+	drv *sqlite3.SQLiteDriver
+}
+
+func (c sqliteConnector) Connect(context.Context) (driver.Conn, error) { return c.drv.Open(c.dsn) }
+func (c sqliteConnector) Driver() driver.Driver                        { return c.drv }
+
+// SystemMemoryBytes reads physical RAM from /proc/meminfo on Linux (0 if unavailable).
+func SystemMemoryBytes() int64 {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "MemTotal:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil && kb > 0 {
+				return kb * 1024
+			}
+		}
+		break
+	}
+	return 0
+}
+
+func adaptiveMmapBytes() int64 {
+	if ^uint(0)>>63 != 1 {
+		return 0
+	}
+	if SystemMemoryBytes() > 2<<30 {
+		return 512 << 20
+	}
+	return 128 << 20
+}
+
+func openSQLite(dsn string, pragmas []string) *sql.DB {
+	drv := &sqlite3.SQLiteDriver{
+		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			for _, q := range pragmas {
+				if q == "" {
+					continue
+				}
+				if _, err := conn.Exec(q, nil); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	return sql.OpenDB(sqliteConnector{dsn: dsn, drv: drv})
+}
 
 var ErrMissing = errors.New("catalogue list not synchronized")
 
@@ -97,14 +156,19 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
 		return nil, err
 	}
 	uri := (&url.URL{Scheme: "file", Path: absolute}).String()
-	mmapPragma := ""
-	if ^uint(0)>>63 == 1 {
-		mmapPragma = "&_pragma=mmap_size(134217728)"
+	mmapSQL := ""
+	if mmapBytes := adaptiveMmapBytes(); mmapBytes > 0 {
+		mmapSQL = fmt.Sprintf("PRAGMA mmap_size=%d", mmapBytes)
 	}
-	db, err := sql.Open("sqlite", uri+"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(FAST)&_pragma=journal_size_limit(16777216)"+mmapPragma)
-	if err != nil {
-		return nil, err
-	}
+	db := openSQLite(uri+"?mode=rwc&_txlock=immediate", []string{
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-16000",
+		"PRAGMA secure_delete=FAST",
+		"PRAGMA journal_size_limit=16777216",
+		mmapSQL,
+	})
 	db.SetMaxOpenConns(1)
 	ctx := context.Background()
 	if onProgress != nil {
@@ -183,11 +247,13 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
 	_, _ = db.ExecContext(ctx, `PRAGMA optimize=0x10002`)
 	// One writer, bounded read-only snapshots. No reader queues behind a
 	// long catalogue import, even during list replacement.
-	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)"+mmapPragma)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
+	read := openSQLite(uri+"?mode=ro", []string{
+		"PRAGMA query_only=ON",
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-4000",
+		mmapSQL,
+	})
 	read.SetMaxOpenConns(4)
 	pingCtx, pingCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer pingCancel()

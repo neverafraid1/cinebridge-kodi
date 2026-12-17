@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -106,8 +107,20 @@ func (s *startupState) reply() map[string]any {
 	return rep
 }
 
+func applyAdaptiveMemoryLimit() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	if store.SystemMemoryBytes() > 2<<30 {
+		debug.SetMemoryLimit(144 << 20)
+	} else {
+		debug.SetMemoryLimit(80 << 20)
+	}
+}
+
 // A lock prevents a second service from removing a live service's socket.
 func serve(ctx context.Context, dir string) error {
+	applyAdaptiveMemoryLimit()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}

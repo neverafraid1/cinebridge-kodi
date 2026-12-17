@@ -2,6 +2,7 @@
 import ast
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
@@ -24,17 +25,30 @@ for locale in ("en_gb", "zh_cn"):
     sources.append(addon / "resources/language" / ("resource.language." + locale) / "strings.po")
 out = root / "dist"
 out.mkdir(exist_ok=True)
-env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64")
+zig = shutil.which("zig") or str(Path.home() / ".local/share/plexbridge-dev/bin/zig")
+if not Path(zig).is_file():
+    raise RuntimeError("zig compiler not found; install zig to cross-compile static ARM64 SQLite")
+go_bin = shutil.which("go") or str(Path.home() / ".local/share/plexbridge-dev/go/bin/go")
+env = dict(
+    os.environ,
+    CGO_ENABLED="1",
+    GOOS="linux",
+    GOARCH="arm64",
+    CC=f"{zig} cc -target aarch64-linux-musl",
+    CGO_CFLAGS="-O3 -DSQLITE_ENABLE_FTS5",
+    CGO_LDFLAGS="-static",
+)
 env.pop("GODEBUG", None)
 binary = out / "cinebridge"
 binary_tmp = out / ".cinebridge-build"
 archive = out / "cinebridge-linux-arm64.zip"
 archive_tmp = out / ".cinebridge-build.zip"
 try:
-    subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(binary_tmp),
-                    "./cmd/cinebridge"], cwd=root, check=True, env=env)
+    subprocess.run([go_bin, "build", "-tags", "sqlite_fts5", "-trimpath",
+                    "-ldflags=-s -w -linkmode external -extldflags -static",
+                    "-o", str(binary_tmp), "./cmd/cinebridge"], cwd=root, check=True, env=env)
     listing = subprocess.check_output([
-        "go", "list", "-deps", "-f",
+        go_bin, "list", "-tags", "sqlite_fts5", "-deps", "-f",
         "{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}{{end}}",
         "./cmd/cinebridge"], cwd=root, env=env, text=True)
     modules = {tuple(line.split("|")) for line in listing.splitlines() if line}
@@ -46,7 +60,7 @@ try:
             raise RuntimeError(f"No license notice found for {name}@{version}")
         for file in sorted(files):
             notices.append((file, f"licenses/{name.replace('/', '_')}@{version}/{file.name}"))
-    goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], cwd=root, env=env, text=True).strip())
+    goroot = Path(subprocess.check_output([go_bin, "env", "GOROOT"], cwd=root, env=env, text=True).strip())
     notices.append((goroot / "LICENSE", "licenses/go/LICENSE"))
     with zipfile.ZipFile(archive_tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sources:
