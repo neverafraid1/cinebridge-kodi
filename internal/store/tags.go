@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -21,9 +24,11 @@ type indexItemLight struct {
 	TitleSort       string          `json:"titleSort"`
 	OriginalTitle   string          `json:"originalTitle"`
 	Thumb           string          `json:"thumb"`
+	Art             string          `json:"art"`
 	ClearLogo       string          `json:"clearLogo"`
 	Year            int             `json:"year"`
 	AddedAt         int64           `json:"addedAt"`
+	Duration        int64           `json:"duration"`
 	Rating          float64         `json:"rating"`
 	AudienceRating  float64         `json:"audienceRating"`
 	ViewCount       int             `json:"viewCount"`
@@ -42,17 +47,20 @@ type indexItemLight struct {
 type stagedItem struct {
 	pos          int
 	ratingKey    string
+	title        string
 	titleSort    string
 	titleLow     string
 	origTitleLow string
 	initial      string
 	thumb        string
+	art          string
 	clearLogo    string
 	year         int
 	rating       float64
 	addedAt      int64
 	watched      int
 	inProgress   int
+	progress     int
 	isUHD        int
 	collections  []string
 	genres       []string
@@ -94,6 +102,40 @@ func watchFlags(kind string, viewCount int, viewOffset int64, leafCount, viewedL
 	return watched, inProgress
 }
 
+func watchProgressPct(kind string, viewCount int, viewOffset, duration int64, leafCount, viewedLeafCount *media.FlexInt) int {
+	if kind == "show" {
+		if leafCount != nil && viewedLeafCount != nil {
+			leaf, viewed := int(*leafCount), int(*viewedLeafCount)
+			if leaf > 0 && viewed > 0 && viewed < leaf {
+				return max(2, min(98, int(100*viewed/leaf)))
+			}
+		}
+		return 0
+	}
+	if viewOffset > 0 && duration > 0 {
+		return max(1, min(99, int(100*viewOffset/duration)))
+	}
+	return 0
+}
+
+func metaCardItem(kind, rk, title, thumb, art, clearLogo string, year int, rating float64, watched, prog int) media.Item {
+	it := media.Item{
+		RatingKey: rk,
+		Type:      kind,
+		Title:     title,
+		Year:      year,
+		Thumb:     thumb,
+		Art:       art,
+		ClearLogo: clearLogo,
+		Rating:    rating,
+		Progress:  prog,
+	}
+	if watched > 0 {
+		it.ViewCount = 1
+	}
+	return it
+}
+
 func sortInitial(sortTitle string) string {
 	if len(sortTitle) == 0 {
 		return ""
@@ -125,6 +167,7 @@ func stageFromMediaItem(kind string, pos int, it *media.Item) stagedItem {
 		sortTitle = it.Title
 	}
 	watched, inProgress := watchFlags(kind, it.ViewCount, it.ViewOffset, it.LeafCount, it.ViewedLeafCount)
+	prog := watchProgressPct(kind, it.ViewCount, it.ViewOffset, it.Duration, it.LeafCount, it.ViewedLeafCount)
 	isUHD := 0
 	for _, m := range it.Media {
 		if m.Height >= 2160 || m.Width >= 3800 {
@@ -135,17 +178,20 @@ func stageFromMediaItem(kind string, pos int, it *media.Item) stagedItem {
 	st := stagedItem{
 		pos:          pos,
 		ratingKey:    it.RatingKey,
+		title:        it.Title,
 		titleSort:    sortTitle,
 		titleLow:     strings.ToLower(it.Title),
 		origTitleLow: strings.ToLower(it.OriginalTitle),
 		initial:      sortInitial(sortTitle),
 		thumb:        it.Thumb,
+		art:          it.Art,
 		clearLogo:    it.ClearLogo,
 		year:         it.Year,
 		rating:       bestScalarRating(it.AudienceRating, it.Rating),
 		addedAt:      it.AddedAt,
 		watched:      watched,
 		inProgress:   inProgress,
+		progress:     prog,
 		isUHD:        isUHD,
 	}
 	for _, c := range it.Collection {
@@ -180,6 +226,7 @@ func stageFromLight(kind string, pos int, rk string, it *indexItemLight) stagedI
 		sortTitle = it.Title
 	}
 	watched, inProgress := watchFlags(kind, it.ViewCount, it.ViewOffset, it.LeafCount, it.ViewedLeafCount)
+	prog := watchProgressPct(kind, it.ViewCount, it.ViewOffset, it.Duration, it.LeafCount, it.ViewedLeafCount)
 	isUHD := 0
 	for _, m := range it.Media {
 		if m.Height >= 2160 || m.Width >= 3800 {
@@ -190,17 +237,20 @@ func stageFromLight(kind string, pos int, rk string, it *indexItemLight) stagedI
 	st := stagedItem{
 		pos:          pos,
 		ratingKey:    rk,
+		title:        it.Title,
 		titleSort:    sortTitle,
 		titleLow:     strings.ToLower(it.Title),
 		origTitleLow: strings.ToLower(it.OriginalTitle),
 		initial:      sortInitial(sortTitle),
 		thumb:        it.Thumb,
+		art:          it.Art,
 		clearLogo:    it.ClearLogo,
 		year:         it.Year,
 		rating:       bestScalarRating(it.AudienceRating, it.Rating),
 		addedAt:      it.AddedAt,
 		watched:      watched,
 		inProgress:   inProgress,
+		progress:     prog,
 		isUHD:        isUHD,
 	}
 	for _, c := range it.Collection {
@@ -444,6 +494,9 @@ func indexListTx(ctx context.Context, tx *sql.Tx, l List, generation string, sta
 				if st.clearLogo == "" && det.ClearLogo != "" {
 					st.clearLogo = det.ClearLogo
 				}
+				if st.art == "" && det.Art != "" {
+					st.art = det.Art
+				}
 				if st.isUHD == 0 {
 					for _, m := range det.Media {
 						if m.Height >= 2160 || m.Width >= 3800 {
@@ -462,7 +515,7 @@ func indexListTx(ctx context.Context, tx *sql.Tx, l List, generation string, sta
 	}
 
 	insMeta, err := tx.PrepareContext(ctx,
-		`INSERT OR REPLACE INTO item_meta(scope,server,kind,key,section,position,rating_key,title_sort,title_low,orig_title_low,initial,thumb,clear_logo,year,rating,added_at,watched,in_progress,is_uhd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT OR REPLACE INTO item_meta(scope,server,kind,key,section,position,rating_key,title,title_sort,title_low,orig_title_low,initial,thumb,art,clear_logo,year,rating,added_at,watched,in_progress,progress,is_uhd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	)
 	if err != nil {
 		return err
@@ -481,8 +534,8 @@ func indexListTx(ctx context.Context, tx *sql.Tx, l List, generation string, sta
 		st := &batch[i]
 		if _, err = insMeta.ExecContext(ctx,
 			l.Scope, l.Server, l.Kind, l.Key, sec, st.pos, st.ratingKey,
-			st.titleSort, st.titleLow, st.origTitleLow, st.initial, st.thumb, st.clearLogo,
-			st.year, st.rating, st.addedAt, st.watched, st.inProgress, st.isUHD,
+			st.title, st.titleSort, st.titleLow, st.origTitleLow, st.initial, st.thumb, st.art, st.clearLogo,
+			st.year, st.rating, st.addedAt, st.watched, st.inProgress, st.progress, st.isUHD,
 		); err != nil {
 			return err
 		}
@@ -515,7 +568,7 @@ func indexListTx(ctx context.Context, tx *sql.Tx, l List, generation string, sta
 
 // backfillItemIndexes populates item_meta and item_tags for any non-empty
 // movie/show list not yet present in item_meta (safe for 0-tag libraries too).
-func backfillItemIndexes(ctx context.Context, db *sql.DB) error {
+func backfillItemIndexes(ctx context.Context, db *sql.DB, onProgress ProgressFunc) error {
 	rows, err := db.QueryContext(ctx, `SELECT l.scope, l.server, l.kind, l.key, l.section, l.generation
  FROM lists l
  WHERE l.kind IN ('movie','show') AND l.count > 0
@@ -547,12 +600,17 @@ func backfillItemIndexes(ctx context.Context, db *sql.DB) error {
 	if len(todo) == 0 {
 		return nil
 	}
+	_, _ = db.ExecContext(ctx, `PRAGMA cache_size=-64000`)
+	defer func() { _, _ = db.Exec(`PRAGMA cache_size=-16000`) }()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, lg := range todo {
+	for i, lg := range todo {
+		if onProgress != nil {
+			onProgress(Progress{Stage: "item_index", Percent: (i * 95) / len(todo), Done: i, Total: len(todo)})
+		}
 		sec := effectiveSection(lg.list)
 		if lg.list.Section == "" {
 			if _, err = tx.ExecContext(ctx, `UPDATE lists SET section=? WHERE scope=? AND server=? AND kind=? AND key=?`,
@@ -565,71 +623,121 @@ func backfillItemIndexes(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(Progress{Stage: "item_index", Percent: 100, Done: len(todo), Total: len(todo)})
+	}
+	return nil
+}
+
+type lightPerson struct {
+	ID     media.FlexInt64 `json:"id"`
+	Tag    string          `json:"tag"`
+	TagKey string          `json:"tagKey"`
+	Thumb  string          `json:"thumb"`
+}
+
+func (p lightPerson) identity() string {
+	return (media.Person{ID: p.ID, TagKey: p.TagKey, Tag: p.Tag}).Identity()
+}
+
+type lightCreditSet struct {
+	Role, GuestStar, Director, Writer, Producer []lightPerson
+}
+
+func (s *Store) metaGet(ctx context.Context, key string) (string, error) {
+	var val string
+	err := s.read.QueryRowContext(ctx, `SELECT value FROM meta_state WHERE key=?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return val, err
+}
+
+func metaSetTx(ctx context.Context, tx *sql.Tx, key, value string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO meta_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) metaSet(ctx context.Context, pairs ...string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if err = metaSetTx(ctx, tx, pairs[i], pairs[i+1]); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
-// backfillCreditNames populates credit_names (+ credit_names_fts via triggers)
-// and credit_names_short_fts once for existing databases.
-func backfillCreditNames(ctx context.Context, db *sql.DB) error {
-	var hasNames, hasSets int
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credit_names LIMIT 1), EXISTS(SELECT 1 FROM credit_sets LIMIT 1)`).Scan(&hasNames, &hasSets); err != nil {
+const creditNamesTriggersSQL = `CREATE TRIGGER IF NOT EXISTS credit_names_ai AFTER INSERT ON credit_names BEGIN INSERT INTO credit_names_fts(rowid, tag_low) VALUES (new.id_seq, new.tag_low); END;
+CREATE TRIGGER IF NOT EXISTS credit_names_ad AFTER DELETE ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); END;
+CREATE TRIGGER IF NOT EXISTS credit_names_au AFTER UPDATE OF tag_low ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); INSERT INTO credit_names_fts(rowid, tag_low) VALUES (new.id_seq, new.tag_low); END;`
+
+// BackfillCreditNames populates credit_names, credit_names_fts (via native FTS5
+// bulk rebuild), and credit_names_short_fts (in resumable 10k-row chunks) for
+// upgraded databases without blocking reads or starving writers.
+func (s *Store) BackfillCreditNames(ctx context.Context) error {
+	return s.BackfillCreditNamesWithProgress(ctx, nil)
+}
+
+func (s *Store) BackfillCreditNamesWithProgress(ctx context.Context, onProgress ProgressFunc) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if hasSets == 0 {
-		return nil
+	doneFlag, err := s.metaGet(ctx, "credit_names_backfilled")
+	if err != nil {
+		return err
 	}
-	if hasNames != 0 {
-		// If credit_names already exists (e.g. upgrading local preview DB), ensure credit_names_short_fts is populated.
-		var hasShort int
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credit_names_short_fts LIMIT 1)`).Scan(&hasShort); err != nil {
+	shortOnly := true
+	if doneFlag != "1" {
+		var hasNames, hasSets int
+		if err = s.read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credit_names LIMIT 1), EXISTS(SELECT 1 FROM credit_sets LIMIT 1)`).Scan(&hasNames, &hasSets); err != nil {
 			return err
 		}
-		if hasShort != 0 {
+		if hasSets == 0 {
 			return nil
 		}
-		rows, err := db.QueryContext(ctx, `SELECT id_seq, tag_low FROM credit_names`)
-		if err != nil {
-			return err
-		}
-		type pair struct {
-			id  int64
-			low string
-		}
-		var all []pair
-		for rows.Next() {
-			var p pair
-			if err = rows.Scan(&p.id, &p.low); err != nil {
-				rows.Close()
+		if hasNames != 0 {
+			var maxID int64
+			var hasShort int
+			if err = s.read.QueryRowContext(ctx, `SELECT COALESCE(MAX(id_seq),0), EXISTS(SELECT 1 FROM credit_names_short_fts LIMIT 1) FROM credit_names`).Scan(&maxID, &hasShort); err != nil {
 				return err
 			}
-			all = append(all, p)
-		}
-		if err = rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO credit_names_short_fts(rowid, grams) VALUES(?, ?)`)
-		if err != nil {
-			return err
-		}
-		defer ins.Close()
-		for _, p := range all {
-			if grams := shortSearchGrams(p.low); grams != "" {
-				if _, err = ins.ExecContext(ctx, p.id, grams); err != nil {
-					return err
-				}
+			cursor := "0"
+			if hasShort != 0 {
+				cursor = strconv.FormatInt(maxID, 10)
+			}
+			if err = s.metaSet(ctx,
+				"credit_names_backfilled", "1",
+				"short_fts_cursor", cursor,
+				"short_fts_target", strconv.FormatInt(maxID, 10),
+			); err != nil {
+				return err
+			}
+		} else {
+			shortOnly = false
+			if err = s.backfillCreditNamesTable(ctx, onProgress); err != nil {
+				return err
 			}
 		}
-		return tx.Commit()
 	}
+	return s.backfillShortFTS(ctx, shortOnly, onProgress)
+}
 
-	rows, err := db.QueryContext(ctx, `SELECT scope, server, data FROM credit_sets`)
+func (s *Store) backfillCreditNamesTable(ctx context.Context, onProgress ProgressFunc) error {
+	// Phase A1 (read-only, zero write lock): scan credit_sets, deduplicate, and sort.
+	var totalSets int
+	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM credit_sets`).Scan(&totalSets)
+	if onProgress != nil {
+		onProgress(Progress{Stage: "credit_index", Percent: 1, Done: 0, Total: totalSets})
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT scope, server, data FROM credit_sets`)
 	if err != nil {
 		return err
 	}
@@ -639,24 +747,39 @@ func backfillCreditNames(ctx context.Context, db *sql.DB) error {
 		pid                        int64
 	}
 	people := make(map[personKey]personVal, 16384)
+	scanned := 0
 	for rows.Next() {
+		scanned++
+		if scanned&511 == 0 {
+			if err = ctx.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			if onProgress != nil && totalSets > 0 {
+				pct := 1 + (scanned*24)/totalSets
+				if pct > 25 {
+					pct = 25
+				}
+				onProgress(Progress{Stage: "credit_index", Percent: pct, Done: scanned, Total: totalSets})
+			}
+		}
 		var scope, server string
 		var raw []byte
 		if err = rows.Scan(&scope, &server, &raw); err != nil {
 			rows.Close()
 			return err
 		}
-		var cs creditSet
+		var cs lightCreditSet
 		if err = json.Unmarshal(raw, &cs); err != nil {
 			rows.Close()
 			return err
 		}
-		for _, grp := range [][]media.Person{cs.Role, cs.Director, cs.Writer, cs.GuestStar, cs.Producer} {
+		for _, grp := range [][]lightPerson{cs.Role, cs.Director, cs.Writer, cs.GuestStar, cs.Producer} {
 			for _, p := range grp {
 				if p.Tag == "" {
 					continue
 				}
-				k := personKey{scope: scope, server: server, id: p.Identity()}
+				k := personKey{scope: scope, server: server, id: p.identity()}
 				if cur, ok := people[k]; ok {
 					if cur.thumb == "" && p.Thumb != "" {
 						cur.thumb = p.Thumb
@@ -680,37 +803,250 @@ func backfillCreditNames(ctx context.Context, db *sql.DB) error {
 	}
 	rows.Close()
 	if len(people) == 0 {
-		return nil
+		return s.metaSet(ctx, "credit_names_backfilled", "1", "short_fts_cursor", "0", "short_fts_target", "0")
 	}
-	tx, err := db.BeginTx(ctx, nil)
+
+	type personRow struct {
+		scope, server, id          string
+		tag, tagLow, tagKey, thumb string
+		pid                        int64
+	}
+	ordered := make([]personRow, 0, len(people))
+	for k, v := range people {
+		ordered = append(ordered, personRow{
+			scope: k.scope, server: k.server, id: k.id,
+			tag: v.tag, tagLow: v.tagLow, pid: v.pid, tagKey: v.tagKey, thumb: v.thumb,
+		})
+	}
+	people = nil // release map memory before sorting & bulk write
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].scope != ordered[j].scope {
+			return ordered[i].scope < ordered[j].scope
+		}
+		if ordered[i].server != ordered[j].server {
+			return ordered[i].server < ordered[j].server
+		}
+		return ordered[i].id < ordered[j].id
+	})
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+
+	// Phase A2 (bulk sequential write + native FTS5 'rebuild' without per-row triggers).
+	_, _ = s.db.ExecContext(ctx, `PRAGMA cache_size=-64000`)
+	defer func() { _, _ = s.db.Exec(`PRAGMA cache_size=-16000`) }()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO credit_names(scope,server,person,tag,tag_low,pid,tag_key,thumb) VALUES(?,?,?,?,?,?,?,?)`)
+	var prevMax int64
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id_seq),0) FROM credit_names`).Scan(&prevMax); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS credit_names_ai; DROP TRIGGER IF EXISTS credit_names_ad; DROP TRIGGER IF EXISTS credit_names_au;`); err != nil {
+		return err
+	}
+	const batchSize = 100
+	fullSQL := `INSERT OR IGNORE INTO credit_names(scope,server,person,tag,tag_low,pid,tag_key,thumb) VALUES ` +
+		strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?),", batchSize), ",")
+	fullStmt, err := tx.PrepareContext(ctx, fullSQL)
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
-	insShort, err := tx.PrepareContext(ctx, `INSERT INTO credit_names_short_fts(rowid, grams) VALUES(?, ?)`)
+	defer fullStmt.Close()
+	args := make([]any, 0, batchSize*8)
+	for start := 0; start < len(ordered); start += batchSize {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		part := ordered[start:min(start+batchSize, len(ordered))]
+		args = args[:0]
+		for _, r := range part {
+			args = append(args, r.scope, r.server, r.id, r.tag, r.tagLow, r.pid, r.tagKey, r.thumb)
+		}
+		if len(part) == batchSize {
+			if _, err = fullStmt.ExecContext(ctx, args...); err != nil {
+				return err
+			}
+		} else {
+			tailSQL := `INSERT OR IGNORE INTO credit_names(scope,server,person,tag,tag_low,pid,tag_key,thumb) VALUES ` +
+				strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?),", len(part)), ",")
+			if _, err = tx.ExecContext(ctx, tailSQL, args...); err != nil {
+				return err
+			}
+		}
+		if onProgress != nil && (start/batchSize)%10 == 0 {
+			written := start + len(part)
+			pct := 25 + (written*30)/len(ordered)
+			onProgress(Progress{Stage: "credit_index", Percent: pct, Done: written, Total: len(ordered)})
+		}
+	}
+	if onProgress != nil {
+		onProgress(Progress{Stage: "credit_index", Percent: 58, Done: len(ordered), Total: len(ordered)})
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO credit_names_fts(credit_names_fts) VALUES('rebuild')`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, creditNamesTriggersSQL); err != nil {
+		return err
+	}
+	var newMax int64
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id_seq),0) FROM credit_names`).Scan(&newMax); err != nil {
+		return err
+	}
+	if err = metaSetTx(ctx, tx, "credit_names_backfilled", "1"); err != nil {
+		return err
+	}
+	if err = metaSetTx(ctx, tx, "short_fts_cursor", strconv.FormatInt(prevMax, 10)); err != nil {
+		return err
+	}
+	if err = metaSetTx(ctx, tx, "short_fts_target", strconv.FormatInt(newMax, 10)); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(Progress{Stage: "credit_index", Percent: 65, Done: 0, Total: int(newMax)})
+	}
+	return nil
+}
+
+func (s *Store) backfillShortFTS(ctx context.Context, shortOnly bool, onProgress ProgressFunc) error {
+	curStr, err := s.metaGet(ctx, "short_fts_cursor")
 	if err != nil {
 		return err
 	}
-	defer insShort.Close()
-	for k, v := range people {
-		res, err := stmt.ExecContext(ctx, k.scope, k.server, k.id, v.tag, v.tagLow, v.pid, v.tagKey, v.thumb)
+	tgtStr, err := s.metaGet(ctx, "short_fts_target")
+	if err != nil {
+		return err
+	}
+	cursor, _ := strconv.ParseInt(curStr, 10, 64)
+	target, _ := strconv.ParseInt(tgtStr, 10, 64)
+	if target <= 0 || cursor >= target {
+		return nil
+	}
+	basePct, spanPct := 65, 34
+	if shortOnly {
+		basePct, spanPct = 1, 98
+	}
+	if onProgress != nil {
+		pct := basePct + int((cursor*int64(spanPct))/target)
+		onProgress(Progress{Stage: "credit_index", Percent: pct, Done: int(cursor), Total: int(target)})
+	}
+	_, _ = s.db.ExecContext(ctx, `PRAGMA cache_size=-64000`)
+	defer func() { _, _ = s.db.Exec(`PRAGMA cache_size=-16000`) }()
+
+	type gramRow struct {
+		id    int64
+		grams string
+	}
+	const chunkRows = 10000
+	const batchSize = 100
+	fullSQL := `INSERT INTO credit_names_short_fts(rowid, grams) VALUES ` +
+		strings.TrimSuffix(strings.Repeat("(?,?),", batchSize), ",")
+	for cursor < target {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		rows, err := s.read.QueryContext(ctx,
+			`SELECT id_seq, tag_low FROM credit_names WHERE id_seq > ? AND id_seq <= ? ORDER BY id_seq LIMIT ?`,
+			cursor, target, chunkRows,
+		)
 		if err != nil {
 			return err
 		}
-		if idSeq, err := res.LastInsertId(); err == nil && idSeq > 0 {
-			if grams := shortSearchGrams(v.tagLow); grams != "" {
-				if _, err = insShort.ExecContext(ctx, idSeq, grams); err != nil {
-					return err
+		var batch []gramRow
+		var lastID int64
+		for rows.Next() {
+			var id int64
+			var low string
+			if err = rows.Scan(&id, &low); err != nil {
+				rows.Close()
+				return err
+			}
+			lastID = id
+			if g := shortSearchGrams(low); g != "" {
+				batch = append(batch, gramRow{id: id, grams: g})
+			}
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if lastID == 0 {
+			if err = s.metaSet(ctx, "short_fts_cursor", strconv.FormatInt(target, 10)); err != nil {
+				return err
+			}
+			if onProgress != nil {
+				onProgress(Progress{Stage: "credit_index", Percent: 100, Done: int(target), Total: int(target)})
+			}
+			return nil
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		fullStmt, err := tx.PrepareContext(ctx, fullSQL)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		args := make([]any, 0, batchSize*2)
+		for start := 0; start < len(batch); start += batchSize {
+			part := batch[start:min(start+batchSize, len(batch))]
+			args = args[:0]
+			for _, g := range part {
+				args = append(args, g.id, g.grams)
+			}
+			var execErr error
+			if len(part) == batchSize {
+				_, execErr = fullStmt.ExecContext(ctx, args...)
+			} else {
+				tailSQL := `INSERT INTO credit_names_short_fts(rowid, grams) VALUES ` +
+					strings.TrimSuffix(strings.Repeat("(?,?),", len(part)), ",")
+				_, execErr = tx.ExecContext(ctx, tailSQL, args...)
+			}
+			if execErr != nil {
+				// Fallback if a concurrent SaveCredits renamed a rowid inside this range.
+				for _, g := range part {
+					if _, e := tx.ExecContext(ctx, `DELETE FROM credit_names_short_fts WHERE rowid=?`, g.id); e != nil {
+						fullStmt.Close()
+						tx.Rollback()
+						return e
+					}
+					if _, e := tx.ExecContext(ctx, `INSERT INTO credit_names_short_fts(rowid, grams) VALUES(?, ?)`, g.id, g.grams); e != nil {
+						fullStmt.Close()
+						tx.Rollback()
+						return e
+					}
 				}
 			}
 		}
+		fullStmt.Close()
+		if err = metaSetTx(ctx, tx, "short_fts_cursor", strconv.FormatInt(lastID, 10)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		cursor = lastID
+		if onProgress != nil {
+			pct := basePct + int((cursor*int64(spanPct))/target)
+			if pct > 99 {
+				pct = 99
+			}
+			onProgress(Progress{Stage: "credit_index", Percent: pct, Done: int(cursor), Total: int(target)})
+		}
 	}
-	return tx.Commit()
+	_, _ = s.db.ExecContext(ctx, `PRAGMA optimize=0x10002`)
+	if onProgress != nil {
+		onProgress(Progress{Stage: "credit_index", Percent: 100, Done: int(target), Total: int(target)})
+	}
+	return nil
 }
 
 func activeSectionsMultiTx(ctx context.Context, tx *sql.Tx, scope, server string, kinds ...string) ([]string, error) {
@@ -746,29 +1082,37 @@ func activeSectionsMultiTx(ctx context.Context, tx *sql.Tx, scope, server string
 }
 
 // loadItemsByKeysTx fetches active list items for an ordered slice of ratingKeys
-// via the items_rating_cov covering index in one round-trip.
-func loadItemsByKeysTx(ctx context.Context, tx *sql.Tx, scope, server, kind string, keys []string) ([]media.Item, error) {
+// via the items_rating_cov covering index in one round-trip, restricted to
+// active synced sections when sections is non-empty.
+func loadItemsByKeysTx(ctx context.Context, tx *sql.Tx, scope, server, kind string, sections, keys []string) ([]media.Item, error) {
 	if len(keys) == 0 {
 		return []media.Item{}, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")
+	secClause := ""
+	if len(sections) > 0 {
+		secClause = fmt.Sprintf(" AND l.section IN (%s)", strings.TrimSuffix(strings.Repeat("?,", len(sections)), ","))
+	}
 	var query string
-	args := make([]any, 0, 3+len(keys))
+	args := make([]any, 0, 3+len(keys)+len(sections))
 	args = append(args, scope, server)
 	if kind != "" {
 		query = fmt.Sprintf(`SELECT i.rating_key, i.data
  FROM items i
  JOIN lists l USING(scope,server,kind,key,generation)
- WHERE i.scope=? AND i.server=? AND i.kind=? AND i.rating_key IN (%s)`, placeholders)
+ WHERE i.scope=? AND i.server=? AND i.kind=? AND i.rating_key IN (%s)%s`, placeholders, secClause)
 		args = append(args, kind)
 	} else {
 		query = fmt.Sprintf(`SELECT i.rating_key, i.data
  FROM items i
  JOIN lists l USING(scope,server,kind,key,generation)
- WHERE i.scope=? AND i.server=? AND i.kind IN ('movie','show') AND i.rating_key IN (%s)`, placeholders)
+ WHERE i.scope=? AND i.server=? AND i.kind IN ('movie','show') AND i.rating_key IN (%s)%s`, placeholders, secClause)
 	}
 	for _, k := range keys {
 		args = append(args, k)
+	}
+	for _, sec := range sections {
+		args = append(args, sec)
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -790,6 +1134,66 @@ func loadItemsByKeysTx(ctx context.Context, tx *sql.Tx, scope, server, kind stri
 			return nil, err
 		}
 		byKey[rk] = item
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]media.Item, 0, len(byKey))
+	for _, k := range keys {
+		if it, ok := byKey[k]; ok {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+// loadMetaCardsByKeysTx builds slim media.Item poster cards directly from
+// item_meta via item_meta_rating, restricted to active synced sections.
+func loadMetaCardsByKeysTx(ctx context.Context, tx *sql.Tx, scope, server, kind string, sections, keys []string) ([]media.Item, error) {
+	if len(keys) == 0 {
+		return []media.Item{}, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")
+	secClause := ""
+	if len(sections) > 0 {
+		secClause = fmt.Sprintf(" AND section IN (%s)", strings.TrimSuffix(strings.Repeat("?,", len(sections)), ","))
+	}
+	var query string
+	args := make([]any, 0, 3+len(keys)+len(sections))
+	args = append(args, scope, server)
+	if kind != "" {
+		query = fmt.Sprintf(`SELECT kind, rating_key, title, thumb, art, clear_logo, year, rating, watched, progress
+ FROM item_meta
+ WHERE scope=? AND server=? AND kind=? AND rating_key IN (%s)%s`, placeholders, secClause)
+		args = append(args, kind)
+	} else {
+		query = fmt.Sprintf(`SELECT kind, rating_key, title, thumb, art, clear_logo, year, rating, watched, progress
+ FROM item_meta
+ WHERE scope=? AND server=? AND kind IN ('movie','show') AND rating_key IN (%s)%s`, placeholders, secClause)
+	}
+	for _, k := range keys {
+		args = append(args, k)
+	}
+	for _, sec := range sections {
+		args = append(args, sec)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byKey := make(map[string]media.Item, len(keys))
+	for rows.Next() {
+		var knd, rk, title, thumb, art, clearLogo string
+		var year, watched, prog int
+		var rating float64
+		if err = rows.Scan(&knd, &rk, &title, &thumb, &art, &clearLogo, &year, &rating, &watched, &prog); err != nil {
+			return nil, err
+		}
+		if _, exists := byKey[rk]; exists {
+			continue
+		}
+		byKey[rk] = metaCardItem(knd, rk, title, thumb, art, clearLogo, year, rating, watched, prog)
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err

@@ -175,6 +175,8 @@ def build_list_item(result, row=None, resume=False, is_trailer=False):
     item = xbmcgui.ListItem(label=label, path=result["url"])
     item.setProperty("IsPlayable", "true")
     _apply_row_metadata(item, row)
+    if not (row or {}).get("duration") and result.get("duration") and not is_trailer:
+        item.getVideoInfoTag().setDuration(int(result["duration"]) // 1000)
     if result.get("subtitles"):
         item.setSubtitles(result["subtitles"])
     resume_ms = max(0, int(result.get("offset", 0))) if (resume and not is_trailer) else 0

@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
@@ -21,7 +23,37 @@ import (
 
 var ErrMissing = errors.New("catalogue list not synchronized")
 
-type Store struct{ db, read *sql.DB }
+type cachedSelection struct {
+	sel        Selection
+	configured bool
+}
+
+type cachedLibraries struct {
+	name     string
+	sections []media.Section
+	missing  bool
+}
+
+type Store struct {
+	db, read *sql.DB
+	bfMu     sync.Mutex
+	bfCancel context.CancelFunc
+	bfWG     sync.WaitGroup
+	metaMu   sync.RWMutex
+	metaGen  uint64
+	selCache map[string]cachedSelection
+	libCache map[string]cachedLibraries
+}
+
+func scopeServerKey(scope, server string) string { return scope + "\x00" + server }
+
+func (s *Store) clearMetaCache() {
+	s.metaMu.Lock()
+	s.metaGen++
+	s.selCache = nil
+	s.libCache = nil
+	s.metaMu.Unlock()
+}
 type List struct{ Scope, Server, Kind, Key, Section string }
 type Scan struct {
 	list       List
@@ -30,7 +62,19 @@ type Scan struct {
 	staged     []stagedItem
 }
 
+type Progress struct {
+	Stage   string
+	Percent int
+	Done    int
+	Total   int
+}
+type ProgressFunc func(Progress)
+
 func Open(dir string) (*Store, error) {
+	return OpenWithProgress(dir, nil)
+}
+
+func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -62,13 +106,21 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-	var hasItemMetaTbl, hasThumbCol int
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='item_meta'`).Scan(&hasItemMetaTbl)
+	ctx := context.Background()
+	if onProgress != nil {
+		onProgress(Progress{Stage: "schema", Percent: 5})
+	}
+	var hasItemMetaTbl, hasNewCols int
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='item_meta'`).Scan(&hasItemMetaTbl); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if hasItemMetaTbl > 0 {
-		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('item_meta') WHERE name='thumb'`).Scan(&hasThumbCol)
-		if hasThumbCol == 0 {
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('item_meta') WHERE name IN ('title','art','progress')`).Scan(&hasNewCols); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if hasNewCols < 3 {
 			if _, err = db.ExecContext(ctx, `DROP TABLE item_meta`); err != nil {
 				db.Close()
 				return nil, err
@@ -107,13 +159,14 @@ func Open(dir string) (*Store, error) {
  CREATE TRIGGER IF NOT EXISTS credit_names_ad AFTER DELETE ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); END;
  CREATE TRIGGER IF NOT EXISTS credit_names_au AFTER UPDATE OF tag_low ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); INSERT INTO credit_names_fts(rowid, tag_low) VALUES (new.id_seq, new.tag_low); END;
  CREATE TABLE IF NOT EXISTS item_tags(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, section TEXT NOT NULL, tag_type TEXT NOT NULL, tag TEXT NOT NULL, rating_key TEXT NOT NULL, year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,section,tag_type,tag,rating_key)) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS item_meta(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, section TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, title_sort TEXT NOT NULL DEFAULT '', title_low TEXT NOT NULL DEFAULT '', orig_title_low TEXT NOT NULL DEFAULT '', initial TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '', clear_logo TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, added_at INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0, in_progress INTEGER NOT NULL DEFAULT 0, is_uhd INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,key,position)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS item_meta(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, section TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', title_sort TEXT NOT NULL DEFAULT '', title_low TEXT NOT NULL DEFAULT '', orig_title_low TEXT NOT NULL DEFAULT '', initial TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '', art TEXT NOT NULL DEFAULT '', clear_logo TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, added_at INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0, in_progress INTEGER NOT NULL DEFAULT 0, progress INTEGER NOT NULL DEFAULT 0, is_uhd INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,key,position)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS item_meta_rating ON item_meta(scope,server,rating_key,section,year);
  CREATE INDEX IF NOT EXISTS item_meta_title ON item_meta(scope,server,kind,key,title_sort COLLATE NOCASE,position,watched,in_progress,is_uhd,initial);
  CREATE INDEX IF NOT EXISTS item_meta_sort_rating_v2 ON item_meta(scope,server,kind,key,rating DESC,position,watched,in_progress,is_uhd,rating_key);
  CREATE INDEX IF NOT EXISTS item_meta_sort_year ON item_meta(scope,server,kind,key,year DESC,position,watched,in_progress,is_uhd);
  CREATE INDEX IF NOT EXISTS item_meta_sort_recent ON item_meta(scope,server,kind,key,added_at DESC,position,watched,in_progress,is_uhd);
  CREATE INDEX IF NOT EXISTS item_meta_search ON item_meta(scope,server,kind,section,title_low,orig_title_low,rating_key,year);
+ CREATE TABLE IF NOT EXISTS meta_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0);`
 	if _, err = db.ExecContext(ctx, schema); err != nil {
 		db.Close()
@@ -123,11 +176,7 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = backfillItemIndexes(ctx, db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err = backfillCreditNames(ctx, db); err != nil {
+	if err = backfillItemIndexes(ctx, db, onProgress); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -140,14 +189,44 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	read.SetMaxOpenConns(4)
-	if err = read.PingContext(ctx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer pingCancel()
+	if err = read.PingContext(pingCtx); err != nil {
 		read.Close()
 		db.Close()
 		return nil, err
 	}
 	return &Store{db: db, read: read}, nil
 }
+
+// StartBackgroundBackfill asynchronously populates credit_names and its FTS5
+// indexes for upgraded databases without blocking service startup.
+func (s *Store) StartBackgroundBackfill(ctx context.Context) {
+	s.stopBackfill()
+	bctx, cancel := context.WithCancel(ctx)
+	s.bfMu.Lock()
+	s.bfCancel = cancel
+	s.bfWG.Add(1)
+	s.bfMu.Unlock()
+	go func() {
+		defer s.bfWG.Done()
+		_ = s.BackfillCreditNames(bctx)
+	}()
+}
+
+func (s *Store) stopBackfill() {
+	s.bfMu.Lock()
+	cancel := s.bfCancel
+	s.bfCancel = nil
+	s.bfMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.bfWG.Wait()
+}
+
 func (s *Store) Close() error {
+	s.stopBackfill()
 	_, _ = s.db.Exec(`PRAGMA optimize`)
 	return errors.Join(s.read.Close(), s.db.Close())
 }
@@ -429,6 +508,8 @@ func (s *Store) page(ctx context.Context, l List, start, size int, focus string)
 	return p, nil
 }
 func (s *Store) ClearScope(ctx context.Context, scope string) error {
+	s.stopBackfill()
+	s.clearMetaCache()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -442,10 +523,21 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	var anyLeft int
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credit_names LIMIT 1)`).Scan(&anyLeft); err != nil {
+		return err
+	}
+	if anyLeft == 0 {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM meta_state WHERE key IN ('credit_names_backfilled','short_fts_cursor','short_fts_target')`); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.clearMetaCache()
+	return nil
 }
-
-// Section returns the owning library for an existing complete list.
 func (s *Store) Section(ctx context.Context, l List) (string, error) {
 	var section string
 	err := s.read.QueryRowContext(ctx, `SELECT section FROM lists WHERE scope=? AND server=? AND kind=? AND key=?`, l.Scope, l.Server, l.Kind, l.Key).Scan(&section)
@@ -610,20 +702,28 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 		return err
 	}
 	defer tx.Rollback()
-	var delta int
+	deltasBySection := make(map[string]int, 2)
 	var parentKey, grandparentKey string
-	if err = updateItemsTx(ctx, tx, scope, server, key, false, func(item *media.Item, isActive bool) {
-		if isActive && item.Type == "episode" && delta == 0 {
-			wasWatched := item.ViewCount > 0
-			nowWatched := state.Count > 0
-			if wasWatched != nowWatched {
-				if nowWatched {
-					delta = 1
+	if err = updateItemsTx(ctx, tx, scope, server, key, false, func(item *media.Item, isActive bool, sec string) {
+		if isActive && item.Type == "episode" {
+			if _, recorded := deltasBySection[sec]; !recorded {
+				wasWatched := item.ViewCount > 0
+				nowWatched := state.Count > 0
+				if wasWatched != nowWatched {
+					if nowWatched {
+						deltasBySection[sec] = 1
+					} else {
+						deltasBySection[sec] = -1
+					}
+					if parentKey == "" {
+						parentKey = item.ParentRatingKey
+					}
+					if grandparentKey == "" {
+						grandparentKey = item.GrandparentRatingKey
+					}
 				} else {
-					delta = -1
+					deltasBySection[sec] = 0
 				}
-				parentKey = item.ParentRatingKey
-				grandparentKey = item.GrandparentRatingKey
 			}
 		}
 		item.ViewOffset = state.Offset
@@ -632,20 +732,28 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 	}); err != nil {
 		return err
 	}
-	if delta != 0 {
+	hasDelta := false
+	for _, d := range deltasBySection {
+		if d != 0 {
+			hasDelta = true
+			break
+		}
+	}
+	if hasDelta {
 		adjustLeaf := func(ancestorKey string) error {
 			if ancestorKey == "" {
 				return nil
 			}
-			return updateItemsTx(ctx, tx, scope, server, ancestorKey, true, func(anc *media.Item, _ bool) {
-				if anc.ViewedLeafCount == nil && anc.LeafCount == nil {
+			return updateItemsTx(ctx, tx, scope, server, ancestorKey, true, func(anc *media.Item, _ bool, sec string) {
+				d := deltasBySection[sec]
+				if d == 0 || (anc.ViewedLeafCount == nil && anc.LeafCount == nil) {
 					return
 				}
 				cur := 0
 				if anc.ViewedLeafCount != nil {
 					cur = int(*anc.ViewedLeafCount)
 				}
-				next := cur + delta
+				next := cur + d
 				if next < 0 {
 					next = 0
 				}
@@ -671,12 +779,12 @@ func (s *Store) UpdateUserRating(ctx context.Context, scope, server, key string,
 	if rating < -1 || rating > 10 {
 		return errors.New("invalid rating")
 	}
-	return s.updateItems(ctx, scope, server, key, func(item *media.Item, _ bool) {
+	return s.updateItems(ctx, scope, server, key, func(item *media.Item, _ bool, _ string) {
 		item.UserRating = float64(max(0, rating))
 	})
 }
 
-func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*media.Item, bool)) error {
+func (s *Store) updateItems(ctx context.Context, scope, server, key string, change func(*media.Item, bool, string)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -688,8 +796,8 @@ func (s *Store) updateItems(ctx context.Context, scope, server, key string, chan
 	return tx.Commit()
 }
 
-func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, activeOnly bool, change func(*media.Item, bool)) error {
-	rows, err := tx.QueryContext(ctx, `SELECT i.kind, i.key, i.generation, i.position, i.data, COALESCE(l.generation,'')
+func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, activeOnly bool, change func(*media.Item, bool, string)) error {
+	rows, err := tx.QueryContext(ctx, `SELECT i.kind, i.key, i.generation, i.position, i.data, COALESCE(l.generation,''), COALESCE(l.section,'')
  FROM items i
  LEFT JOIN lists l ON l.scope=i.scope AND l.server=i.server AND l.kind=i.kind AND l.key=i.key
  WHERE i.scope=? AND i.server=? AND i.rating_key=?`, scope, server, key)
@@ -697,14 +805,14 @@ func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, a
 		return err
 	}
 	type row struct {
-		kind, key, generation, activeGen string
-		position                         int
-		data                             []byte
+		kind, key, generation, activeGen, section string
+		position                                  int
+		data                                      []byte
 	}
 	var records []row
 	for rows.Next() {
 		var r row
-		if err = rows.Scan(&r.kind, &r.key, &r.generation, &r.position, &r.data, &r.activeGen); err != nil {
+		if err = rows.Scan(&r.kind, &r.key, &r.generation, &r.position, &r.data, &r.activeGen, &r.section); err != nil {
 			rows.Close()
 			return err
 		}
@@ -724,7 +832,7 @@ func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, a
 		if err = json.Unmarshal(r.data, &item); err != nil {
 			return err
 		}
-		change(&item, isActive)
+		change(&item, isActive, r.section)
 		b, e := json.Marshal(item)
 		if e != nil {
 			return e
@@ -734,7 +842,8 @@ func updateItemsTx(ctx context.Context, tx *sql.Tx, scope, server, key string, a
 		}
 		if isActive && (r.kind == "movie" || r.kind == "show") {
 			watched, inProgress := watchFlags(r.kind, item.ViewCount, item.ViewOffset, item.LeafCount, item.ViewedLeafCount)
-			if _, e = tx.ExecContext(ctx, `UPDATE item_meta SET watched=?, in_progress=? WHERE scope=? AND server=? AND kind=? AND key=? AND position=? AND rating_key=?`, watched, inProgress, scope, server, r.kind, r.key, r.position, key); e != nil {
+			prog := watchProgressPct(r.kind, item.ViewCount, item.ViewOffset, item.Duration, item.LeafCount, item.ViewedLeafCount)
+			if _, e = tx.ExecContext(ctx, `UPDATE item_meta SET watched=?, in_progress=?, progress=? WHERE scope=? AND server=? AND kind=? AND key=? AND position=? AND rating_key=?`, watched, inProgress, prog, scope, server, r.kind, r.key, r.position, key); e != nil {
 				return e
 			}
 		}
@@ -805,6 +914,54 @@ func (s *Store) DeltaState(ctx context.Context, scope, server, section string) (
 	}
 	return
 }
+
+// InitialSyncProgress reports how many selected movie/show libraries have
+// completed at least one full sync. onlineOnly is true when local sync is
+// disabled or not yet configured.
+func (s *Store) InitialSyncProgress(ctx context.Context, scope, server string) (done, total int, onlineOnly bool, err error) {
+	if scope == "" || server == "" {
+		return 0, 0, true, nil
+	}
+	selected, configured, err := s.Selection(ctx, scope, server)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !configured || (selected != nil && len(selected) == 0) {
+		return 0, 0, true, nil
+	}
+	_, sections, err := s.Libraries(ctx, scope, server)
+	if errors.Is(err, ErrMissing) {
+		return 0, 0, true, nil
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	wanted := make(map[string]bool, len(sections))
+	for _, sec := range sections {
+		if (sec.Type == "movie" || sec.Type == "show") && selected.Includes(sec.Key) {
+			wanted[sec.Key] = true
+		}
+	}
+	total = len(wanted)
+	if total == 0 {
+		return 0, 0, false, nil
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT section FROM sync_sections WHERE scope=? AND server=?`, scope, server)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if err = rows.Scan(&key); err != nil {
+			return 0, 0, false, err
+		}
+		if wanted[key] {
+			done++
+		}
+	}
+	return done, total, false, rows.Err()
+}
 func (s *Store) FinishDelta(ctx context.Context, scope, server, section, marker string, checkpoint int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sync_delta SET marker=?,checkpoint=? WHERE scope=? AND server=? AND section=?`, marker, checkpoint, scope, server, section)
 	return err
@@ -826,17 +983,46 @@ func (s Selection) Includes(key string) bool {
 }
 
 func (s *Store) Selection(ctx context.Context, scope, server string) (Selection, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	ck := scopeServerKey(scope, server)
+	s.metaMu.RLock()
+	if entry, ok := s.selCache[ck]; ok {
+		s.metaMu.RUnlock()
+		return slices.Clone(entry.sel), entry.configured, nil
+	}
+	gen := s.metaGen
+	s.metaMu.RUnlock()
 	var raw string
 	err := s.read.QueryRowContext(ctx, "SELECT selection FROM sync_preferences WHERE scope=? AND server=?", scope, server).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.metaMu.Lock()
+		if s.metaGen == gen {
+			if s.selCache == nil {
+				s.selCache = make(map[string]cachedSelection, 4)
+			}
+			s.selCache[ck] = cachedSelection{sel: nil, configured: false}
+		}
+		s.metaMu.Unlock()
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
 	var selected Selection
-	err = json.Unmarshal([]byte(raw), &selected)
-	return selected, true, err
+	if err = json.Unmarshal([]byte(raw), &selected); err != nil {
+		return nil, false, err
+	}
+	s.metaMu.Lock()
+	if s.metaGen == gen {
+		if s.selCache == nil {
+			s.selCache = make(map[string]cachedSelection, 4)
+		}
+		s.selCache[ck] = cachedSelection{sel: slices.Clone(selected), configured: true}
+	}
+	s.metaMu.Unlock()
+	return selected, true, nil
 }
 func (s *Store) SetSelection(ctx context.Context, scope, server string, selected Selection) error {
 	if scope == "" || server == "" {
@@ -846,6 +1032,22 @@ func (s *Store) SetSelection(ctx context.Context, scope, server string, selected
 	if err != nil {
 		return err
 	}
+	ck := scopeServerKey(scope, server)
+	s.metaMu.Lock()
+	s.metaGen++
+	delete(s.selCache, ck)
+	s.metaMu.Unlock()
 	_, err = s.db.ExecContext(ctx, "INSERT INTO sync_preferences VALUES(?,?,?) ON CONFLICT(scope,server) DO UPDATE SET selection=excluded.selection", scope, server, string(raw))
+	s.metaMu.Lock()
+	s.metaGen++
+	if err == nil {
+		if s.selCache == nil {
+			s.selCache = make(map[string]cachedSelection, 4)
+		}
+		s.selCache[ck] = cachedSelection{sel: slices.Clone(selected), configured: true}
+	} else {
+		delete(s.selCache, ck)
+	}
+	s.metaMu.Unlock()
 	return err
 }

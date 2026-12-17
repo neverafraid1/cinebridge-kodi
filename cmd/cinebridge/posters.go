@@ -30,6 +30,8 @@ type posterSource interface {
 	IsPosterPath(string) bool
 }
 
+const posterStepInterval = 125 * time.Millisecond
+
 func (p *player) posterLoop(ctx context.Context, s session, api posterSource, servers <-chan media.Server) {
 	var srv media.Server
 	var paths []string
@@ -62,7 +64,11 @@ func (p *player) posterLoop(ctx context.Context, s session, api posterSource, se
 			tick = time.After(wait)
 			continue
 		}
-		next = time.Now().Add(time.Second)
+		step := posterStepInterval
+		if consecFail > 0 {
+			step = time.Second
+		}
+		next = time.Now().Add(step)
 		if batch == nil {
 			refresh = false
 			consecFail = 0
@@ -74,15 +80,18 @@ func (p *player) posterLoop(ctx context.Context, s session, api posterSource, se
 			type candidate struct{ id, path string }
 			var all []candidate
 			for _, path := range src {
-				if !api.IsPosterPath(path) {
+				id := imageIDFor(api, s.Scope, s.LastServer, path)
+				if id == "" || keep[id] {
 					continue
 				}
-				if id := imageIDFor(api, s.Scope, s.LastServer, path); id != "" && !keep[id] {
-					keep[id] = true
+				keep[id] = true
+				if api.IsPosterPath(path) {
 					all = append(all, candidate{id: id, path: path})
 				}
 			}
-			batch, err = p.posters.Begin(ctx, s.Scope, s.LastServer, keep)
+			batch, err = p.posters.BeginFunc(ctx, s.Scope, s.LastServer, func(id string) bool {
+				return keep[id] || p.hasActivePoster(s.Scope, s.LastServer, id)
+			})
 			if err != nil {
 				batch = nil
 				continue
@@ -101,7 +110,9 @@ func (p *player) posterLoop(ctx context.Context, s session, api posterSource, se
 				path := paths[0]
 				paths = paths[1:]
 				id := imageIDFor(api, s.Scope, s.LastServer, path)
-				if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
+				if p.posters.PosterFile(s.Scope, s.LastServer, id) != "" {
+					consecFail = 0
+				} else if err := p.savePoster(ctx, api, srv, batch, id, path); err != nil {
 					if errors.Is(err, posters.ErrSpace) || errors.Is(err, media.ErrUnauthorized) {
 						paths = nil
 					} else if errors.Is(err, media.ErrUnavailable) {
@@ -119,7 +130,15 @@ func (p *player) posterLoop(ctx context.Context, s session, api posterSource, se
 			batch = nil
 		}
 		if batch != nil || refresh {
-			tick = time.After(time.Second)
+			wait := time.Until(next)
+			if batch == nil || consecFail > 0 {
+				if wait < time.Second {
+					wait = time.Second
+				}
+			} else if wait <= 0 {
+				wait = 10 * time.Millisecond
+			}
+			tick = time.After(wait)
 		}
 	}
 }

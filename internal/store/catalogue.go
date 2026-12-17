@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -21,22 +22,70 @@ func (s *Store) SaveLibraries(ctx context.Context, scope, server, name string, s
 	if err != nil {
 		return err
 	}
+	ck := scopeServerKey(scope, server)
+	s.metaMu.Lock()
+	s.metaGen++
+	delete(s.libCache, ck)
+	s.metaMu.Unlock()
 	_, err = s.db.ExecContext(ctx, "INSERT INTO catalogue VALUES(?,?,?,?) ON CONFLICT(scope,server) DO UPDATE SET name=excluded.name,sections=excluded.sections", scope, server, name, data)
+	s.metaMu.Lock()
+	s.metaGen++
+	if err == nil {
+		if s.libCache == nil {
+			s.libCache = make(map[string]cachedLibraries, 4)
+		}
+		s.libCache[ck] = cachedLibraries{name: name, sections: slices.Clone(sections)}
+	} else {
+		delete(s.libCache, ck)
+	}
+	s.metaMu.Unlock()
 	return err
 }
 func (s *Store) Libraries(ctx context.Context, scope, server string) (string, []media.Section, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	ck := scopeServerKey(scope, server)
+	s.metaMu.RLock()
+	if entry, ok := s.libCache[ck]; ok {
+		s.metaMu.RUnlock()
+		if entry.missing {
+			return "", nil, ErrMissing
+		}
+		return entry.name, slices.Clone(entry.sections), nil
+	}
+	gen := s.metaGen
+	s.metaMu.RUnlock()
 	var raw []byte
 	var name string
 	err := s.read.QueryRowContext(ctx, "SELECT name,sections FROM catalogue WHERE scope=? AND server=?", scope, server).Scan(&name, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.metaMu.Lock()
+		if s.metaGen == gen {
+			if s.libCache == nil {
+				s.libCache = make(map[string]cachedLibraries, 4)
+			}
+			s.libCache[ck] = cachedLibraries{missing: true}
+		}
+		s.metaMu.Unlock()
 		return "", nil, ErrMissing
 	}
 	if err != nil {
 		return "", nil, err
 	}
 	var sections []media.Section
-	err = json.Unmarshal(raw, &sections)
-	return name, sections, err
+	if err = json.Unmarshal(raw, &sections); err != nil {
+		return "", nil, err
+	}
+	s.metaMu.Lock()
+	if s.metaGen == gen {
+		if s.libCache == nil {
+			s.libCache = make(map[string]cachedLibraries, 4)
+		}
+		s.libCache[ck] = cachedLibraries{name: name, sections: slices.Clone(sections)}
+	}
+	s.metaMu.Unlock()
+	return name, sections, nil
 }
 
 // Only ErrMissing permits an online lookup. Surface local read failures.
@@ -68,21 +117,47 @@ func (s *Store) CheckLocal(ctx context.Context, scope, server, section, kind str
 }
 
 func (s *Store) Item(ctx context.Context, scope, server, key string) (media.Item, error) {
-	var data []byte
-	var section, kind string
-	err := s.read.QueryRowContext(ctx, `SELECT i.data,l.section,l.kind FROM items i JOIN lists l USING(scope,server,kind,key,generation)
- WHERE i.scope=? AND i.server=? AND i.rating_key=? LIMIT 1`, scope, server, key).Scan(&data, &section, &kind)
-	if errors.Is(err, sql.ErrNoRows) {
-		return media.Item{}, ErrMissing
-	}
+	rows, err := s.read.QueryContext(ctx, `SELECT i.data,l.section,l.kind FROM items i JOIN lists l USING(scope,server,kind,key,generation)
+ WHERE i.scope=? AND i.server=? AND i.rating_key=?`, scope, server, key)
 	if err != nil {
 		return media.Item{}, err
 	}
-	if err = s.CheckLocal(ctx, scope, server, section, kind); err != nil {
+	type cand struct {
+		data          []byte
+		section, kind string
+	}
+	var cands []cand
+	for rows.Next() {
+		var c cand
+		if err = rows.Scan(&c.data, &c.section, &c.kind); err != nil {
+			rows.Close()
+			return media.Item{}, err
+		}
+		c.data = append([]byte(nil), c.data...)
+		cands = append(cands, c)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
 		return media.Item{}, err
 	}
+	rows.Close()
+	if len(cands) == 0 {
+		return media.Item{}, ErrMissing
+	}
+	var chosen []byte
+	for _, c := range cands {
+		if checkErr := s.CheckLocal(ctx, scope, server, c.section, c.kind); checkErr == nil {
+			chosen = c.data
+			break
+		} else if !errors.Is(checkErr, ErrMissing) {
+			return media.Item{}, checkErr
+		}
+	}
+	if chosen == nil {
+		return media.Item{}, ErrMissing
+	}
 	items := make([]media.Item, 1)
-	if err = json.Unmarshal(data, &items[0]); err == nil {
+	if err = json.Unmarshal(chosen, &items[0]); err == nil {
 		err = s.AttachCredits(ctx, scope, server, items)
 	}
 	return items[0], err
@@ -192,24 +267,90 @@ func (s *Store) QueryPage(ctx context.Context, l List, q media.Query) (media.Pag
 	return page, nil
 }
 
-// JumpIndex computes first-character offsets for fast A-Z navigation in local libraries
-// directly from item_meta without decoding JSON blobs.
-func (s *Store) JumpIndex(ctx context.Context, l List, q media.Query) ([]media.JumpLetter, int, error) {
-	if !valid(l) || (l.Kind != "movie" && l.Kind != "show") || q.Kind != l.Kind || q.Key != l.Key || q.Genre != "" || (q.Sort != "" && q.Sort != "title") {
-		return nil, 0, ErrMissing
+// ShelfPage serves Poster Wall movie and TV show cards directly from the
+// covering item_meta table (zero reads from the large items blob table and zero
+// JSON unmarshaling), optionally bundling A-Z JumpLetters in the same snapshot.
+func (s *Store) ShelfPage(ctx context.Context, l List, q media.Query, includeLetters bool) (media.Page, error) {
+	if !q.Valid() || q.Kind != l.Kind || q.Key != l.Key || q.Genre != "" || (l.Kind != "movie" && l.Kind != "show") {
+		return media.Page{}, ErrMissing
 	}
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, 0, err
+		return media.Page{}, err
 	}
 	defer tx.Rollback()
-	var gen string
-	if err = tx.QueryRowContext(ctx, "SELECT generation FROM lists WHERE scope=? AND server=? AND kind=? AND key=?", l.Scope, l.Server, l.Kind, l.Key).Scan(&gen); err != nil {
+	var listCount int
+	if err = tx.QueryRowContext(ctx, "SELECT count FROM lists WHERE scope=? AND server=? AND kind=? AND key=?", l.Scope, l.Server, l.Kind, l.Key).Scan(&listCount); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, 0, ErrMissing
+			return media.Page{}, ErrMissing
 		}
-		return nil, 0, err
+		return media.Page{}, err
 	}
+	fromWhere, args, order := buildMetaQueryParts(l, q)
+	unfiltered := q.Search == "" && q.Filter == "" && q.LocalGenre == ""
+	var total int
+	var letters []media.JumpLetter
+	if q.Sort == "recent" {
+		var maxAdded int64
+		if err = tx.QueryRowContext(ctx, "SELECT count(*), coalesce(max(m.added_at),0) "+fromWhere, args...).Scan(&total, &maxAdded); err != nil {
+			return media.Page{}, err
+		}
+		if total > 0 && maxAdded == 0 {
+			return media.Page{}, ErrMissing
+		}
+	} else if includeLetters && (q.Sort == "" || q.Sort == "title") {
+		letters, total, err = jumpIndexTx(ctx, tx, l, q)
+		if err != nil {
+			return media.Page{}, err
+		}
+	} else if unfiltered {
+		total = listCount
+	} else {
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) "+fromWhere, args...).Scan(&total); err != nil {
+			return media.Page{}, err
+		}
+	}
+	var rows *sql.Rows
+	if unfiltered && q.Sort == "" {
+		rows, err = tx.QueryContext(ctx, `SELECT m.rating_key, m.title, m.thumb, m.art, m.clear_logo, m.year, m.rating, m.watched, m.progress
+ FROM item_meta m
+ WHERE m.scope=? AND m.server=? AND m.kind=? AND m.key=? AND m.position>=?
+ ORDER BY m.position LIMIT ?`, l.Scope, l.Server, l.Kind, l.Key, q.Start, q.Size)
+	} else {
+		rows, err = tx.QueryContext(ctx, `SELECT m.rating_key, m.title, m.thumb, m.art, m.clear_logo, m.year, m.rating, m.watched, m.progress `+fromWhere+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, q.Size, q.Start)...)
+	}
+	if err != nil {
+		return media.Page{}, err
+	}
+	defer rows.Close()
+	items := make([]media.Item, 0, min(q.Size, max(0, total)))
+	for rows.Next() {
+		var rk, title, thumb, art, clearLogo string
+		var year, watched, prog int
+		var rating float64
+		if err = rows.Scan(&rk, &title, &thumb, &art, &clearLogo, &year, &rating, &watched, &prog); err != nil {
+			return media.Page{}, err
+		}
+		items = append(items, metaCardItem(l.Kind, rk, title, thumb, art, clearLogo, year, rating, watched, prog))
+	}
+	if err = rows.Err(); err != nil {
+		return media.Page{}, err
+	}
+	page := media.Page{
+		Start:      q.Start,
+		Size:       q.Size,
+		Total:      &total,
+		Items:      items,
+		Letters:    letters,
+		HasLetters: includeLetters && (q.Sort == "" || q.Sort == "title"),
+	}
+	if q.Start+len(page.Items) < total && len(page.Items) > 0 {
+		page.Next = q.Start + len(page.Items)
+	}
+	return page, nil
+}
+
+func jumpIndexTx(ctx context.Context, tx *sql.Tx, l List, q media.Query) ([]media.JumpLetter, int, error) {
 	fromWhere, args, order := buildMetaQueryParts(l, q)
 	rows, err := tx.QueryContext(ctx, "SELECT m.initial "+fromWhere+" ORDER BY "+order, args...)
 	if err != nil {
@@ -240,6 +381,27 @@ func (s *Store) JumpIndex(ctx context.Context, l List, q media.Query) ([]media.J
 		offset++
 	}
 	return letters, offset, rows.Err()
+}
+
+// JumpIndex computes first-character offsets for fast A-Z navigation in local libraries
+// directly from item_meta without decoding JSON blobs.
+func (s *Store) JumpIndex(ctx context.Context, l List, q media.Query) ([]media.JumpLetter, int, error) {
+	if !valid(l) || (l.Kind != "movie" && l.Kind != "show") || q.Kind != l.Kind || q.Key != l.Key || q.Genre != "" || (q.Sort != "" && q.Sort != "title") {
+		return nil, 0, ErrMissing
+	}
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var gen string
+	if err = tx.QueryRowContext(ctx, "SELECT generation FROM lists WHERE scope=? AND server=? AND kind=? AND key=?", l.Scope, l.Server, l.Kind, l.Key).Scan(&gen); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, ErrMissing
+		}
+		return nil, 0, err
+	}
+	return jumpIndexTx(ctx, tx, l, q)
 }
 
 // A local genre is keyed by its exact display label. Served directly from the
@@ -437,7 +599,7 @@ LIMIT ? OFFSET ?`, nameBranch, secPH, secPH)
 		return media.Page{}, err
 	}
 	rows.Close()
-	items, err := loadItemsByKeysTx(ctx, tx, scope, server, "", keys)
+	items, err := loadMetaCardsByKeysTx(ctx, tx, scope, server, "", sections, keys)
 	if err != nil {
 		return media.Page{}, err
 	}
@@ -503,7 +665,7 @@ func (s *Store) SearchTitles(ctx context.Context, scope, server, term string, st
 		return media.Page{}, err
 	}
 	rows.Close()
-	items, err := loadItemsByKeysTx(ctx, tx, scope, server, "", keys)
+	items, err := loadMetaCardsByKeysTx(ctx, tx, scope, server, "", sections, keys)
 	if err != nil {
 		return media.Page{}, err
 	}
@@ -662,7 +824,7 @@ func (s *Store) Related(ctx context.Context, scope, server, ratingKey string, li
 	}
 	rows.Close()
 
-	items, err := loadItemsByKeysTx(ctx, tx, scope, server, targetKind, keys)
+	items, err := loadMetaCardsByKeysTx(ctx, tx, scope, server, targetKind, sections, keys)
 	if err != nil {
 		return media.Page{}, err
 	}

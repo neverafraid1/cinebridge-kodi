@@ -60,10 +60,24 @@ class PlaybackMonitor(xbmc.Player):
             try:
                 result = bridge.call("play_event", session, state, position, sequence, timeout=35, cancel=self.abandon)
                 status = result.get("status")
-                if state == "stopped" and status == "ok" and not self.abandon.is_set():
+                if state == "stopped" and status in ("ok", "conflict") and not self.abandon.is_set():
+                    token = f"{session}:{time.monotonic()}"
                     try:
                         import xbmcgui
-                        xbmcgui.Window(10000).setProperty("pb.last_play_sync", f"{session}:{time.monotonic()}")
+                        xbmcgui.Window(10000).setProperty("pb.last_play_sync", token)
+                    except Exception:
+                        pass
+                    try:
+                        xbmc.executeJSONRPC(json.dumps({
+                            "jsonrpc": "2.0",
+                            "method": "JSONRPC.NotifyAll",
+                            "params": {
+                                "sender": "plugin.video.cinebridge",
+                                "message": "play_sync",
+                                "data": token,
+                            },
+                            "id": 1,
+                        }))
                     except Exception:
                         pass
                 if not self.abandon.is_set() and notified != session:
@@ -431,8 +445,9 @@ def main():
                     home.setProperty(flag, "1")
             player.tick()
             player.check_overlay()
-            # Only forward user preference and activity. The backend owns
-            # the files, download policy and scheduling.
+            # Only forward user preference and activity once the backend socket is live.
+            if not os.path.exists(bridge.socket_path(profile)):
+                continue
             mode = None
             try:
                 enabled = xbmcaddon.Addon().getSettingBool("prefetch_posters")
@@ -440,7 +455,10 @@ def main():
                 if enabled:
                     mode = "pause" if player.isPlaying() or xbmc.getGlobalIdleTime() < 15 else "on"
                 if mode != poster_mode:
-                    if bridge.call("poster_mode", mode, timeout=2).get("status") != "ok":
+                    reply = bridge.call("poster_mode", mode, timeout=2)
+                    if reply.get("status") == "preparing":
+                        continue
+                    if reply.get("status") != "ok":
                         raise RuntimeError("poster_mode")
                     poster_mode = mode
                     poster_error_notified = False

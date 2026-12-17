@@ -111,14 +111,14 @@ func (l limits) poolFor(action string) chan struct{} {
 		return l.events
 	case "play_prepare":
 		return l.playback
-	case "detail_local", "shelf", "letters", "sync_status":
+	case "detail_local", "shelf", "letters", "sync_status", "ready_status":
 		return l.local
 	default:
 		return l.normal
 	}
 }
 func (l limits) admit(action string) func() {
-	if action == "poster_mode" {
+	if action == "poster_mode" || action == "ready_status" {
 		return func() {}
 	}
 	pool := l.poolFor(action)

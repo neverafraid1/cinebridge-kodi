@@ -110,7 +110,7 @@ def show_skip_prompt(player, marker, label, session_id=""):
     dlg.show()
     monitor = xbmc.Monitor()
     try:
-        while dlg.action_taken is None and not monitor.waitForAbort(0.2):
+        while dlg.action_taken is None and not monitor.waitForAbort(0.05):
             if not player.isPlaying():
                 break
             if xbmc.getCondVisibility("Window.IsActive(videoosd)"):
@@ -142,7 +142,7 @@ def show_up_next(player, server, next_ep, countdown=12, session_id=""):
     remaining = float(max(1, int(countdown)))
     last_tick = time.monotonic()
     try:
-        while dlg.action_taken is None and not monitor.waitForAbort(0.2):
+        while dlg.action_taken is None and not monitor.waitForAbort(0.05):
             now = time.monotonic()
             dt = max(0.0, now - last_tick)
             last_tick = now

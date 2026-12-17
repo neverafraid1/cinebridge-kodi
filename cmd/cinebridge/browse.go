@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
 	"github.com/neverafraid1/cinebridge-kodi/internal/store"
@@ -56,15 +55,14 @@ func browse(ctx context.Context, dir, action string, args []string) view {
 }
 func browseWithStore(ctx context.Context, dir, action string, args []string, db *store.Store, cache *discovery) view {
 	path := filepath.Join(dir, "session.json")
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	s, err := readSession(dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return view{Status: "login"}
 	}
-	var s session
-	if err != nil {
+	if err != nil && !errors.Is(err, errCorruptSession) {
 		return view{Status: "storage_error"}
 	}
-	if json.Unmarshal(data, &s) != nil || s.ClientID == "" {
+	if errors.Is(err, errCorruptSession) || s.ClientID == "" {
 		if action != "reset_session" {
 			return view{Status: "corrupt_session"}
 		}
@@ -97,7 +95,7 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		return view{Status: "corrupt_session"}
 	}
 	api := browseAPI{Provider: prov, cache: cache, scope: s.Scope, fresh: action == "servers" || action == "select"}
-	if action == "page" {
+	if action == "page" || action == "shelf" {
 		if (len(args) != 5 && len(args) != 6 && len(args) != 8 && len(args) != 9) || args[0] == "" || args[0] != s.LastServer {
 			return view{Status: "invalid"}
 		}
@@ -118,6 +116,9 @@ func browseWithStore(ctx context.Context, dir, action string, args []string, db 
 		}
 		if e1 != nil || e2 != nil || !q.Valid() {
 			return view{Status: "invalid"}
+		}
+		if action == "shelf" {
+			return openShelfWithStore(ctx, api, s, args[0], q, db)
 		}
 		return openPageWithStore(ctx, api, s, args[0], q, db)
 	}
@@ -522,6 +523,140 @@ func openPageWithStore(ctx context.Context, api library, s session, id string, q
 	return openServerRows(ctx, api, s, id, "page", func(srv media.Server) (media.Page, error) {
 		return api.Page(ctx, srv, q)
 	})
+}
+
+func openShelfWithStore(ctx context.Context, api library, s session, id string, q media.Query, db *store.Store) view {
+	if id == "" || id != s.LastServer || !q.Valid() {
+		return view{Status: "invalid"}
+	}
+	if db != nil && s.Scope != "" && q.Genre == "" && (q.Kind == "movie" || q.Kind == "show") {
+		l := store.List{Scope: s.Scope, Server: id, Kind: q.Kind, Key: q.Key}
+		section, e := db.Section(ctx, l)
+		if e == nil {
+			e = db.CheckLocal(ctx, s.Scope, id, section, q.Kind)
+		}
+		if e == nil {
+			wantLetters := q.Start == 0 && (q.Sort == "" || q.Sort == "title")
+			page, e := db.ShelfPage(ctx, l, q, wantLetters)
+			if e == nil {
+				srv := media.Server{Provider: s.providerKind(), ClientIdentifier: id}
+				return view{Status: "page", Server: id, Page: &page, serverRef: &srv}
+			}
+			if !errors.Is(e, store.ErrMissing) {
+				return view{Status: "storage_error"}
+			}
+		} else if !errors.Is(e, store.ErrMissing) {
+			return view{Status: "storage_error"}
+		}
+	}
+	return openPageWithStore(ctx, api, s, id, q, db)
+}
+
+func homeShelves(ctx context.Context, dir string, args []string, db *store.Store, cache *discovery, player *player) map[string]any {
+	s, err := readSession(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{"status": "login"}
+	}
+	if err != nil && !errors.Is(err, errCorruptSession) {
+		return map[string]any{"status": "storage_error"}
+	}
+	if errors.Is(err, errCorruptSession) || s.ClientID == "" {
+		return map[string]any{"status": "corrupt_session"}
+	}
+	if s.Token == "" {
+		return map[string]any{"status": "login"}
+	}
+	if (len(args) != 1 && len(args) != 2) || args[0] == "" || args[0] != s.LastServer || s.Scope == "" {
+		return map[string]any{"status": "invalid"}
+	}
+	size := 24
+	if len(args) == 2 {
+		n, e := strconv.Atoi(args[1])
+		if e != nil || n < 1 || n > media.PageSize {
+			return map[string]any{"status": "invalid"}
+		}
+		size = n
+	}
+	prov, err := openProvider(s)
+	if err != nil {
+		return map[string]any{"status": "corrupt_session"}
+	}
+	serverID := args[0]
+	api := browseAPI{Provider: prov, cache: cache, scope: s.Scope}
+	names := [3]string{"continue", "recent", "top_unwatched"}
+	var views [3]view
+	var wg sync.WaitGroup
+	wg.Add(3)
+	for idx, kind := range names {
+		go func(i int, hub string) {
+			defer wg.Done()
+			if hub == "top_unwatched" {
+				if db == nil {
+					views[i] = view{Status: "invalid"}
+					return
+				}
+				y, m, d := time.Now().Date()
+				seed := int64(y*10000 + int(m)*100 + d)
+				page, e := db.CuratedHub(ctx, s.Scope, serverID, "top_unwatched", seed, 0, size)
+				if e != nil && !errors.Is(e, store.ErrMissing) {
+					views[i] = view{Status: "storage_error"}
+					return
+				}
+				srv := media.Server{Provider: s.providerKind(), ClientIdentifier: serverID}
+				views[i] = view{Status: "hub", Server: serverID, Page: &page, serverRef: &srv}
+				return
+			}
+			views[i] = openHub(ctx, api, s, serverID, hub, "", 0, size)
+		}(idx, kind)
+	}
+	wg.Wait()
+
+	clearCache := false
+	var resolvedSrv *media.Server
+	for i := range views {
+		if views[i].Status == "reauth" {
+			if cache != nil {
+				cache.clear()
+			}
+			return map[string]any{"status": "reauth"}
+		}
+		if views[i].Status == "unavailable" {
+			clearCache = true
+		}
+		if resolvedSrv == nil && views[i].serverRef != nil && views[i].serverRef.AccessToken != "" {
+			resolvedSrv = views[i].serverRef
+		}
+	}
+	if clearCache && cache != nil {
+		cache.clear()
+	}
+
+	shelves := make(map[string]any, 3)
+	var localArt imageSource
+	if player != nil {
+		localArt = player.artwork(dir, s, prov)
+	}
+	for i, hub := range names {
+		v := &views[i]
+		if v.Page != nil && v.serverRef != nil {
+			if player != nil {
+				srvRef := v.serverRef
+				var imgAPI imageSource = prov
+				if srvRef.AccessToken == "" {
+					if resolvedSrv != nil {
+						srvRef = resolvedSrv
+					} else {
+						imgAPI = localArt
+					}
+				}
+				player.decoratePage(ctx, s.Scope, imgAPI, *srvRef, v.Page)
+			}
+			shelves[hub] = map[string]any{"status": "ok", "page": v.Page}
+		} else {
+			shelves[hub] = map[string]any{"status": v.Status}
+		}
+	}
+	return map[string]any{"status": "home_shelves", "server": serverID, "shelves": shelves}
 }
 
 const (

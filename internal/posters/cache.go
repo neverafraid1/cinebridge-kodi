@@ -36,14 +36,21 @@ const (
 var ErrSpace = errors.New("poster space limit reached")
 
 type Cache struct {
-	root      string
-	logos     string
-	logoLimit int64
-	logoMu    sync.Mutex
-	logoInit  bool
-	logoUsed  int64
-	logoFiles map[string]string
-	hashes    sync.Map
+	root          string
+	logos         string
+	logoLimit     int64
+	logoWriteMu   sync.Mutex
+	logoMu        sync.Mutex
+	logoInit      bool
+	logoUsed      int64
+	logoFiles     map[string]string
+	posterLimit   int64
+	posterWriteMu sync.Mutex
+	posterMu      sync.Mutex
+	posterInit    bool
+	posterUsed    int64
+	posterFiles   map[string]struct{}
+	hashes        sync.Map
 }
 
 func (c *Cache) logoCap() int64 {
@@ -51,6 +58,13 @@ func (c *Cache) logoCap() int64 {
 		return c.logoLimit
 	}
 	return LogoLimit
+}
+
+func (c *Cache) posterCap() int64 {
+	if c.posterLimit > 0 {
+		return c.posterLimit
+	}
+	return Limit
 }
 
 func New(profile string) *Cache {
@@ -69,14 +83,24 @@ func (c *Cache) folder(scope, server string) string {
 	return filepath.Join(c.root, c.cachedHash(scope), c.cachedHash(server))
 }
 func (c *Cache) Clear(scope string) error {
+	c.logoWriteMu.Lock()
+	defer c.logoWriteMu.Unlock()
+	c.posterWriteMu.Lock()
+	defer c.posterWriteMu.Unlock()
 	hScope := c.cachedHash(scope)
 	scopeDir := filepath.Join(c.logos, hScope)
+	err := errors.Join(os.RemoveAll(filepath.Join(c.root, hScope)), os.RemoveAll(scopeDir))
 	c.logoMu.Lock()
 	c.logoInit = false
 	c.logoUsed = 0
 	c.logoFiles = nil
 	c.logoMu.Unlock()
-	return errors.Join(os.RemoveAll(filepath.Join(c.root, hScope)), os.RemoveAll(scopeDir))
+	c.posterMu.Lock()
+	c.posterInit = false
+	c.posterUsed = 0
+	c.posterFiles = nil
+	c.posterMu.Unlock()
+	return err
 }
 func isHex32(id string) bool {
 	if len(id) != 32 {
@@ -105,7 +129,36 @@ func (c *Cache) LogoFile(scope, server, id string) string {
 	c.initLogoUsageLocked()
 	path := c.logoFiles[base]
 	c.logoMu.Unlock()
-	return path
+	if path == "" {
+		return ""
+	}
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		return path
+	}
+	c.logoMu.Lock()
+	if c.logoFiles[base] == path {
+		c.logoInit = false
+		c.logoUsed = 0
+		c.logoFiles = nil
+	}
+	c.logoMu.Unlock()
+	return ""
+}
+
+func (c *Cache) HasLogoFile(path string) bool {
+	if path == "" || !strings.HasPrefix(path, c.logos+string(filepath.Separator)) {
+		return false
+	}
+	base := strings.TrimSuffix(path, filepath.Ext(path))
+	c.logoMu.Lock()
+	c.initLogoUsageLocked()
+	got := c.logoFiles[base]
+	c.logoMu.Unlock()
+	if got != path {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 func (c *Cache) initLogoUsageLocked() {
 	if c.logoInit {
@@ -214,6 +267,8 @@ func (c *Cache) SaveLogo(scope, server, id string, data []byte) (string, error) 
 	}
 	target := base + ext
 	dir := filepath.Dir(target)
+	c.logoWriteMu.Lock()
+	defer c.logoWriteMu.Unlock()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -273,23 +328,182 @@ func (c *Cache) Path(scope, server, id string) string {
 	return filepath.Join(c.folder(scope, server), strings.ToLower(id)+".jpg")
 }
 
+func (c *Cache) initPosterUsageLocked() {
+	if c.posterInit {
+		return
+	}
+	var used int64
+	files := make(map[string]struct{}, 1024)
+	_ = filepath.WalkDir(c.root, func(p string, d fs.DirEntry, e error) error {
+		if e != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".partial-") {
+			return nil
+		}
+		if info, ie := d.Info(); ie == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			used += blocks(info.Size())
+			if strings.HasSuffix(name, ".jpg") {
+				files[p] = struct{}{}
+			}
+		}
+		return nil
+	})
+	c.posterUsed = used
+	c.posterFiles = files
+	c.posterInit = true
+}
+
+// PosterFile returns the local disk path of a cached poster thumbnail,
+// performing zero os.Stat syscalls on cache misses and verifying presence on hits.
+func (c *Cache) PosterFile(scope, server, id string) string {
+	target := c.Path(scope, server, id)
+	if target == "" {
+		return ""
+	}
+	c.posterMu.Lock()
+	c.initPosterUsageLocked()
+	_, ok := c.posterFiles[target]
+	c.posterMu.Unlock()
+	if !ok {
+		return ""
+	}
+	if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		return target
+	}
+	c.posterMu.Lock()
+	if _, still := c.posterFiles[target]; still {
+		c.posterInit = false
+		c.posterUsed = 0
+		c.posterFiles = nil
+	}
+	c.posterMu.Unlock()
+	return ""
+}
+
+func (c *Cache) HasPosterFile(path string) bool {
+	if path == "" || !strings.HasPrefix(path, c.root+string(filepath.Separator)) {
+		return false
+	}
+	c.posterMu.Lock()
+	c.initPosterUsageLocked()
+	_, ok := c.posterFiles[path]
+	c.posterMu.Unlock()
+	if !ok {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// SavePoster opportunistically downscales and stores an online-fetched poster
+// when within disk and cache capacity limits.
+func (c *Cache) SavePoster(scope, server, id string, raw []byte) (string, error) {
+	if len(raw) == 0 || len(raw) > maxInput {
+		return "", fs.ErrInvalid
+	}
+	target := c.Path(scope, server, id)
+	if target == "" {
+		return "", fs.ErrInvalid
+	}
+	c.posterMu.Lock()
+	c.initPosterUsageLocked()
+	if _, ok := c.posterFiles[target]; ok {
+		c.posterMu.Unlock()
+		if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return target, nil
+		}
+	} else {
+		full := c.posterUsed >= c.posterCap()
+		c.posterMu.Unlock()
+		if full {
+			return "", ErrSpace
+		}
+	}
+	data, err := thumbnail(bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	newBlocks := blocks(int64(len(data)))
+	dir := filepath.Dir(target)
+	c.posterWriteMu.Lock()
+	defer c.posterWriteMu.Unlock()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil || uint64(st.Bavail)*uint64(st.Bsize) <= Reserve+(256<<10) {
+		return "", ErrSpace
+	}
+	c.posterMu.Lock()
+	c.initPosterUsageLocked()
+	if _, ok := c.posterFiles[target]; ok {
+		c.posterMu.Unlock()
+		return target, nil
+	}
+	if c.posterUsed+newBlocks > c.posterCap() {
+		c.posterMu.Unlock()
+		return "", ErrSpace
+	}
+	c.posterMu.Unlock()
+	tmp, err := os.CreateTemp(dir, ".partial-")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp.Name(), target); err != nil {
+		return "", err
+	}
+	c.posterMu.Lock()
+	c.initPosterUsageLocked()
+	if c.posterFiles == nil {
+		c.posterFiles = make(map[string]struct{}, 64)
+	}
+	if _, existed := c.posterFiles[target]; !existed {
+		c.posterFiles[target] = struct{}{}
+		c.posterUsed += newBlocks
+	}
+	c.posterMu.Unlock()
+	return target, nil
+}
+
 // Only one producer runs at a time. Account for other servers too, and
 // reserve at least one block per file even for very small images.
 type Batch struct {
-	dir  string
-	used int64
-	Have map[string]bool
+	cache *Cache
+	dir   string
+	used  int64
+	Have  map[string]bool
 }
 
 func blocks(n int64) int64 { return (n + 4095) / 4096 * 4096 }
 func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string]bool) (*Batch, error) {
+	return c.BeginFunc(ctx, scope, server, func(id string) bool { return keep[id] })
+}
+
+func (c *Cache) BeginFunc(ctx context.Context, scope, server string, keep func(string) bool) (*Batch, error) {
 	if scope == "" || server == "" {
 		return nil, fs.ErrInvalid
 	}
-	b := &Batch{dir: c.folder(scope, server), Have: make(map[string]bool, len(keep))}
+	c.posterWriteMu.Lock()
+	defer c.posterWriteMu.Unlock()
+	b := &Batch{cache: c, dir: c.folder(scope, server), Have: make(map[string]bool, 256)}
 	if err := os.MkdirAll(b.dir, 0700); err != nil {
 		return nil, err
 	}
+	files := make(map[string]struct{}, 256)
 	err := filepath.WalkDir(c.root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -301,7 +515,12 @@ func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string
 			return nil
 		}
 		name := d.Name()
-		if filepath.Dir(path) == b.dir && (strings.HasPrefix(name, ".partial-") || (strings.HasSuffix(name, ".jpg") && !keep[strings.TrimSuffix(name, ".jpg")])) {
+		if filepath.Dir(path) == b.dir && (strings.HasPrefix(name, ".partial-") || (strings.HasSuffix(name, ".jpg") && (keep == nil || !keep(strings.TrimSuffix(name, ".jpg"))))) {
+			c.posterMu.Lock()
+			if c.posterInit {
+				delete(c.posterFiles, path)
+			}
+			c.posterMu.Unlock()
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -314,17 +533,47 @@ func (c *Cache) Begin(ctx context.Context, scope, server string, keep map[string
 		if e != nil {
 			return e
 		}
-		if filepath.Dir(path) == b.dir && strings.HasSuffix(name, ".jpg") && info.Size() > 0 {
-			b.Have[strings.TrimSuffix(name, ".jpg")] = true
+		if strings.HasSuffix(name, ".jpg") && info.Mode().IsRegular() && info.Size() > 0 {
+			files[path] = struct{}{}
+			if filepath.Dir(path) == b.dir {
+				b.Have[strings.TrimSuffix(name, ".jpg")] = true
+			}
 		}
 		b.used += blocks(info.Size())
 		return nil
 	})
+	c.posterMu.Lock()
+	if err == nil {
+		c.posterFiles = files
+		c.posterUsed = b.used
+		c.posterInit = true
+	} else {
+		c.posterInit = false
+		c.posterFiles = nil
+	}
+	c.posterMu.Unlock()
 	return b, err
+}
+func (b *Batch) cap() int64 {
+	if b.cache != nil {
+		return b.cache.posterCap()
+	}
+	return Limit
+}
+func (b *Batch) currentUsed() int64 {
+	used := b.used
+	if b.cache != nil {
+		b.cache.posterMu.Lock()
+		if b.cache.posterInit && b.cache.posterUsed > used {
+			used = b.cache.posterUsed
+		}
+		b.cache.posterMu.Unlock()
+	}
+	return used
 }
 func (b *Batch) Space() bool {
 	var st syscall.Statfs_t
-	return b.used < Limit && syscall.Statfs(b.dir, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) > Reserve+(256<<10)
+	return b.currentUsed() < b.cap() && syscall.Statfs(b.dir, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) > Reserve+(256<<10)
 }
 func (b *Batch) Save(ctx context.Context, id string, r io.Reader) error {
 	if len(id) != 32 {
@@ -340,11 +589,27 @@ func (b *Batch) Save(ctx context.Context, id string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if b.used+blocks(int64(len(data))) > Limit || !b.Space() {
+	sz := blocks(int64(len(data)))
+	if b.cache != nil {
+		b.cache.posterWriteMu.Lock()
+		defer b.cache.posterWriteMu.Unlock()
+	}
+	if b.currentUsed()+sz > b.cap() || !b.Space() {
 		return ErrSpace
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	target := filepath.Join(b.dir, strings.ToLower(id)+".jpg")
+	if b.cache != nil {
+		b.cache.posterMu.Lock()
+		if b.cache.posterInit {
+			if _, existed := b.cache.posterFiles[target]; existed {
+				b.cache.posterMu.Unlock()
+				return nil
+			}
+		}
+		b.cache.posterMu.Unlock()
 	}
 	tmp, err := os.CreateTemp(b.dir, ".partial-")
 	if err != nil {
@@ -355,8 +620,21 @@ func (b *Batch) Save(ctx context.Context, id string, r io.Reader) error {
 	if err = errors.Join(e, tmp.Close(), ctx.Err()); err != nil {
 		return err
 	}
-	if err = os.Rename(tmp.Name(), filepath.Join(b.dir, id+".jpg")); err == nil {
-		b.used += blocks(int64(len(data)))
+	if err = os.Rename(tmp.Name(), target); err == nil {
+		b.used += sz
+		if b.cache != nil {
+			b.cache.posterMu.Lock()
+			if b.cache.posterInit {
+				if _, existed := b.cache.posterFiles[target]; !existed {
+					if b.cache.posterFiles == nil {
+						b.cache.posterFiles = make(map[string]struct{}, 64)
+					}
+					b.cache.posterFiles[target] = struct{}{}
+					b.cache.posterUsed += sz
+				}
+			}
+			b.cache.posterMu.Unlock()
+		}
 	}
 	return err
 }

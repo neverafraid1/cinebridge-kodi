@@ -99,9 +99,10 @@ type player struct {
 	paused     atomic.Bool
 	posterWake chan struct{}
 	discovery  *discovery
-	imageSlots chan struct{}
-	logoSlots  chan struct{}
-	bgSlots    chan struct{}
+	imageSlots      chan struct{}
+	logoSlots       chan struct{}
+	bgSlots         chan struct{}
+	posterSaveSlots chan struct{}
 	locks      itemLocks
 	retired    map[string]*playbackSession
 	db         *store.Store
@@ -158,9 +159,10 @@ func newPlayer(db *store.Store, dir string) (*player, error) {
 	p := &player{
 		posters:     posters.New(dir),
 		posterWake:  make(chan struct{}, 1),
-		imageSlots:  make(chan struct{}, 10),
-		logoSlots:   make(chan struct{}, 4),
-		bgSlots:     make(chan struct{}, 1),
+		imageSlots:      make(chan struct{}, 10),
+		logoSlots:       make(chan struct{}, 4),
+		bgSlots:         make(chan struct{}, 1),
+		posterSaveSlots: make(chan struct{}, 2),
 		db:          db,
 		listener:    l,
 		capped:      capped,
@@ -214,6 +216,33 @@ func (p *player) saveCreditsAsync(scope, serverID string, it media.Item) {
 		defer stop()
 		_ = p.db.SaveCredits(c, scope, serverID, []media.Item{row})
 	}(it)
+}
+
+func (p *player) savePosterAsync(scope, serverID, id string, raw []byte) {
+	if p.posters == nil || !p.preload.Load() || scope == "" || serverID == "" || id == "" || len(raw) == 0 {
+		return
+	}
+	select {
+	case p.posterSaveSlots <- struct{}{}:
+	default:
+		return
+	}
+	p.mu.Lock()
+	if p.imageCtx.Err() != nil {
+		p.mu.Unlock()
+		<-p.posterSaveSlots
+		return
+	}
+	p.bgWrites.Add(1)
+	p.mu.Unlock()
+	buf := append([]byte(nil), raw...)
+	go func() {
+		defer func() {
+			<-p.posterSaveSlots
+			p.bgWrites.Done()
+		}()
+		_, _ = p.posters.SavePoster(scope, serverID, id, buf)
+	}()
 }
 
 // Caller holds p.mu.
@@ -271,6 +300,13 @@ func (p *player) imageKind(scope string, api imageSource, s media.Server, path s
 	return "http://" + p.listener.Addr().String() + "/image/" + id
 }
 
+func (p *player) hasActivePoster(scope, server, id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	img, ok := p.images[id]
+	return ok && img.scope == scope && img.server.ClientIdentifier == server && img.kind == media.ImagePoster && !time.Now().After(img.expires)
+}
+
 // decoratePage proxies all artwork paths on a page using a single batched
 // ClearLogo lookup, a single mutex lock, and per-page URL memoization.
 func (p *player) decoratePage(ctx context.Context, scope string, api imageSource, s media.Server, page *media.Page) {
@@ -288,6 +324,8 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 				parentKeys = append(parentKeys, it.GrandparentRatingKey)
 			} else if it.Type == "season" && it.ParentRatingKey != "" {
 				parentKeys = append(parentKeys, it.ParentRatingKey)
+			} else if (it.Type == "movie" || it.Type == "show") && it.RatingKey != "" {
+				parentKeys = append(parentKeys, it.RatingKey)
 			}
 		}
 	}
@@ -322,6 +360,22 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 
 	p.mu.Lock()
 	imgCtx := p.imageCtx
+	touchImageLocked := func(id, path string, kind media.ImageKind) {
+		if img, ok := p.images[id]; ok && now.After(img.expires) {
+			p.dropImage(id)
+		}
+		node := p.images[id].node
+		if node == nil {
+			if len(p.images) >= 20000 {
+				p.dropImage(p.order.Front().Value.(string))
+			}
+			node = p.order.PushBack(id)
+		} else {
+			p.order.MoveToBack(node)
+		}
+		p.images[id] = imageSession{scope: scope, node: node, server: s, api: api, path: path, kind: kind, expires: exp, ctx: imgCtx}
+	}
+
 	registerLocked := func(path string, kind media.ImageKind) string {
 		if path == "" {
 			return ""
@@ -333,9 +387,14 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 		if cached, ok := memo[mk]; ok {
 			return cached
 		}
-		if kind == media.ImageLogo && (strings.HasPrefix(path, "/") && (strings.HasSuffix(path, ".png") || strings.HasSuffix(path, ".webp") || strings.HasSuffix(path, ".jpg"))) {
-			// Already a local cached logo file path (e.g. item.ClearLogo = localLogo).
-			if !api.ValidImagePath(path) {
+		if kind == media.ImageLogo && strings.HasPrefix(path, "/") && (strings.HasSuffix(path, ".png") || strings.HasSuffix(path, ".webp") || strings.HasSuffix(path, ".jpg")) {
+			if p.posters != nil && p.posters.HasLogoFile(path) {
+				memo[mk] = path
+				return path
+			}
+		}
+		if kind == media.ImagePoster && strings.HasPrefix(path, "/") && strings.HasSuffix(path, ".jpg") {
+			if p.posters != nil && p.posters.HasPosterFile(path) {
 				memo[mk] = path
 				return path
 			}
@@ -350,20 +409,14 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 				memo[mk] = local
 				return local
 			}
-		}
-		if img, ok := p.images[id]; ok && now.After(img.expires) {
-			p.dropImage(id)
-		}
-		node := p.images[id].node
-		if node == nil {
-			if len(p.images) >= 20000 {
-				p.dropImage(p.order.Front().Value.(string))
+		} else if kind == media.ImagePoster {
+			if local := p.posters.PosterFile(scope, s.ClientIdentifier, id); local != "" {
+				touchImageLocked(id, path, kind)
+				memo[mk] = local
+				return local
 			}
-			node = p.order.PushBack(id)
-		} else {
-			p.order.MoveToBack(node)
 		}
-		p.images[id] = imageSession{scope: scope, node: node, server: s, api: api, path: path, kind: kind, expires: exp, ctx: imgCtx}
+		touchImageLocked(id, path, kind)
 		u := baseURL + id
 		memo[mk] = u
 		return u
@@ -377,15 +430,25 @@ func (p *player) decoratePage(ctx context.Context, scope string, api imageSource
 				parentKey = item.GrandparentRatingKey
 			} else if item.Type == "season" {
 				parentKey = item.ParentRatingKey
+			} else if item.Type == "movie" || item.Type == "show" {
+				parentKey = item.RatingKey
 			}
 			if parentKey != "" {
 				item.ClearLogo = logos[parentKey]
 			}
 		}
-		item.Thumb = registerLocked(item.Thumb, media.ImagePoster)
+		thumbKind := media.ImagePoster
+		if item.Type == "episode" || item.Type == "season" {
+			thumbKind = media.ImageOther
+		}
+		parentThumbKind := media.ImagePoster
+		if item.Type == "episode" {
+			parentThumbKind = media.ImageOther
+		}
+		item.Thumb = registerLocked(item.Thumb, thumbKind)
 		item.ClearLogo = registerLocked(item.ClearLogo, media.ImageLogo)
 		item.Art = registerLocked(item.Art, media.ImageBackdrop)
-		item.ParentThumb = registerLocked(item.ParentThumb, media.ImagePoster)
+		item.ParentThumb = registerLocked(item.ParentThumb, parentThumbKind)
 		item.GrandparentThumb = registerLocked(item.GrandparentThumb, media.ImagePoster)
 		item.ParentArt = registerLocked(item.ParentArt, media.ImageBackdrop)
 		item.GrandparentArt = registerLocked(item.GrandparentArt, media.ImageBackdrop)
@@ -578,13 +641,15 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if image.kind == media.ImagePoster || image.kind == media.ImageOther {
-			if file, err := os.Open(p.posters.Path(image.scope, image.server.ClientIdentifier, id)); err == nil {
-				defer file.Close()
-				if info, e := file.Stat(); e == nil && info.Mode().IsRegular() && info.Size() > 0 {
-					w.Header().Set("Content-Type", "image/jpeg")
-					w.Header().Set("Cache-Control", "private, max-age=3600")
-					http.ServeContent(w, r, "poster.jpg", info.ModTime(), file)
-					return
+			if diskPath := p.posters.PosterFile(image.scope, image.server.ClientIdentifier, id); diskPath != "" {
+				if file, err := os.Open(diskPath); err == nil {
+					defer file.Close()
+					if info, e := file.Stat(); e == nil && info.Mode().IsRegular() && info.Size() > 0 {
+						w.Header().Set("Content-Type", "image/jpeg")
+						w.Header().Set("Cache-Control", "private, max-age=3600")
+						http.ServeContent(w, r, "poster.jpg", info.ModTime(), file)
+						return
+					}
 				}
 			}
 		}
@@ -603,6 +668,33 @@ func (p *player) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer res.Body.Close()
+		if image.kind == media.ImagePoster && r.Method == "GET" && res.StatusCode == 200 && p.preload.Load() {
+			const maxPoster = 6 << 20
+			data, readErr := io.ReadAll(io.LimitReader(res.Body, maxPoster+1))
+			if readErr != nil {
+				http.Error(w, "image unavailable", 502)
+				return
+			}
+			for _, key := range []string{"Content-Type", "ETag", "Last-Modified"} {
+				if value := res.Header.Get(key); value != "" {
+					w.Header().Set(key, value)
+				}
+			}
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+			if len(data) > 0 && len(data) <= maxPoster {
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+				w.WriteHeader(200)
+				_, _ = w.Write(data)
+				p.savePosterAsync(image.scope, image.server.ClientIdentifier, id, data)
+				return
+			}
+			w.WriteHeader(200)
+			if len(data) > 0 {
+				_, _ = w.Write(data)
+			}
+			_, _ = io.Copy(w, res.Body)
+			return
+		}
 		for _, key := range []string{"Content-Type", "Content-Length", "ETag", "Last-Modified"} {
 			if value := res.Header.Get(key); value != "" {
 				w.Header().Set(key, value)

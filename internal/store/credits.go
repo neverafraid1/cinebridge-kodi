@@ -17,6 +17,7 @@ type details struct {
 	RatingImage, AudienceRatingImage string
 	Media                            []media.MediaInfo
 	ClearLogo                        string `json:"ClearLogo,omitempty"`
+	Art                              string `json:"Art,omitempty"`
 }
 type creditSet struct{ Role, GuestStar, Director, Writer, Producer []media.Person }
 
@@ -149,7 +150,7 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []m
 				}
 			}
 		}
-		extra, e := json.Marshal(details{i.Ratings, i.RatingImage, i.AudienceRatingImage, i.Media, i.ClearLogo})
+		extra, e := json.Marshal(details{i.Ratings, i.RatingImage, i.AudienceRatingImage, i.Media, i.ClearLogo, i.Art})
 		if e != nil {
 			return e
 		}
@@ -193,10 +194,10 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []m
 			}
 			mrows.Close()
 			for _, loc := range locs {
-				if isUHD == 1 || i.ClearLogo != "" {
+				if isUHD == 1 || i.ClearLogo != "" || i.Art != "" {
 					if _, e = tx.ExecContext(ctx,
-						`UPDATE item_meta SET is_uhd=CASE WHEN ?=1 THEN 1 ELSE is_uhd END, clear_logo=CASE WHEN clear_logo='' AND ?<>'' THEN ? ELSE clear_logo END WHERE scope=? AND server=? AND kind=? AND key=? AND position=?`,
-						isUHD, i.ClearLogo, i.ClearLogo, scope, server, i.Type, loc.key, loc.pos); e != nil {
+						`UPDATE item_meta SET is_uhd=CASE WHEN ?=1 THEN 1 ELSE is_uhd END, clear_logo=CASE WHEN clear_logo='' AND ?<>'' THEN ? ELSE clear_logo END, art=CASE WHEN art='' AND ?<>'' THEN ? ELSE art END WHERE scope=? AND server=? AND kind=? AND key=? AND position=?`,
+						isUHD, i.ClearLogo, i.ClearLogo, i.Art, i.Art, scope, server, i.Type, loc.key, loc.pos); e != nil {
 						return e
 					}
 				}
@@ -283,6 +284,9 @@ func (s *Store) AttachCredits(ctx context.Context, scope, server string, items [
 			}
 			if i.ClearLogo == "" && d.ClearLogo != "" {
 				i.ClearLogo = d.ClearLogo
+			}
+			if i.Art == "" && d.Art != "" {
+				i.Art = d.Art
 			}
 			i.Role = slices.Clone(c.Role)
 			i.GuestStar = slices.Clone(c.GuestStar)

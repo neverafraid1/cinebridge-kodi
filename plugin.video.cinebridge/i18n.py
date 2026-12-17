@@ -130,6 +130,17 @@ _EN = {
     "请求参数无效。": "Invalid request.",
     "操作已取消。": "Action cancelled.",
     "减弱动态效果（防眩晕）": "Reduce Motion",
+    "正在准备数据，请稍候…  {percent}%": "Preparing data, please wait…  {percent}%",
+    "正在启动本地服务并准备数据…": "Starting local service and preparing data…",
+    "正在升级本地数据库…": "Upgrading local database…",
+    "正在建立媒体库索引（{done} / {total}）…": "Building library index ({done} / {total})…",
+    "正在建立演职员索引（{done} / {total}）…": "Building cast & crew index ({done} / {total})…",
+    "正在建立演职员索引…": "Building cast & crew index…",
+    "正在同步「{section}」（{done} / {total}）…": "Syncing \"{section}\" ({done} / {total})…",
+    "正在同步本地媒体库（{done} / {total}）…": "Syncing local libraries ({done} / {total})…",
+    "已处理 {items} 项": "{items} items processed",
+    "准备数据失败，请检查网络连接后重试。": "Failed to prepare data. Check your network connection and retry.",
+    "首次同步或升级建索引完成后将自动进入": "CineBridge will open automatically once ready",
 }
 
 

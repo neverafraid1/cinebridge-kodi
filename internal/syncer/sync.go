@@ -17,7 +17,13 @@ type Source interface {
 	Sections(context.Context, media.Server) ([]media.Section, error)
 	Page(context.Context, media.Server, media.Query) (media.Page, error)
 }
-type Stats struct{ Lists, Items int }
+type Stats struct {
+	Lists, Items  int
+	Percent       int
+	Section       string
+	SectionsDone  int
+	SectionsTotal int
+}
 type task struct{ kind, key, section string }
 
 // Run commits each completed list independently. A partial list never replaces
@@ -50,12 +56,13 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 		return stats, err
 	}
 	refreshing := false
+	var workSections []media.Section
 	for _, section := range sections {
 		if !selected.Includes(section.Key) || section.Type != "movie" && section.Type != "show" {
 			continue
 		}
-		deleted, requested := batch[section.Key]
-		allDeleted, all := batch[""]
+		_, requested := batch[section.Key]
+		_, all := batch[""]
 		if batch != nil && !requested && !all {
 			continue
 		}
@@ -63,6 +70,36 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			refreshing = true
 			continue
 		}
+		workSections = append(workSections, section)
+	}
+	stats.SectionsTotal = len(workSections)
+	emitSectionFrac := func(doneSec int, title string, frac float64) {
+		if observe == nil || stats.SectionsTotal == 0 {
+			return
+		}
+		if frac < 0 {
+			frac = 0
+		} else if frac > 1 {
+			frac = 1
+		}
+		overall := (float64(doneSec) + frac) / float64(stats.SectionsTotal)
+		pct := int(overall * 100)
+		if pct > 99 && doneSec < stats.SectionsTotal {
+			pct = 99
+		}
+		if pct > stats.Percent {
+			stats.Percent = pct
+		}
+		stats.Section = title
+		stats.SectionsDone = doneSec
+		observe(stats)
+	}
+	for secIdx, section := range workSections {
+		deleted := batch[section.Key]
+		allDeleted := batch[""]
+		stats.Section = section.Title
+		stats.SectionsDone = secIdx
+		emitSectionFrac(secIdx, section.Title, 0)
 		scanStarted := time.Now().Unix()
 		const sectionSchema = "v2"
 		marker := ""
@@ -86,6 +123,7 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 					if e = db.FinishDelta(ctx, scope, srv.ClientIdentifier, section.Key, marker, scanStarted); e != nil {
 						return stats, e
 					}
+					emitSectionFrac(secIdx+1, section.Title, 0)
 					continue
 				}
 				forceFull = true
@@ -96,6 +134,7 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			return stats, e
 		}
 		if current && !forceFull {
+			emitSectionFrac(secIdx+1, section.Title, 0)
 			continue
 		}
 		queue := []task{{section.Type, section.Key, section.Key}}
@@ -115,7 +154,14 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 			if e != nil {
 				return stats, e
 			}
-			children, e := scanList(ctx, src, db, scan, srv, current, &stats, observe)
+			base, span := 0.0, 1.0
+			if section.Type == "show" && current.kind == "show" {
+				base, span = 0.0, 0.20
+			} else if section.Type == "show" {
+				base, span = 0.20, 0.80
+			}
+			listObserve := func(frac float64) { emitSectionFrac(secIdx, section.Title, base+frac*span) }
+			children, e := scanList(ctx, src, db, scan, srv, current, &stats, observe, listObserve)
 			if e != nil {
 				db.Abort(context.Background(), scan)
 				return stats, e
@@ -129,9 +175,9 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 				observe(stats)
 			}
 			if bulk, ok := src.(media.BulkSource); ok && current.kind == "show" && len(children) > 0 {
-				seasons, e := bulkLists(ctx, bulk, db, scope, srv, section.Key, "season", children, &stats, observe)
+				seasons, e := bulkLists(ctx, bulk, db, scope, srv, section.Key, "season", children, &stats, observe, func(f float64) { emitSectionFrac(secIdx, section.Title, 0.20+f*0.25) })
 				if e == nil {
-					_, e = bulkLists(ctx, bulk, db, scope, srv, section.Key, "episode", seasons, &stats, observe)
+					_, e = bulkLists(ctx, bulk, db, scope, srv, section.Key, "episode", seasons, &stats, observe, func(f float64) { emitSectionFrac(secIdx, section.Title, 0.45+f*0.55) })
 				}
 				if e != nil {
 					return stats, e
@@ -152,6 +198,14 @@ func Refresh(ctx context.Context, src Source, db *store.Store, scope string, srv
 		}
 		if err = db.FinishSection(ctx, scope, srv.ClientIdentifier, section.Key, marker, keys, scanStarted); err != nil {
 			return stats, err
+		}
+		emitSectionFrac(secIdx+1, section.Title, 0)
+	}
+	if !refreshing && stats.SectionsTotal > 0 {
+		stats.SectionsDone = stats.SectionsTotal
+		stats.Percent = 100
+		if observe != nil {
+			observe(stats)
 		}
 	}
 	if refreshing {
@@ -180,11 +234,12 @@ func (scan *pageTracker) check(page media.Page, start int) error {
 	return nil
 }
 
-func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan, srv media.Server, t task, stats *Stats, observe func(Stats)) ([]task, error) {
+func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan, srv media.Server, t task, stats *Stats, observe func(Stats), onFrac func(float64)) ([]task, error) {
 	q := media.Query{Kind: t.kind, Key: t.key, Size: media.PageSize}
 	var children []task
 	var tracker pageTracker
 	itemSeen := map[string]bool{}
+	scanned := 0
 	for {
 		page, err := src.Page(ctx, srv, q)
 		if err != nil {
@@ -208,11 +263,17 @@ func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan
 		if err = db.Append(ctx, scan, page.Items); err != nil {
 			return nil, err
 		}
+		scanned += len(page.Items)
 		stats.Items += len(page.Items)
-		if observe != nil {
+		if onFrac != nil && tracker.total != nil && *tracker.total > 0 {
+			onFrac(float64(scanned) / float64(*tracker.total))
+		} else if observe != nil {
 			observe(*stats)
 		}
 		if page.Next == 0 {
+			if onFrac != nil {
+				onFrac(1.0)
+			}
 			return children, nil
 		}
 		if page.Next <= q.Start || page.Size < 1 || page.Size > media.PageSize {
@@ -225,7 +286,7 @@ func scanList(ctx context.Context, src Source, db *store.Store, scan *store.Scan
 
 // bulkLists stages a whole section's children in paged batches. The server's
 // type-specific listing avoids one HTTP request for every show and season.
-func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope string, srv media.Server, section, kind string, parents []task, stats *Stats, observe func(Stats)) ([]task, error) {
+func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope string, srv media.Server, section, kind string, parents []task, stats *Stats, observe func(Stats), onFrac func(float64)) ([]task, error) {
 	scans := make(map[string]*store.Scan, len(parents))
 	orderedKeys := make([]string, 0, len(parents))
 	for _, parent := range parents {
@@ -279,7 +340,12 @@ func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope
 			return nil, err
 		}
 		count += len(page.Items)
-		if observe != nil {
+		if onFrac != nil && tracker.total != nil && *tracker.total > 0 {
+			oldItems := stats.Items
+			stats.Items = oldItems + count
+			onFrac(float64(count) / float64(*tracker.total))
+			stats.Items = oldItems
+		} else if observe != nil {
 			snapshot := *stats
 			snapshot.Items += count
 			observe(snapshot)
@@ -297,7 +363,9 @@ func bulkLists(ctx context.Context, src media.BulkSource, db *store.Store, scope
 	}
 	stats.Lists += len(scans)
 	stats.Items += count
-	if observe != nil {
+	if onFrac != nil {
+		onFrac(1.0)
+	} else if observe != nil {
 		observe(*stats)
 	}
 	success = true
@@ -358,7 +426,7 @@ func incremental(ctx context.Context, delta media.ChangeSource, src Source, db *
 		if err != nil {
 			return false, err
 		}
-		children, err := scanList(ctx, src, db, scan, srv, current, stats, observe)
+		children, err := scanList(ctx, src, db, scan, srv, current, stats, observe, nil)
 		if err != nil {
 			db.Abort(context.Background(), scan)
 			return false, err

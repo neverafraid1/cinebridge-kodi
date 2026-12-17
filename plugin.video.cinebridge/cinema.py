@@ -1,5 +1,6 @@
 """Full-screen remote UI. Kodi owns focus and rendering, Go owns the catalogue."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 import sys
 import threading
 import time
@@ -100,6 +101,20 @@ def facts(row, versions_count=0):
     return "  ·  ".join(values)
 
 
+def _card_watch_props(row):
+    leaf = int(row.get("leafCount") or 0)
+    viewed = int(row.get("viewedLeafCount") or 0)
+    if row.get("progress"):
+        return "", str(row["progress"])
+    if row.get("viewOffset") and row.get("duration"):
+        return "", str(max(1, min(99, int(100 * row["viewOffset"] / row["duration"]))))
+    if row.get("viewCount") or (leaf > 0 and viewed >= leaf):
+        return "1", ""
+    if leaf > 0 and 0 < viewed < leaf:
+        return "", str(max(2, min(98, int(100 * viewed / leaf))))
+    return "", ""
+
+
 def card(row, control):
     if control == LIBRARIES:
         item = xbmcgui.ListItem(label=row.get("title", ""), offscreen=True)
@@ -185,16 +200,11 @@ def card(row, control):
     if poster:
         item.setArt({"thumb": poster})
 
-    leaf = int(row.get("leafCount") or 0)
-    viewed = int(row.get("viewedLeafCount") or 0)
-    if row.get("viewOffset") and row.get("duration"):
-        percent = max(1, min(99, int(100 * row["viewOffset"] / row["duration"])))
-        item.setProperty("progress", str(percent))
-    elif row.get("viewCount") or (leaf > 0 and viewed >= leaf):
-        item.setProperty("watched", "1")
-    elif leaf > 0 and 0 < viewed < leaf:
-        percent = max(2, min(98, int(100 * viewed / leaf)))
-        item.setProperty("progress", str(percent))
+    w_prop, p_prop = _card_watch_props(row)
+    if p_prop:
+        item.setProperty("progress", p_prop)
+    elif w_prop:
+        item.setProperty("watched", w_prop)
     return item
 
 
@@ -236,6 +246,23 @@ def _format_error(err):
     return tr("网络连接失败，请检查网络。")
 
 
+def _make_cinema_monitor(on_play_sync):
+    base = xbmc.Monitor
+    if isinstance(base, type):
+        class _CinemaMonitor(base):
+            def onNotification(self, sender, method, data):
+                if sender == "plugin.video.cinebridge" and str(method).endswith("play_sync"):
+                    on_play_sync(data)
+        return _CinemaMonitor()
+    mon = base()
+    mon.onNotification = lambda sender, method, data: (
+        on_play_sync(data)
+        if sender == "plugin.video.cinebridge" and str(method).endswith("play_sync")
+        else None
+    )
+    return mon
+
+
 class Cinema(xbmcgui.WindowXML):
     def start(self, home):
         self.server = home["server"]
@@ -254,8 +281,10 @@ class Cinema(xbmcgui.WindowXML):
         self.positions = {}
         self.sources = {}
         self.jobs = {}
+        self._dom_gen = {}
         self._props = {}
         self._lock = threading.RLock()
+        self._wake = threading.Event()
         self._ui_thread_id = threading.get_ident()
         self.focus = LIBRARIES
         self.focus_request = None
@@ -294,9 +323,10 @@ class Cinema(xbmcgui.WindowXML):
         self.refresh_after_play = False
         self.pending_origin_focus = None
         self.play_sync_seen = ""
-        self.play_sync_until = 0
+        self.play_sync_pending = False
         self.home_initialized = False
-        monitor = xbmc.Monitor()
+        self._wall_watch_dirty = False
+        monitor = _make_cinema_monitor(self._on_play_sync_event)
         player = xbmc.Player()
         # Only socket reads run in workers. Window mutations stay on this thread.
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="CineBridge browse")
@@ -306,11 +336,15 @@ class Cinema(xbmcgui.WindowXML):
                 if self.ready and xbmcgui.getCurrentWindowId() != self.window_id:
                     if not player.isPlaying() and xbmc.getCondVisibility("Window.IsActive(home)"):
                         break
-                    if monitor.waitForAbort(0.4):
+                    if monitor.waitForAbort(0.10):
                         break
                     continue
+                self._wake.clear()
+                now = time.monotonic()
                 with self._lock:
-                    fast = bool(self.jobs or self.focus_request or self.play_sync_until)
+                    any_done = any(f.done() for f, _ in self.jobs.values())
+                    has_focus_req = self.focus_request is not None
+                    play_synced = self.play_sync_pending
                     deadlines = [
                         p[0] for p in (
                             self.pending_hero, self.pending_art, self.pending_wallart,
@@ -322,17 +356,34 @@ class Cinema(xbmcgui.WindowXML):
                         deadlines.append(self.pending_rail)
                     if self.pending_loading:
                         deadlines.append(self.pending_loading)
-                if fast:
-                    wait = 0.025
-                elif deadlines:
-                    wait = min(0.12, max(0.025, min(deadlines) - time.monotonic()))
-                else:
-                    wait = 0.10
-                if monitor.waitForAbort(wait):
+                    if self.toast_until:
+                        deadlines.append(self.toast_until)
+                    if self.busy_since > 0 and self.jobs:
+                        deadlines.append(self.busy_since + 0.6)
+                if not any_done and not play_synced and self.alive:
+                    if not self.ready:
+                        wait = 0.005
+                    elif has_focus_req:
+                        wait = 0.015
+                    elif deadlines:
+                        wait = min(0.015, max(0.002, min(deadlines) - now))
+                    else:
+                        # 15ms wake wait + 1ms waitForAbort pumps Kodi's C++ callback queue
+                        # at 60 Hz (1 frame) while worker futures wake in 0ms via self._wake.
+                        wait = 0.015
+                    self._wake.wait(wait)
+                # MUST call monitor.waitForAbort (>0), NOT abortRequested(): in Kodi C++,
+                # only waitForAbort / sleep / doModal call languageHook->MakePendingCalls()
+                # to dispatch onInit / onAction / onClick / onNotification into Python.
+                if monitor.waitForAbort(0.001):
                     break
                 if not self.ready or xbmcgui.getCurrentWindowId() != self.window_id:
                     continue
-                self._check_play_sync()
+                with self._lock:
+                    do_play_sync = self.play_sync_pending
+                    self.play_sync_pending = False
+                if do_play_sync:
+                    self._refresh_after_playback()
                 self.drain()
                 self._flush_debounced(time.monotonic())
                 self._apply_focus_request()
@@ -407,8 +458,12 @@ class Cinema(xbmcgui.WindowXML):
             self.hero_art = ph[1] or ""
             self.text("hero", self.hero_art)
         if pa:
-            self.detail_art = pa[1] or ""
-            self.text("art", self.detail_art)
+            art_val = pa[1] or ""
+            if art_val:
+                self.detail_art = art_val
+                self.text("art", art_val)
+            else:
+                self._set_detail_backdrop("")
         if pw:
             self.wall_art = pw[1] or ""
             self.wall_logo = pw[2] or ""
@@ -460,7 +515,18 @@ class Cinema(xbmcgui.WindowXML):
             return 308
         return 101
 
+    def _notify(self):
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
+
     def focus_on(self, control):
+        if getattr(self, "modal", None) and control not in (MODAL, MODAL_SCROLL):
+            if control:
+                with self._lock:
+                    self.focus = control
+                    self.modal["return_focus"] = control
+            return
         with self._lock:
             if control and control not in (MODAL, MODAL_SCROLL):
                 self.focus = control
@@ -472,6 +538,8 @@ class Cinema(xbmcgui.WindowXML):
                 with self._lock:
                     if self.focus_request == req:
                         self.focus_request = None
+                return
+        self._notify()
 
     def text(self, key, value):
         val = str(value or "")
@@ -483,6 +551,7 @@ class Cinema(xbmcgui.WindowXML):
     def _schedule_loading(self, delay=0.12):
         with self._lock:
             self.pending_loading = time.monotonic() + delay
+        self._notify()
 
     def _clear_loading(self):
         with self._lock:
@@ -512,6 +581,7 @@ class Cinema(xbmcgui.WindowXML):
     def toast(self, message, duration=2.4):
         self.text("toast", message)
         self.toast_until = time.monotonic() + duration
+        self._notify()
 
     def open_modal(self, title_text, items, on_select, preselect=0, subtitle="", mode="list", body="", keep_focus=False, anchor="center"):
         norm = [x if isinstance(x, dict) else {"label": str(x)} for x in items]
@@ -581,13 +651,18 @@ class Cinema(xbmcgui.WindowXML):
             for control, rows in self.rows.items():
                 self.bind(control, rows, self.positions.get(control, 0))
             self.text("screen", self.screen)
-            self.focus_on(self.focus)
+            self.focus_on(MODAL if self.modal else self.focus)
             if self.refresh_after_play:
                 self.refresh_after_play = False
-                self.play_sync_seen = xbmcgui.Window(10000).getProperty("pb.last_play_sync")
-                self.play_sync_until = time.monotonic() + 5.0
+                cur = xbmcgui.Window(10000).getProperty("pb.last_play_sync")
+                with self._lock:
+                    if cur:
+                        self.play_sync_seen = cur
+                    self.play_sync_pending = False
                 self._refresh_after_playback()
+            self._notify()
             return
+        self._notify()
         self.initialized = True
         for key, label in (
             ("search", "搜索"), ("audio", "音轨"), ("subtitle", "字幕"), ("sort", "排序"),
@@ -643,10 +718,17 @@ class Cinema(xbmcgui.WindowXML):
         self._set_detail_backdrop("")
         tab_key = row.get("key") or "home"
         if tab_key == "home":
-            self._cancel_jobs((WALL, JUMP, 202, "open_screen"))
+            self._cancel_jobs((WALL, JUMP, 202, "open_screen", "shuffle"))
+            self._clear_loading()
             self._set_active_tab("home")
             self.wall_tabbed = False
+            self.section = None
+            self.wall_total = 0
             self.text("wall_tabbed", "")
+            for cid in (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE):
+                self.sources.pop(cid, None)
+                if self.rows.get(cid):
+                    self.bind(cid, [])
             self.screen = "home"
             self.text("screen", "home")
             self.wall_art = self.wall_logo = ""
@@ -673,36 +755,48 @@ class Cinema(xbmcgui.WindowXML):
             actor="", actor_id="", actor_thumb="",
         )
         cached = self.wall_cache.get((self.server, tab_key))
-        if cached is not None:
-            self._cancel_jobs((WALL, JUMP, 202, "open_screen"))
+        if cached is not None and time.monotonic() - cached[0] < 60.0:
+            self._cancel_jobs((WALL, JUMP, 202, "open_screen", "shuffle"))
+            self._clear_loading()
             self.screen = "wall"
-            self._commit_wall(spec, cached[0], cached[1], enter=False, tabbed=True, focus_wall=focus_content)
+            self._commit_wall(spec, cached[1], cached[2], enter=False, tabbed=True, focus_wall=focus_content)
             self.text("screen", "wall")
             return
         self._load_wall(spec, enter=False, tabbed=True, focus_wall=focus_content)
 
-    def _check_play_sync(self):
-        if not self.play_sync_until:
-            return
+    def _arm_playback_refresh(self):
         cur = xbmcgui.Window(10000).getProperty("pb.last_play_sync")
-        if cur and cur != self.play_sync_seen:
+        with self._lock:
             self.play_sync_seen = cur
-            self.play_sync_until = 0
-            self._refresh_after_playback()
-            return
-        if time.monotonic() >= self.play_sync_until:
-            self.play_sync_until = 0
+            self.play_sync_pending = False
+        self.refresh_after_play = True
+
+    def _on_play_sync_event(self, raw_data):
+        token = raw_data or ""
+        if isinstance(token, str) and token.startswith('"'):
+            try:
+                token = json.loads(token)
+            except ValueError:
+                pass
+        token = str(token or "")
+        with self._lock:
+            if token and token == self.play_sync_seen:
+                return
+            if token:
+                self.play_sync_seen = token
+            self.play_sync_pending = True
+        self._notify()
 
     def _refresh_after_playback(self):
         self.wall_cache.clear()
         self.load_home(initial=False)
         if self.screen == "detail" and self.current:
-            if self.series and self.active_season:
-                self.season(self.active_season, target=self.current)
+            if self.series and self.series.get("ratingKey"):
+                self._refresh_series_in_place()
             else:
                 self.refresh_title(self.current["ratingKey"])
         elif self.screen == "wall" and self.rows.get(WALL):
-            self.reload_wall()
+            self.reload_wall(focus_wall=False)
 
     def submit(self, control, fn, done):
         with self._lock:
@@ -711,7 +805,10 @@ class Cinema(xbmcgui.WindowXML):
                 old[0].cancel()
             if not self.jobs:
                 self.busy_since = time.monotonic()
-            self.jobs[control] = (self.pool.submit(fn), done)
+            fut = self.pool.submit(fn)
+            self.jobs[control] = (fut, done)
+        fut.add_done_callback(lambda _f: self._notify())
+        self._notify()
 
     def _cancel_jobs(self, keys):
         with self._lock:
@@ -759,6 +856,8 @@ class Cinema(xbmcgui.WindowXML):
 
     def bind(self, control, rows, pos=0):
         self.rows[control] = rows
+        if hasattr(self, "_dom_gen"):
+            self._dom_gen[control] = self._dom_gen.get(control, 0) + 1
         view = self.getControl(control)
         view.reset()
         self.text("has" + str(control), "yes" if rows else "")
@@ -794,53 +893,36 @@ class Cinema(xbmcgui.WindowXML):
 
     def load_home(self, initial=False):
         shelves = ((CONTINUE, "continue"), (RECENT, "recent"), (TOP_UNWATCHED, "top_unwatched"))
-        if initial or not self.home_initialized:
-            srv = self.server
-            for control, _ in shelves:
-                self.text(str(control), "")
-
-            def fetch_all():
-                results = {}
-
-                def run_one(ctrl, kind_name):
-                    try:
-                        results[ctrl] = ("ok", read("hub", srv, kind_name, "0", "24", "")["page"])
-                    except (OSError, bridge.BackendError) as err:
-                        results[ctrl] = ("err", err)
-
-                helpers = [
-                    threading.Thread(target=run_one, args=pair, daemon=True)
-                    for pair in shelves[1:]
-                ]
-                for th in helpers:
-                    th.start()
-                run_one(*shelves[0])
-                for th in helpers:
-                    th.join()
-                return results
-
-            def commit_all(results):
-                if self.server != srv:
-                    return
-                self.home_initialized = True
-                for control, _ in shelves:
-                    kind_res, payload = results[control]
-                    if kind_res == "ok":
-                        self.fill_shelf(control, payload, highlight_mode="batch")
-                    else:
-                        self.text(str(control), tr("暂时无法加载"))
-                for control in (CONTINUE, RECENT, TOP_UNWATCHED):
-                    rows = self.rows.get(control)
-                    if rows:
-                        self.highlight(rows[self.positions.get(control, 0)], immediate=True)
-                        break
-
-            self.submit("home_init", fetch_all, commit_all)
-            return
-        for control, kind in shelves:
+        srv = self.server
+        is_batch = bool(initial or not self.home_initialized)
+        for control, _ in shelves:
             self.text(str(control), "")
-            self.submit(control, lambda k=kind: read("hub", self.server, k, "0", "24", "")["page"],
-                        lambda page, c=control: self.fill_shelf(c, page, highlight_mode="refresh"))
+
+        def fetch_all():
+            return read("home_shelves", srv, "24")["shelves"]
+
+        def commit_all(results):
+            if self.server != srv:
+                return
+            self.home_initialized = True
+            for control, kind_name in shelves:
+                entry = (results or {}).get(kind_name) or {}
+                if entry.get("status") == "ok" and entry.get("page") is not None:
+                    self.fill_shelf(control, entry["page"], highlight_mode="batch")
+                else:
+                    self.text(str(control), tr("暂时无法加载"))
+            if is_batch or self.screen == "home":
+                focused = self.getFocusId() if self.screen == "home" else 0
+                if focused in (CONTINUE, RECENT, TOP_UNWATCHED) and self.rows.get(focused):
+                    self.highlight(self.rows[focused][self.positions.get(focused, 0)], immediate=is_batch)
+                else:
+                    for control in (CONTINUE, RECENT, TOP_UNWATCHED):
+                        rows = self.rows.get(control)
+                        if rows:
+                            self.highlight(rows[self.positions.get(control, 0)], immediate=is_batch)
+                            break
+
+        self.submit("home_init", fetch_all, commit_all)
 
     def fill_shelf(self, control, page, highlight_mode="refresh"):
         rows = page.get("items") or []
@@ -908,6 +990,7 @@ class Cinema(xbmcgui.WindowXML):
         elif art != self.hero_art:
             with self._lock:
                 self.pending_hero = (time.monotonic() + 0.12, art)
+            self._notify()
         else:
             with self._lock:
                 self.pending_hero = None
@@ -986,6 +1069,7 @@ class Cinema(xbmcgui.WindowXML):
         if not focus or focus == MODAL:
             focus = self.focus if (self.focus and self.focus != MODAL) else self._fallback_focus()
         self.pending_origin_focus = None
+        self._cancel_jobs(("shuffle", "play", "next_up"))
         if self.screen == "wall" and screen != "wall":
             with self._lock:
                 self.pending_wallart = self.pending_scrub = self.pending_rail = self.pending_wall_mode = None
@@ -1006,7 +1090,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.default_version, self.default_tracks.copy(),
                 self.cached_versions, self.active_audio_stream, self.trailer,
                 self.sources.copy(),
-                {k: (self.rows[k], self.positions[k]) for k in
+                {k: (self.rows[k], self.positions[k], getattr(self, "_dom_gen", {}).get(k, 0)) for k in
                  (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED)
                  if k in self.rows},
             )
@@ -1016,9 +1100,9 @@ class Cinema(xbmcgui.WindowXML):
                     if self.rows.get(key):
                         self.bind(key, [])
         if screen != "detail":
-            self._set_detail_backdrop("")
-            self.text("logo", "")
             self.text("poster", "")
+            self.text("logo", "")
+            self._set_detail_backdrop("")
         self.modal_seq += 1
         self.back_exit_until = 0
         self.stack.append((self.screen, focus, parent))
@@ -1028,9 +1112,9 @@ class Cinema(xbmcgui.WindowXML):
 
     def back(self):
         with self._lock:
-            pending_open = "open_screen" in self.jobs
+            pending_open = ("open_screen" in self.jobs) or ("shuffle" in self.jobs)
         if pending_open:
-            self._cancel_jobs(("open_screen",))
+            self._cancel_jobs(("open_screen", "shuffle", "play", "next_up"))
             self._clear_loading()
             self.busy_since = 0
             self.text("busy", "")
@@ -1051,6 +1135,7 @@ class Cinema(xbmcgui.WindowXML):
             now = time.monotonic()
             if now < self.back_exit_until:
                 self.alive = False
+                self._notify()
             else:
                 self.back_exit_until = now + 2.5
                 self.toast(tr("再按一次返回退出"), 2.0)
@@ -1058,9 +1143,9 @@ class Cinema(xbmcgui.WindowXML):
         self.modal_seq += 1
         self.back_exit_until = 0
         if self.screen == "detail":
-            controls = (SEASONS, EPISODES, CAST, COLLECTION, RELATED, "details", "detail_enrich", 306, 307, "open_season")
+            controls = (SEASONS, EPISODES, CAST, COLLECTION, RELATED, "details", "detail_enrich", 306, 307, "open_season", "play", "next_up")
         else:
-            controls = (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, 202)
+            controls = (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, 202, "shuffle", "play", "next_up")
         self.screen, self.focus, parent = self.stack.pop()
         self._cancel_jobs(controls)
         for control in controls:
@@ -1085,12 +1170,27 @@ class Cinema(xbmcgui.WindowXML):
                 self.sources, lists,
             ) = parent
             self.text("wall_tabbed", "yes" if self.wall_tabbed else "")
-            self.wall_header()
             self.text("series", "yes" if self.series else "")
             self.text("col_title", self.collection_tag)
             self.text("has_trailer", "yes" if self.trailer else "")
-            for key, (rows, pos) in lists.items():
-                self.bind(key, rows, pos)
+            dom_gen = getattr(self, "_dom_gen", {})
+            for key, entry in lists.items():
+                if key == WALL_MODES:
+                    continue
+                rows, pos = entry[0], entry[1]
+                saved_gen = entry[2] if len(entry) > 2 else 0
+                if saved_gen and dom_gen.get(key) == saved_gen and self.rows.get(key) is rows:
+                    self.positions[key] = pos
+                    self.text("has" + str(key), "yes" if rows else "")
+                    if rows:
+                        try:
+                            self.getControl(key).selectItem(min(max(0, pos), len(rows) - 1))
+                        except RuntimeError:
+                            self.bind(key, rows, pos)
+                else:
+                    self.bind(key, rows, pos)
+            if self.screen == "wall" or self.section:
+                self.wall_header()
             if self.screen == "detail":
                 ep_src = self.sources.get(EPISODES) or {}
                 ep_rows = self.rows.get(EPISODES)
@@ -1102,15 +1202,29 @@ class Cinema(xbmcgui.WindowXML):
                 else:
                     self.track_key = None
                 self.describe(self.current, immediate_art=True, fetch_opts=not self.cached_versions)
-            elif self.screen == "wall" and self.rows.get(WALL):
+            elif self.screen == "wall":
+                self.ensure_scrub()
+                if self.rows.get(WALL):
+                    pos = self.positions.get(WALL, 0)
+                    if 0 <= pos < len(self.rows[WALL]):
+                        self.wall_highlight(self.rows[WALL][pos], immediate=True)
+                    self.sync_wall_rail()
+                else:
+                    self.wall_art = self.wall_logo = ""
+                    self.text("wallart", "")
+                    self.text("walllogo", "")
+                    self.text("empty", "" if self.rows.get(PEOPLE) else tr("暂无内容"))
+        elif self.screen == "wall":
+            self.ensure_scrub()
+            if self.rows.get(WALL):
                 pos = self.positions.get(WALL, 0)
                 if 0 <= pos < len(self.rows[WALL]):
                     self.wall_highlight(self.rows[WALL][pos], immediate=True)
-                self.sync_wall_rail()
-        elif self.screen == "wall" and self.rows.get(WALL):
-            pos = self.positions.get(WALL, 0)
-            if 0 <= pos < len(self.rows[WALL]):
-                self.wall_highlight(self.rows[WALL][pos], immediate=True)
+            else:
+                self.wall_art = self.wall_logo = ""
+                self.text("wallart", "")
+                self.text("walllogo", "")
+                self.text("empty", "" if self.rows.get(PEOPLE) else tr("暂无内容"))
         elif self.screen == "home":
             self.wall_tabbed = False
             self.text("wall_tabbed", "")
@@ -1118,11 +1232,17 @@ class Cinema(xbmcgui.WindowXML):
             for key in ("wallart", "walllogo", "wall_count", "can_shuffle"):
                 self.text(key, "")
         if self.screen != "detail":
-            self._set_detail_backdrop("")
-            self.text("logo", "")
             self.text("poster", "")
+            self.text("logo", "")
+            self._set_detail_backdrop("")
+        if self.screen == "home" and self.focus in (CONTINUE, RECENT, TOP_UNWATCHED) and not self.rows.get(self.focus):
+            self.focus = next((c for c in (CONTINUE, RECENT, TOP_UNWATCHED, LIBRARIES) if self.rows.get(c)), 101)
         self.text("screen", self.screen)
         self.focus_on(self.focus)
+        if self.screen == "wall" and getattr(self, "_wall_watch_dirty", False):
+            self._wall_watch_dirty = False
+            if self.filter in ("unwatched", "watched", "progress"):
+                self.reload_wall(focus_wall=False)
 
     # ── Library / Search / Actor / Collection Wall ─────────────────────────
 
@@ -1173,7 +1293,7 @@ class Cinema(xbmcgui.WindowXML):
         self.actor_thumb = spec["actor_thumb"]
         self._set_detail_backdrop("")
         cur_focus = self.getFocusId()
-        if not focus_wall and cur_focus not in (LIBRARIES, WALL_MODES):
+        if not focus_wall and cur_focus not in (LIBRARIES, 101, 103, WALL_MODES, MODAL, MODAL_SCROLL):
             focus_wall = True
         with self._lock:
             self.pending_wallart = self.pending_scrub = self.pending_rail = self.pending_wall_mode = None
@@ -1241,25 +1361,12 @@ class Cinema(xbmcgui.WindowXML):
         srv = self.server
 
         def fetch():
+            page = read(*page_args)["page"]
             if not letters_args:
-                return read(*page_args)["page"], None
-            lbox = [None, None]
-
-            def fetch_letters():
-                try:
-                    lbox[0] = read(*letters_args)
-                except (OSError, bridge.BackendError) as err:
-                    lbox[1] = err
-
-            th = threading.Thread(target=fetch_letters, daemon=True)
-            th.start()
-            try:
-                page = read(*page_args)["page"]
-            finally:
-                th.join()
-            if lbox[1] is not None:
-                raise lbox[1]
-            return page, lbox[0]
+                return page, None
+            if page.get("hasLetters"):
+                return page, {"letters": page.get("letters") or [], "total": page.get("total")}
+            return page, read(*letters_args)
 
         def commit(result):
             page, letters_reply = result
@@ -1274,7 +1381,7 @@ class Cinema(xbmcgui.WindowXML):
             elif self.screen != "wall":
                 return
             if sec and not col_key and wall_mode == "all" and not any((spec["search"], spec["sort"], spec["filter"], spec["genre"])):
-                self.wall_cache[(srv, sec["key"])] = (page, letters_reply)
+                self.wall_cache[(srv, sec["key"])] = (time.monotonic(), page, letters_reply)
             self._commit_wall(spec, page, letters_reply, enter=enter, tabbed=tabbed, focus_wall=focus_wall)
 
         self._cancel_jobs((WALL, JUMP))
@@ -1384,6 +1491,7 @@ class Cinema(xbmcgui.WindowXML):
             delay = 0.30 if immediate else 0.50
             with self._lock:
                 self.pending_wallart = (time.monotonic() + delay, art, logo)
+            self._notify()
         else:
             with self._lock:
                 self.pending_wallart = None
@@ -1395,6 +1503,7 @@ class Cinema(xbmcgui.WindowXML):
         if cols not in WALL_DENSITIES:
             return
         self.wall_cols = cols
+        self.wall_cache.clear()
         self.text("cols", str(cols))
         xbmcaddon.Addon().setSettingInt("wall_columns", cols)
         if self.screen == "wall" and self.rows.get(WALL):
@@ -1597,6 +1706,8 @@ class Cinema(xbmcgui.WindowXML):
             self.selected(control)
             live_pos = min(max(0, self.positions.get(control, pos)), len(rows) - 1)
             self.rows[control] = rows
+            if hasattr(self, "_dom_gen"):
+                self._dom_gen[control] = self._dom_gen.get(control, 0) + 1
             view = self.getControl(control)
             view.addItems([card(r, control) for r in fresh])
             # Kodi 22 resets <panel> cursor to 0 on addItems(); restore live_pos immediately.
@@ -1776,10 +1887,19 @@ class Cinema(xbmcgui.WindowXML):
                 return
             if reply.get("item"):
                 upd = reply["item"]
+                target_dict = None
                 if self.series and self.series.get("ratingKey") == item_key:
-                    self.series.update(upd)
+                    target_dict = self.series
                 elif self.current and self.current.get("ratingKey") == item_key:
-                    self.current.update(upd)
+                    target_dict = self.current
+                if target_dict is not None:
+                    for fld in (
+                        "Role", "GuestStar", "Director", "Writer", "Producer", "fullCredits",
+                        "Rating", "ratingImage", "audienceRatingImage", "Media", "Genre",
+                        "Collection", "studio", "tagline", "contentRating",
+                    ):
+                        if fld in upd:
+                            target_dict[fld] = upd[fld]
                 if self.current:
                     cast = people(self.current, self.series or {})
                     if cast:
@@ -1823,7 +1943,7 @@ class Cinema(xbmcgui.WindowXML):
             self.pending_art = self.pending_cast = self.pending_opts = self.pending_season = None
         self.detail_art = ""
 
-        item = bundle.get("item") or fallback_row
+        item = dict(bundle.get("item") or fallback_row or {})
         logo_override = bundle.get("clearLogo") or ""
         if logo_override and not logo_override.startswith("http"):
             item["clearLogo"] = logo_override
@@ -1901,8 +2021,67 @@ class Cinema(xbmcgui.WindowXML):
             play_key = bundle.get("playKey") or (active_row.get("ratingKey") if active_row and active_row.get("type") in ("movie", "episode") else "")
             self._enrich_detail(kind, item["ratingKey"], play_key, want_related=not bool(self.rows.get(RELATED)))
 
+    def _refresh_series_in_place(self):
+        if not self.series or not self.series.get("ratingKey"):
+            return
+        srv = self.server
+        show_key = self.series["ratingKey"]
+        season_key = (self.active_season or {}).get("ratingKey", "")
+        ep_key = (self.current or {}).get("ratingKey", "")
+
+        def fetch():
+            local = read("detail_local", srv, "show", show_key, season_key, ep_key,
+                         allowed=("detail_local", "miss"))
+            if local.get("status") == "detail_local":
+                return local, True
+            return read("detail_bundle", srv, "show", show_key, season_key, ep_key), False
+
+        def commit(res):
+            bundle, is_local = res
+            if self.screen != "detail" or not self.series or self.series.get("ratingKey") != show_key:
+                return
+            if bundle.get("item"):
+                for fld in ("viewCount", "viewOffset", "viewedLeafCount", "leafCount", "userRating"):
+                    self.series.pop(fld, None)
+                self.series.update(bundle["item"])
+                self._sync_item_watch_state(self.series)
+            seasons_page = bundle.get("seasons") or {}
+            seasons = seasons_page.get("items") or []
+            if seasons:
+                s_idx = min(max(0, bundle.get("seasonIndex") or 0), len(seasons) - 1)
+                for i, s_row in enumerate(seasons):
+                    s_row["active"] = (i == s_idx)
+                self.active_season = seasons[s_idx]
+                self.sources[SEASONS] = dict(
+                    kind="season", key=show_key,
+                    start=seasons_page.get("start", 0), next=seasons_page.get("next", 0), target={},
+                )
+                self.bind(SEASONS, seasons, s_idx)
+            ep_page = bundle.get("episodes") or {}
+            episodes = ep_page.get("items") or []
+            e_idx = min(max(0, bundle.get("episodeIndex") or 0), len(episodes) - 1) if episodes else 0
+            if self.active_season:
+                self.sources[EPISODES] = dict(
+                    kind="episode", key=self.active_season["ratingKey"],
+                    start=ep_page.get("start", 0), next=ep_page.get("next", 0), target={},
+                )
+            self.bind(EPISODES, episodes, e_idx)
+            self.text("season_progress", season_progress_text(
+                self.active_season, episodes, ep_page.get("total"),
+                complete=ep_page.get("start", 0) == 0 and not ep_page.get("next"),
+            ))
+            active_row = episodes[e_idx] if episodes else self.series
+            if is_local:
+                self._prepare_local_tracks(active_row)
+            else:
+                self._prepare_tracks_from_bundle(active_row, bundle)
+            self.describe(active_row, immediate_art=not self.detail_art, fetch_opts=is_local)
+
+        self.submit("open_season", fetch, commit)
+
     def refresh_title(self, key):
         def update(item):
+            self._sync_item_watch_state(item)
             if self.screen != "detail" or not self.current:
                 return
             if self.series and self.series.get("ratingKey") == key:
@@ -1956,6 +2135,7 @@ class Cinema(xbmcgui.WindowXML):
                 else:
                     with self._lock:
                         self.pending_opts = (time.monotonic() + 0.12, self.track_key)
+                    self._notify()
 
         self.media_info(row, show)
         summary = " ".join((row.get("summary") or show.get("summary") or "").split())
@@ -1973,6 +2153,12 @@ class Cinema(xbmcgui.WindowXML):
         self.text("restart", tr("从头播放"))
         self.text("playable", "yes" if row["type"] in ("episode", "movie") else "")
         self.text("poster", show.get("thumb") or row.get("thumb"))
+        if self.screen == "detail" and not self.modal:
+            cur_f = self.getFocusId()
+            if not resuming and (self.focus == 305 or cur_f == 305):
+                self.focus_on(301)
+            elif not clipped and (self.focus == 302 or cur_f == 302):
+                self.focus_on(self._fallback_focus())
 
         art = row.get("art") or row.get("grandparentArt") or row.get("parentArt") or show.get("art") or ""
         if immediate_art or not self.detail_art:
@@ -1982,6 +2168,7 @@ class Cinema(xbmcgui.WindowXML):
         elif art != self.detail_art:
             with self._lock:
                 self.pending_art = (time.monotonic() + 0.12, art)
+            self._notify()
         else:
             with self._lock:
                 self.pending_art = None
@@ -1995,6 +2182,7 @@ class Cinema(xbmcgui.WindowXML):
             else:
                 with self._lock:
                     self.pending_cast = (time.monotonic() + 0.12, cast)
+                self._notify()
         else:
             with self._lock:
                 self.pending_cast = None
@@ -2333,14 +2521,14 @@ class Cinema(xbmcgui.WindowXML):
         elif self.screen == "wall" and control == WALL:
             row = self.selected(WALL)
         elif self.screen == "detail":
-            row = self.selected(EPISODES) if control == EPISODES else self.current
+            row = self.selected(control) if control in (EPISODES, COLLECTION, RELATED) else self.current
         if not row or not row.get("ratingKey"):
             return
         kind = row.get("type")
         actions = []
         if self.screen == "home" and control == CONTINUE and kind == "episode":
             actions.append((tr("前往剧集"), lambda origin: self.detail(row, origin_focus=origin), "nav"))
-        elif self.screen in ("home", "wall") and kind != "collection":
+        elif (self.screen in ("home", "wall") or (self.screen == "detail" and control in (COLLECTION, RELATED))) and kind != "collection":
             actions.append((tr("详情"), lambda origin: self.detail(row, origin_focus=origin), "nav"))
         if kind in ("movie", "episode"):
             if self.screen == "home" or (self.screen == "detail" and control == EPISODES):
@@ -2348,9 +2536,12 @@ class Cinema(xbmcgui.WindowXML):
             if self.screen == "detail" and control == EPISODES:
                 actions.append((tr("音轨"), lambda _o: self.choose_track("audio", keep_focus=True), "modal"))
                 actions.append((tr("字幕"), lambda _o: self.choose_track("subtitle", keep_focus=True), "modal"))
-            if self.screen == "detail":
+            if self.screen == "detail" and control not in (COLLECTION, RELATED):
+                use_cached = row.get("ratingKey") == self.track_key
                 actions.append((tr("媒体信息"), lambda _o: self.open_text_modal(
-                    tr("媒体信息"), media_info_sheet(row, self.cached_versions, version_id=self.version), subtitle=title(row), keep_focus=True
+                    tr("媒体信息"),
+                    media_info_sheet(row, self.cached_versions if use_cached else None, version_id=self.version if use_cached else None),
+                    subtitle=title(row), keep_focus=True,
                 ), "modal"))
             watched = bool(row.get("viewCount"))
             actions.append((tr("标为未观看") if watched else tr("标为已观看"),
@@ -2378,29 +2569,60 @@ class Cinema(xbmcgui.WindowXML):
             fn(origin)
         self.open_modal(title(row), items, picked)
 
-    def _propagate_watch_state(self, key, watched):
-        new_count = 1 if watched else 0
-        for cid in (WALL, EPISODES, COLLECTION, RELATED):
+    def _sync_item_watch_state(self, src_row):
+        if not src_row or not src_row.get("ratingKey"):
+            return
+        key = src_row["ratingKey"]
+        if getattr(self, "screen", "") != "wall":
+            self._wall_watch_dirty = True
+
+        def apply_fields(target):
+            for fld in ("viewCount", "viewOffset", "progress", "duration", "leafCount", "viewedLeafCount", "lastViewedAt"):
+                if fld in src_row and src_row[fld] is not None:
+                    target[fld] = src_row[fld]
+                elif fld in ("viewCount", "viewOffset", "progress"):
+                    target.pop(fld, None)
+
+        for cid in (WALL, EPISODES, SEASONS, COLLECTION, RELATED):
             rows = self.rows.get(cid)
             if not rows:
                 continue
-            changed = False
-            for r in rows:
+            hits = []
+            for idx, r in enumerate(rows):
                 if r.get("ratingKey") == key:
-                    r["viewCount"] = new_count
-                    r.pop("viewOffset", None)
-                    changed = True
-            if changed:
+                    apply_fields(r)
+                    hits.append((idx, r))
+            if not hits:
+                continue
+            updated_in_place = True
+            try:
+                ctrl = self.getControl(cid)
+                size_fn = getattr(ctrl, "size", None)
+                ctrl_len = size_fn() if callable(size_fn) else len(rows)
+                for idx, r in hits:
+                    if idx < 0 or idx >= ctrl_len:
+                        raise ValueError("listitem index out of range")
+                    li = ctrl.getListItem(idx)
+                    if li is None:
+                        raise ValueError("missing listitem")
+                    w_prop, p_prop = _card_watch_props(r)
+                    li.setProperty("watched", w_prop)
+                    li.setProperty("progress", p_prop)
+            except (RuntimeError, AttributeError, ValueError, TypeError):
+                updated_in_place = False
+            if not updated_in_place:
                 self.bind(cid, rows, self.positions.get(cid, 0))
         for _scr, _foc, parent in self.stack:
             if not parent:
                 continue
             lists = parent[-1]
-            for _cid, (rows, _pos) in lists.items():
-                for r in rows:
+            for _cid, entry in lists.items():
+                for r in entry[0]:
                     if r.get("ratingKey") == key:
-                        r["viewCount"] = new_count
-                        r.pop("viewOffset", None)
+                        apply_fields(r)
+
+    def _propagate_watch_state(self, key, watched):
+        self._sync_item_watch_state({"ratingKey": key, "viewCount": 1 if watched else 0})
 
     def toggle_watched(self, row, state):
         key = row["ratingKey"]
@@ -2409,47 +2631,70 @@ class Cinema(xbmcgui.WindowXML):
         def done(reply):
             row["viewCount"] = 1 if now_watched else 0
             row.pop("viewOffset", None)
+            row.pop("progress", None)
             self.toast(tr("观看状态已保存，本地缓存稍后更新。") if reply.get("status") == "saved_cache_error" else tr("已更新观看状态"))
             self.wall_cache.clear()
             self.load_home(initial=False)
             self._propagate_watch_state(key, now_watched)
-            if self.screen == "detail" and self.current:
-                if row.get("type") == "episode" and was_watched != now_watched and self.active_season:
+            if self.screen == "wall" and self.filter in ("unwatched", "watched", "progress"):
+                self.reload_wall(focus_wall=False)
+            elif self.screen == "detail" and self.current:
+                if row.get("type") == "episode" and was_watched != now_watched:
                     delta = 1 if now_watched else -1
-                    cur_v = int(self.active_season.get("viewedLeafCount") or 0)
-                    total_l = int(self.active_season.get("leafCount") or len(self.rows.get(EPISODES) or []))
-                    self.active_season["viewedLeafCount"] = max(0, min(total_l, cur_v + delta))
-                    if self.rows.get(SEASONS):
-                        self.bind(SEASONS, self.rows[SEASONS], self.positions.get(SEASONS, 0))
-                    ep_src = self.sources.get(EPISODES) or {}
-                    ep_rows = self.rows.get(EPISODES) or []
-                    self.text("season_progress", season_progress_text(
-                        self.active_season, ep_rows,
-                        complete=bool(ep_rows) and ep_src.get("start", 0) == 0 and not ep_src.get("next")))
+                    if self.active_season:
+                        cur_v = int(self.active_season.get("viewedLeafCount") or 0)
+                        total_l = int(self.active_season.get("leafCount") or len(self.rows.get(EPISODES) or []))
+                        self.active_season["viewedLeafCount"] = max(0, min(total_l, cur_v + delta))
+                        if self.rows.get(SEASONS):
+                            self.bind(SEASONS, self.rows[SEASONS], self.positions.get(SEASONS, 0))
+                        ep_src = self.sources.get(EPISODES) or {}
+                        ep_rows = self.rows.get(EPISODES) or []
+                        self.text("season_progress", season_progress_text(
+                            self.active_season, ep_rows,
+                            complete=bool(ep_rows) and ep_src.get("start", 0) == 0 and not ep_src.get("next")))
+                    if self.series and self.series.get("leafCount"):
+                        s_cur = int(self.series.get("viewedLeafCount") or 0)
+                        s_tot = int(self.series["leafCount"])
+                        self.series["viewedLeafCount"] = max(0, min(s_tot, s_cur + delta))
+                        self._sync_item_watch_state(self.series)
                 self.describe(self.current, immediate_art=True)
         self.submit("watch", lambda: read("watch_mark", self.server, key, state, allowed=("ok", "saved_cache_error")), done)
 
     def rate_item(self, row, keep_focus=False):
         key = row["ratingKey"]
-        choices = [tr("清除评分")] + [f"{value / 2:.1f} ★" for value in range(1, 11)]
-        current = row.get("userRating")
-        preselect = max(0, min(10, round(float(current)))) if current else 0
-        items = [{"label": lbl, "checked": i == preselect and (i > 0 or not current)} for i, lbl in enumerate(choices)]
-        def picked(choice):
-            if choice < 0 or choice >= len(choices):
-                return
-            self.close_modal()
-            score = -1 if choice == 0 else choice
-            def done(reply):
-                if score < 0:
-                    row.pop("userRating", None)
-                else:
-                    row["userRating"] = float(score)
-                self.toast(tr("评分已保存，本地缓存稍后更新。") if reply.get("status") == "saved_cache_error" else tr("评分已保存"))
-                if self.screen == "detail" and self.current:
-                    self.describe(self.current, immediate_art=True)
-            self.submit("rate", lambda: read("rating_set", self.server, key, str(score), allowed=("ok", "saved_cache_error")), done)
-        self.open_modal(tr("设置评分"), items, picked, preselect=preselect, subtitle=title(row), keep_focus=keep_focus)
+
+        def show_picker():
+            choices = [tr("清除评分")] + [f"{value / 2:.1f} ★" for value in range(1, 11)]
+            current = row.get("userRating")
+            preselect = max(0, min(10, round(float(current)))) if current else 0
+            items = [{"label": lbl, "checked": i == preselect and (i > 0 or not current)} for i, lbl in enumerate(choices)]
+            def picked(choice):
+                if choice < 0 or choice >= len(choices):
+                    return
+                self.close_modal()
+                score = -1 if choice == 0 else choice
+                def done(reply):
+                    if score < 0:
+                        row.pop("userRating", None)
+                    else:
+                        row["userRating"] = float(score)
+                    self.toast(tr("评分已保存，本地缓存稍后更新。") if reply.get("status") == "saved_cache_error" else tr("评分已保存"))
+                    if self.screen == "detail" and self.current:
+                        self.describe(self.current, immediate_art=True)
+                self.submit("rate", lambda: read("rating_set", self.server, key, str(score), allowed=("ok", "saved_cache_error")), done)
+            self.open_modal(tr("设置评分"), items, picked, preselect=preselect, subtitle=title(row), keep_focus=keep_focus)
+
+        if "userRating" not in row and "Media" not in row and "summary" not in row:
+            seq = self.modal_seq
+            def loaded(item):
+                if self.modal_seq != seq and not keep_focus:
+                    return
+                if item and "userRating" in item:
+                    row["userRating"] = item["userRating"]
+                show_picker()
+            self.submit("modal", lambda: read("item_details", self.server, key)["item"], loaded)
+            return
+        show_picker()
 
     def open_account_menu(self):
         items = [
@@ -2474,6 +2719,7 @@ class Cinema(xbmcgui.WindowXML):
                     return
                 def logged_out(_reply):
                     self.alive = False
+                    self._notify()
                     self.close()
                 self.submit("logout", lambda: read("logout", allowed=("login",)), logged_out)
         self.open_modal(self.home.get("name") or "CineBridge", items, picked, anchor="top")
@@ -2679,10 +2925,14 @@ class Cinema(xbmcgui.WindowXML):
                     with self._lock:
                         all_keys = list(self.jobs.keys())
                     self._cancel_jobs(all_keys)
-                    for key in (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED):
+                    self._clear_loading()
+                    for key in (CONTINUE, RECENT, TOP_UNWATCHED, WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED):
                         self.sources.pop(key, None)
                         if key in self.rows:
                             self.bind(key, [])
+                    self.resume_hint.clear()
+                    self.section = self.current = self.series = self.active_season = None
+                    self.wall_total = 0
                     self.server = home["server"]
                     self.home = home
                     self.home_initialized = False
@@ -2709,6 +2959,8 @@ class Cinema(xbmcgui.WindowXML):
                                 lambda path: self.text("avatar", path))
                     self.focus_on(LIBRARIES if self.rows[LIBRARIES] else 101)
                     self.load_home(initial=True)
+                    if home.get("chooseSync"):
+                        self.open_sync_settings()
                 self.submit("modal", lambda: read("select", target, allowed=("sections",)), switched)
             self.open_modal(tr("选择 Plex 服务器"), rows, picked, preselect=preselect, keep_focus=keep_focus)
         self.submit("modal", lambda: read("servers", allowed=("servers", "unavailable")), pick)
@@ -2806,16 +3058,19 @@ class Cinema(xbmcgui.WindowXML):
             if key in (1, 2) and row.get("key") != self.active_tab:
                 with self._lock:
                     self.pending_tab = (time.monotonic() + 0.14, row)
+                self._notify()
             return
         if control == WALL_MODES:
             if key in (1, 2) and row.get("id") != self.wall_mode:
                 with self._lock:
                     self.pending_wall_mode = (time.monotonic() + 0.16, row["id"])
+                self._notify()
             return
         if control == SEASONS:
             if key in (1, 2) and row.get("ratingKey") != (self.active_season or {}).get("ratingKey"):
                 with self._lock:
                     self.pending_season = (time.monotonic() + 0.18, row)
+                self._notify()
             return
         if control in (CONTINUE, RECENT, TOP_UNWATCHED):
             self.highlight(row)
@@ -2829,10 +3084,12 @@ class Cinema(xbmcgui.WindowXML):
             self.wall_highlight(row)
             with self._lock:
                 self.pending_rail = time.monotonic() + 0.15
+            self._notify()
         if control == JUMP:
             if key in (3, 4, 5, 6, 104, 105):
                 with self._lock:
                     self.pending_scrub = (time.monotonic() + 0.28, JUMP)
+                self._notify()
         if control == SCRUB and self.wall_total > 0:
             if key in (3, 4, 5, 6, 104, 105):
                 step = self.positions.get(SCRUB, 0)
@@ -2840,6 +3097,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.text("scrub_label", f"{offset + 1} / {self.wall_total}")
                 with self._lock:
                     self.pending_scrub = (time.monotonic() + 0.28, SCRUB)
+                self._notify()
             else:
                 src = self.sources.get(WALL) or {}
                 idx = src.get("start", 0) + self.positions.get(WALL, 0)
@@ -2883,7 +3141,7 @@ class Cinema(xbmcgui.WindowXML):
             if not prepared:
                 return
             result, should_resume, explicit_tracks, resolved_series = prepared
-            self.refresh_after_play = True
+            self._arm_playback_refresh()
             try:
                 playback.play_prepared(
                     result,
@@ -2956,7 +3214,7 @@ class Cinema(xbmcgui.WindowXML):
                 return
             rows, (result, should_resume, explicit_tracks, resolved_series) = payload
             playback.set_play_queue(server, rows[1:], series_key=resolved_series)
-            self.refresh_after_play = True
+            self._arm_playback_refresh()
             try:
                 playback.play_prepared(
                     result,
@@ -3081,9 +3339,100 @@ def _pick_server(home):
     return bridge.call("select", servers[choice]["id"], timeout=20)
 
 
+def _format_preparing_message(state):
+    if not state:
+        return 0, tr("正在启动本地服务并准备数据…") + "\n" + tr("首次同步或升级建索引完成后将自动进入")
+    pct = max(0, min(99, int(state.get("percent") or 0)))
+    phase = state.get("phase") or ""
+    done = int(state.get("done") or 0)
+    total = int(state.get("total") or 0)
+    lines = [tr("正在准备数据，请稍候…  {percent}%").format(percent=pct)]
+    if phase == "db_migrate":
+        stage = state.get("stage") or ""
+        if stage == "item_index" and total > 0:
+            lines.append(tr("正在建立媒体库索引（{done} / {total}）…").format(done=done, total=total))
+        elif stage == "credit_index":
+            if total > 0:
+                lines.append(tr("正在建立演职员索引（{done} / {total}）…").format(done=done, total=total))
+            else:
+                lines.append(tr("正在建立演职员索引…"))
+        else:
+            lines.append(tr("正在升级本地数据库…"))
+    elif phase == "initial_sync":
+        section = state.get("section") or ""
+        if section and total > 0:
+            lines.append(tr("正在同步「{section}」（{done} / {total}）…").format(section=section, done=min(done + 1, total), total=total))
+        elif total > 0:
+            lines.append(tr("正在同步本地媒体库（{done} / {total}）…").format(done=done, total=total))
+        items = int(state.get("items") or 0)
+        if items > 0:
+            lines.append(tr("已处理 {items} 项").format(items=items))
+    else:
+        lines.append(tr("正在启动本地服务并准备数据…"))
+    lines.append(tr("首次同步或升级建索引完成后将自动进入"))
+    return pct, "\n".join(lines)
+
+
+def _wait_for_ready(initial=None):
+    """Block entry with a live percentage progress dialog until data is ready."""
+    dlg = xbmcgui.DialogProgress()
+    pct, msg = _format_preparing_message(initial)
+    dlg.create("CineBridge", msg)
+    dlg.update(pct, msg)
+    monitor = xbmc.Monitor()
+    state = initial
+    seq = str((initial or {}).get("seq") or "")
+    transient_errors = 0
+    try:
+        while not monitor.abortRequested() and not dlg.iscanceled():
+            if monitor.waitForAbort(0.001):
+                return "cancelled"
+            if dlg.iscanceled():
+                return "cancelled"
+            try:
+                state = bridge.call("ready_status", "wait", seq, timeout=5)
+                transient_errors = 0
+            except (OSError, ValueError):
+                transient_errors += 1
+                if transient_errors >= 35:
+                    dlg.close()
+                    xbmcgui.Dialog().ok("CineBridge", tr("无法启动 CineBridge 或请求超时。"))
+                    return "error"
+                if monitor.waitForAbort(0.25):
+                    return "cancelled"
+                continue
+            seq = str(state.get("seq") or "")
+            status = state.get("status")
+            if status == "ready":
+                dlg.update(100, tr("正在准备数据，请稍候…  {percent}%").format(percent=100))
+                return "ready"
+            if status == "preparing":
+                pct, msg = _format_preparing_message(state)
+                dlg.update(pct, msg)
+                continue
+            if status == "storage_error":
+                dlg.close()
+                xbmcgui.Dialog().ok("CineBridge", tr("本机存储读写失败。"))
+                return "error"
+            dlg.close()
+            xbmcgui.Dialog().ok("CineBridge", tr("准备数据失败，请检查网络连接后重试。"))
+            return "error"
+        return "cancelled"
+    finally:
+        try:
+            dlg.close()
+        except Exception:
+            pass
+
+
 def _ensure_ready(is_startup=False):
-    """Resolve login, session reset, or server selection before opening Cinema."""
-    home = bridge.call("home", timeout=15)
+    """Resolve data preparation, login, server selection, and initial sync before opening Cinema."""
+    try:
+        home = bridge.call("home", timeout=15)
+    except OSError:
+        if _wait_for_ready(None) != "ready":
+            return None
+        home = bridge.call("home", timeout=15)
     if is_startup and home.get("status") == "unavailable" and not home.get("servers"):
         monitor = xbmc.Monitor()
         for _ in range(3):
@@ -3096,7 +3445,23 @@ def _ensure_ready(is_startup=False):
                 break
     for _ in range(12):
         status = home.get("status")
+        if status == "preparing":
+            if _wait_for_ready(home) != "ready":
+                return None
+            home = bridge.call("home", timeout=15)
+            continue
+        if status == "prepare_error":
+            xbmcgui.Dialog().ok("CineBridge", tr("准备数据失败，请检查网络连接后重试。"))
+            return None
         if status == "sections":
+            if home.get("chooseSync"):
+                try:
+                    playback.run_sync_settings_dialog("CineBridge")
+                except playback.RequestError as err:
+                    xbmcgui.Dialog().ok("CineBridge", str(err))
+                    return None
+                home = bridge.call("home", timeout=15)
+                continue
             return home
         if status == "login":
             result = playback.link_plex("CineBridge")

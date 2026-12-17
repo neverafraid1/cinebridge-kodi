@@ -132,6 +132,23 @@ func TestLocalPosterIndependentOfPort(t *testing.T) {
 			t.Fatal(scope, string(body), err)
 		}
 	}
+	// Untrusted /...*.jpg|.png strings not in p.posters MUST be wiped to "", never passed through as local paths!
+	untrusted := filepath.Join(dir, "untrusted.jpg")
+	if err := os.WriteFile(untrusted, []byte("nope"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prov, _ := openProvider(session{Provider: media.ProviderPlex})
+	pg := media.Page{Items: []media.Item{
+		{Type: "movie", RatingKey: "1", Thumb: untrusted, ClearLogo: "/tmp/evil.png"},
+		{Type: "collection", RatingKey: "2", Thumb: "/library/collections/12/composite/999?width=400&height=600"},
+	}}
+	q.decoratePage(context.Background(), "a", prov, srv, &pg)
+	if pg.Items[0].Thumb != "" || pg.Items[0].ClearLogo != "" {
+		t.Fatalf("untrusted local-looking paths leaked through decoratePage: %+v", pg.Items[0])
+	}
+	if !strings.HasPrefix(pg.Items[1].Thumb, "http://127.0.0.1:") {
+		t.Fatalf("collection composite cover rejected by decoratePage: %+v", pg.Items[1])
+	}
 }
 
 func TestStoppedEventReleasesSession(t *testing.T) {

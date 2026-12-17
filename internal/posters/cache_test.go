@@ -121,3 +121,43 @@ func TestLogoCacheInMemoryTrackingAndLRU(t *testing.T) {
 		t.Fatalf("unexpected tracked logoUsed=%d want 8192", c.logoUsed)
 	}
 }
+
+func TestPosterFileInMemoryIndexAndOpportunisticSave(t *testing.T) {
+	c := New(t.TempDir())
+	c.posterLimit = 8192
+	var src bytes.Buffer
+	if err := jpeg.Encode(&src, image.NewRGBA(image.Rect(0, 0, 120, 180)), nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := src.Bytes()
+	id1 := strings.Repeat("a", 32)
+	id2 := strings.Repeat("b", 32)
+	id3 := strings.Repeat("c", 32)
+
+	if got := c.PosterFile("a", "s", id1); got != "" {
+		t.Fatalf("expected uncached poster to return empty, got %q", got)
+	}
+	p1, err := c.SavePoster("a", "s", id1, raw)
+	if err != nil || p1 == "" {
+		t.Fatal("SavePoster id1:", p1, err)
+	}
+	if got := c.PosterFile("a", "s", id1); got != p1 {
+		t.Fatalf("PosterFile id1=%q want %q", got, p1)
+	}
+	if _, err := c.SavePoster("a", "s", id2, raw); err != nil {
+		t.Fatal("SavePoster id2:", err)
+	}
+	if _, err := c.SavePoster("a", "s", id3, raw); !errors.Is(err, ErrSpace) {
+		t.Fatalf("expected ErrSpace at posterLimit, got %v", err)
+	}
+	// Begin with keep={id2} should evict id1 from both disk and in-memory posterFiles.
+	if _, err := c.Begin(context.Background(), "a", "s", map[string]bool{id2: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.PosterFile("a", "s", id1); got != "" {
+		t.Fatalf("evicted poster id1 still returned by PosterFile: %q", got)
+	}
+	if got := c.PosterFile("a", "s", id2); got == "" {
+		t.Fatal("retained poster id2 missing from PosterFile")
+	}
+}

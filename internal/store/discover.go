@@ -131,7 +131,7 @@ func (s *Store) CollectionItems(ctx context.Context, scope, server, kind, collec
 		return media.Page{}, err
 	}
 	rows.Close()
-	items, err := loadItemsByKeysTx(ctx, tx, scope, server, kind, keys)
+	items, err := loadMetaCardsByKeysTx(ctx, tx, scope, server, kind, sections, keys)
 	if err != nil {
 		return media.Page{}, err
 	}
@@ -288,7 +288,7 @@ func (s *Store) CuratedHub(ctx context.Context, scope, server, hub string, seed 
 	for i, w := range win {
 		keys[i] = w.rk
 	}
-	items, err := loadItemsByKeysTx(ctx, tx, scope, server, "movie", keys)
+	items, err := loadItemsByKeysTx(ctx, tx, scope, server, "movie", sections, keys)
 	if err != nil {
 		return media.Page{}, err
 	}

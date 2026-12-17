@@ -266,6 +266,7 @@ type Item struct {
 	UserRating            float64     `json:"userRating,omitempty"`
 	ViewCount             int         `json:"viewCount,omitempty"`
 	ViewOffset            int64       `json:"viewOffset,omitempty"`
+	Progress              int         `json:"progress,omitempty"`
 	LastViewedAt          int64       `json:"lastViewedAt,omitempty"`
 	LeafCount             *FlexInt    `json:"leafCount,omitempty"`
 	ViewedLeafCount       *FlexInt    `json:"viewedLeafCount,omitempty"`
@@ -320,11 +321,15 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 	type plain Item
 	var wire struct {
 		*plain
-		Image []Artwork `json:"Image"`
+		Composite string    `json:"composite"`
+		Image     []Artwork `json:"Image"`
 	}
 	wire.plain = (*plain)(item)
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
+	}
+	if item.Thumb == "" && wire.Composite != "" {
+		item.Thumb = wire.Composite
 	}
 	if item.ClearLogo == "" {
 		for _, img := range wire.Image {
@@ -351,14 +356,16 @@ type JumpLetter struct {
 }
 
 type Page struct {
-	FocusKey string   `json:"focusKey,omitempty"`
-	Title    string   `json:"title,omitempty"`
-	Items    []Item   `json:"items"`
-	People   []Person `json:"people,omitempty"`
-	Start    int      `json:"start"`
-	Size     int      `json:"size"`
-	Total    *int     `json:"total,omitempty"`
-	Next     int      `json:"next,omitempty"`
+	FocusKey   string       `json:"focusKey,omitempty"`
+	Title      string       `json:"title,omitempty"`
+	Items      []Item       `json:"items"`
+	People     []Person     `json:"people,omitempty"`
+	Letters    []JumpLetter `json:"letters,omitempty"`
+	HasLetters bool         `json:"hasLetters,omitempty"`
+	Start      int          `json:"start"`
+	Size       int          `json:"size"`
+	Total      *int         `json:"total,omitempty"`
+	Next       int          `json:"next,omitempty"`
 }
 
 type Stream struct {

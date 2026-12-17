@@ -114,59 +114,82 @@ class TestSkinAudit(unittest.TestCase):
         for png in sorted(py_pngs):
             self.assertTrue((MEDIA_DIR / png).is_file(), f"Python references missing PNG: {png}")
 
-    def test_focusedlayout_zoom_never_clips_slot_bounds(self):
+    def test_layout_slots_never_clip_at_base_or_zoomed_scale(self):
         for name, tree in self._trees().items():
-            for fl in tree.getroot().iter("focusedlayout"):
-                sw = int(fl.attrib["width"])
-                sh = int(fl.attrib["height"])
-                for grp in fl.findall("control"):
-                    if grp.attrib.get("type") != "group":
-                        continue
-                    zoom_pct = 100.0
-                    cx, cy = sw / 2.0, sh / 2.0
-                    for anim in grp.findall("animation"):
-                        if anim.attrib.get("effect") == "zoom":
-                            end_val = float(anim.attrib.get("end", "100").split(",")[0])
-                            if end_val > zoom_pct:
-                                zoom_pct = end_val
-                                c = anim.attrib.get("center", "")
-                                if "," in c:
-                                    cx, cy = (float(v) for v in c.split(",")[:2])
-                    if zoom_pct <= 100.0:
-                        continue
-                    scale = zoom_pct / 100.0
-                    for child in grp.findall("control"):
-                        l = int_child(child, "left", 0)
-                        t = int_child(child, "top", 0)
-                        w = int_child(child, "width", 0)
-                        h = int_child(child, "height", 0)
+            for layout_tag in ("itemlayout", "focusedlayout"):
+                for fl in tree.getroot().iter(layout_tag):
+                    sw = int(fl.attrib["width"])
+                    sh = int(fl.attrib["height"])
+                    # 1. Base 100% scale: EVERY direct or grouped child (including glow/tab indicators) must fit [0..sw, 0..sh]
+                    def iter_leaf_controls(parent):
+                        for c in parent.findall("control"):
+                            if c.attrib.get("type") == "group":
+                                yield from iter_leaf_controls(c)
+                            else:
+                                yield c
+                    for leaf in iter_leaf_controls(fl):
+                        l = int_child(leaf, "left", 0)
+                        t = int_child(leaf, "top", 0)
+                        w = int_child(leaf, "width", 0)
+                        h = int_child(leaf, "height", 0)
                         if not w or not h:
                             continue
-                        # Drop shadows are soft ambient halos; check solid cards, rings, labels & borders strictly
-                        tex_el = child.find("texture")
-                        tex = (tex_el.text or "").strip() if tex_el is not None else ""
-                        if "shadow" in tex or "glow" in tex:
+                        tex_el = leaf.find("texture")
+                        tex = (tex_el.text or "").strip() if tex_el is not None else leaf.attrib.get("type", "")
+                        self.assertGreaterEqual(l, 0, f"{name} {layout_tag}({sw}x{sh}) {tex} negative left={l}")
+                        self.assertGreaterEqual(t, 0, f"{name} {layout_tag}({sw}x{sh}) {tex} negative top={t}")
+                        self.assertLessEqual(l + w, sw, f"{name} {layout_tag}({sw}x{sh}) {tex} right={l+w} > {sw}")
+                        self.assertLessEqual(t + h, sh, f"{name} {layout_tag}({sw}x{sh}) {tex} bottom={t+h} > {sh}")
+
+                    if layout_tag != "focusedlayout":
+                        continue
+                    for grp in fl.findall("control"):
+                        if grp.attrib.get("type") != "group":
                             continue
-                        x0 = cx + (l - cx) * scale
-                        x1 = cx + (l + w - cx) * scale
-                        y0 = cy + (t - cy) * scale
-                        y1 = cy + (t + h - cy) * scale
-                        self.assertGreaterEqual(
-                            x0, -0.5,
-                            f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} left clipped at zoom {zoom_pct}%: x0={x0:.1f}",
-                        )
-                        self.assertLessEqual(
-                            x1, sw + 0.5,
-                            f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} right clipped at zoom {zoom_pct}%: x1={x1:.1f} > {sw}",
-                        )
-                        self.assertGreaterEqual(
-                            y0, -0.5,
-                            f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} top clipped at zoom {zoom_pct}%: y0={y0:.1f}",
-                        )
-                        self.assertLessEqual(
-                            y1, sh + 0.5,
-                            f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} bottom clipped at zoom {zoom_pct}%: y1={y1:.1f} > {sh}",
-                        )
+                        zoom_pct = 100.0
+                        cx, cy = sw / 2.0, sh / 2.0
+                        for anim in grp.findall("animation"):
+                            if anim.attrib.get("effect") == "zoom":
+                                end_val = float(anim.attrib.get("end", "100").split(",")[0])
+                                if end_val > zoom_pct:
+                                    zoom_pct = end_val
+                                    c = anim.attrib.get("center", "")
+                                    if "," in c:
+                                        cx, cy = (float(v) for v in c.split(",")[:2])
+                        if zoom_pct <= 100.0:
+                            continue
+                        scale = zoom_pct / 100.0
+                        for child in grp.findall("control"):
+                            l = int_child(child, "left", 0)
+                            t = int_child(child, "top", 0)
+                            w = int_child(child, "width", 0)
+                            h = int_child(child, "height", 0)
+                            if not w or not h:
+                                continue
+                            tex_el = child.find("texture")
+                            tex = (tex_el.text or "").strip() if tex_el is not None else ""
+                            if "shadow" in tex or "glow" in tex:
+                                continue
+                            x0 = cx + (l - cx) * scale
+                            x1 = cx + (l + w - cx) * scale
+                            y0 = cy + (t - cy) * scale
+                            y1 = cy + (t + h - cy) * scale
+                            self.assertGreaterEqual(
+                                x0, -0.5,
+                                f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} left clipped at zoom {zoom_pct}%: x0={x0:.1f}",
+                            )
+                            self.assertLessEqual(
+                                x1, sw + 0.5,
+                                f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} right clipped at zoom {zoom_pct}%: x1={x1:.1f} > {sw}",
+                            )
+                            self.assertGreaterEqual(
+                                y0, -0.5,
+                                f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} top clipped at zoom {zoom_pct}%: y0={y0:.1f}",
+                            )
+                            self.assertLessEqual(
+                                y1, sh + 0.5,
+                                f"{name} focusedlayout({sw}x{sh}) child {tex or child.attrib.get('type')} bottom clipped at zoom {zoom_pct}%: y1={y1:.1f} > {sh}",
+                            )
 
     def test_unfocus_animations_not_blocked_by_hasfocus_condition(self):
         for name, tree in self._trees().items():
@@ -195,6 +218,47 @@ class TestSkinAudit(unittest.TestCase):
                     hits, [],
                     f"{name} uses mutually-exclusive Integer.IsEqual Conditional slides instead of cumulative Integer.IsGreater: {hits[:2]}",
                 )
+
+    def test_focus_glow_always_behind_artwork_and_hollow_borders_use_infill_false(self):
+        # 1. pb-focus-glow*.png has an opaque inner band covered by the card/poster:
+        #    - NEVER use it as <texturefocus> on a <control type="button">
+        #    - Inside <focusedlayout>, ALWAYS place it strictly before ListItem.Art(...)
+        # 2. Any 9-sliced hollow frame/halo (pb-focus-glow*, pb-shadow, pb-card-border*, pb-wall-frame)
+        #    MUST set infill="false" so center pixels never darken or paint over cards.
+        hollow_prefixes = ("pb-focus-glow", "pb-shadow", "pb-card-border", "pb-wall-frame")
+        for name, tree in self._trees().items():
+            for ctrl in tree.getroot().iter("control"):
+                cid = ctrl.attrib.get("id", "?")
+                for tag in ("texture", "texturefocus", "texturenofocus"):
+                    el = ctrl.find(tag)
+                    if el is None:
+                        continue
+                    tex = (el.text or "").strip()
+                    if tag in ("texturefocus", "texturenofocus") and tex.startswith("pb-focus-glow"):
+                        self.fail(f"{name} button id={cid} uses {tex} as {tag} (draws solid inner band over surface)")
+                    if el.attrib.get("border") and tex.startswith(hollow_prefixes):
+                        self.assertEqual(
+                            el.attrib.get("infill"), "false",
+                            f"{name} id={cid} {tag}={tex} with border must set infill='false'",
+                        )
+            for fl in tree.getroot().iter("focusedlayout"):
+                for grp in fl.findall("control"):
+                    if grp.attrib.get("type") != "group":
+                        continue
+                    glow_idx = None
+                    art_idx = None
+                    for idx, child in enumerate(grp.findall("control")):
+                        tex_el = child.find("texture")
+                        tex = (tex_el.text or "").strip() if tex_el is not None else ""
+                        if tex.startswith("pb-focus-glow"):
+                            glow_idx = idx
+                        elif "ListItem.Art(" in tex and art_idx is None:
+                            art_idx = idx
+                    if glow_idx is not None and art_idx is not None:
+                        self.assertLess(
+                            glow_idx, art_idx,
+                            f"{name} focusedlayout({fl.attrib.get('width')}x{fl.attrib.get('height')}) draws pb-focus-glow on top of artwork",
+                        )
 
     def test_monogram_initials_gated_on_empty_thumb(self):
         for name, tree in self._trees().items():

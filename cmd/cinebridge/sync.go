@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
@@ -30,58 +32,118 @@ type syncManager struct {
 	control       sync.Mutex
 	progressMu    *itemLocks
 	active        func(progress.Record) bool
-	state         string
-	credits       string
-	lists, items  int
+	state             string
+	credits           string
+	lists, items      int
+	percent           int
+	section           string
+	secDone, secTotal int
+	readySeq          uint64
+	readyChanged      chan struct{}
+}
+
+func (m *syncManager) notifyReadyLocked() {
+	m.readySeq++
+	if m.readyChanged != nil {
+		close(m.readyChanged)
+		m.readyChanged = nil
+	}
+}
+
+func (m *syncManager) readyChanLocked() (uint64, chan struct{}) {
+	if m.readyChanged == nil {
+		m.readyChanged = make(chan struct{})
+	}
+	return m.readySeq, m.readyChanged
 }
 
 type cachedSession struct {
+	dev   uint64
+	ino   uint64
 	mtime int64
+	ctime int64
 	size  int64
 	sess  session
 }
 
 var (
-	sessionCacheMu sync.RWMutex
-	sessionCache   = map[string]cachedSession{}
+	errCorruptSession = errors.New("corrupt session")
+	sessionCacheMu    sync.RWMutex
+	sessionCacheGen   uint64
+	sessionCache      = map[string]cachedSession{}
 )
 
+func sessionFileStamp(info os.FileInfo) (dev, ino uint64, mtime, ctime, size int64) {
+	mtime = info.ModTime().UnixNano()
+	size = info.Size()
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		dev = uint64(st.Dev)
+		ino = uint64(st.Ino)
+		ctime = st.Ctim.Sec*1e9 + st.Ctim.Nsec
+	}
+	return
+}
+
 func invalidateSessionCache(path string) {
+	clean := filepath.Clean(path)
 	sessionCacheMu.Lock()
-	delete(sessionCache, path)
+	sessionCacheGen++
+	delete(sessionCache, clean)
 	sessionCacheMu.Unlock()
 }
 
 func readSession(dir string) (session, error) {
-	path := filepath.Join(dir, "session.json")
+	path := filepath.Clean(filepath.Join(dir, "session.json"))
 	info, err := os.Stat(path)
 	if err != nil {
 		invalidateSessionCache(path)
 		return session{}, err
 	}
-	mtime := info.ModTime().UnixNano()
-	size := info.Size()
+	if info.IsDir() {
+		invalidateSessionCache(path)
+		return session{}, errors.New("session path is a directory")
+	}
+	dev, ino, mtime, ctime, size := sessionFileStamp(info)
 	sessionCacheMu.RLock()
 	cached, ok := sessionCache[path]
+	gen := sessionCacheGen
 	sessionCacheMu.RUnlock()
-	if ok && cached.mtime == mtime && cached.size == size {
+	if ok && cached.dev == dev && cached.ino == ino && cached.mtime == mtime && cached.ctime == ctime && cached.size == size {
 		return cached.sess, nil
 	}
 	var s session
-	b, e := os.ReadFile(path)
+	f, e := os.Open(path)
 	if e != nil {
 		invalidateSessionCache(path)
 		return s, e
 	}
+	fInfo, fErr := f.Stat()
+	b, readErr := io.ReadAll(f)
+	_ = f.Close()
+	if fErr != nil {
+		invalidateSessionCache(path)
+		return s, fErr
+	}
+	if fInfo.IsDir() {
+		invalidateSessionCache(path)
+		return s, errors.New("session path is a directory")
+	}
+	if readErr != nil {
+		invalidateSessionCache(path)
+		return s, readErr
+	}
 	if e = json.Unmarshal(b, &s); e != nil {
 		invalidateSessionCache(path)
-		return s, e
+		return s, fmt.Errorf("%w: %v", errCorruptSession, e)
 	}
+	dev, ino, mtime, ctime, size = sessionFileStamp(fInfo)
 	sessionCacheMu.Lock()
-	if len(sessionCache) >= 16 {
-		clear(sessionCache)
+	if sessionCacheGen == gen {
+		if len(sessionCache) >= 16 {
+			clear(sessionCache)
+		}
+		sessionCache[path] = cachedSession{dev: dev, ino: ino, mtime: mtime, ctime: ctime, size: size, sess: s}
 	}
-	sessionCache[path] = cachedSession{mtime: mtime, size: size, sess: s}
 	sessionCacheMu.Unlock()
 	return s, nil
 }
@@ -101,6 +163,7 @@ func (m *syncManager) stop() {
 	m.mu.Lock()
 	m.state = "idle"
 	m.credits = ""
+	m.notifyReadyLocked()
 	m.mu.Unlock()
 }
 func (m *syncManager) start(parent context.Context, s session) {
@@ -126,6 +189,10 @@ func (m *syncManager) start(parent context.Context, s session) {
 	m.state = "running"
 	m.credits = ""
 	m.lists, m.items = 0, 0
+	m.percent = 0
+	m.section = ""
+	m.secDone, m.secTotal = 0, 0
+	m.notifyReadyLocked()
 	m.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -134,6 +201,7 @@ func (m *syncManager) start(parent context.Context, s session) {
 		if err != nil {
 			m.mu.Lock()
 			m.state = "error"
+			m.notifyReadyLocked()
 			m.mu.Unlock()
 			return
 		}
@@ -194,7 +262,10 @@ func (m *syncManager) start(parent context.Context, s session) {
 		bootBackoff := 5 * time.Second
 		for ctx.Err() == nil {
 			m.mu.Lock()
-			m.state = "running"
+			if m.state != "running" {
+				m.state = "running"
+				m.notifyReadyLocked()
+			}
 			m.mu.Unlock()
 			var err error
 			if batch == nil || srv.ClientIdentifier == "" {
@@ -230,7 +301,27 @@ func (m *syncManager) start(parent context.Context, s session) {
 			}
 			var stats syncer.Stats
 			if err == nil {
-				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) { m.mu.Lock(); m.lists, m.items = v.Lists, v.Items; m.mu.Unlock() })
+				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) {
+					m.mu.Lock()
+					changed := m.items != v.Items || m.lists != v.Lists
+					m.lists, m.items = v.Lists, v.Items
+					if v.Percent > m.percent {
+						m.percent = v.Percent
+						changed = true
+					}
+					if v.Section != "" && v.Section != m.section {
+						m.section = v.Section
+						changed = true
+					}
+					if v.SectionsTotal > 0 && (m.secDone != v.SectionsDone || m.secTotal != v.SectionsTotal) {
+						m.secDone, m.secTotal = v.SectionsDone, v.SectionsTotal
+						changed = true
+					}
+					if changed {
+						m.notifyReadyLocked()
+					}
+					m.mu.Unlock()
+				})
 			}
 			m.mu.Lock()
 			creditsComplete := m.credits == "complete"
@@ -250,11 +341,18 @@ func (m *syncManager) start(parent context.Context, s session) {
 			}
 			m.mu.Lock()
 			m.lists, m.items = stats.Lists, stats.Items
+			if stats.Percent > m.percent {
+				m.percent = stats.Percent
+			}
+			if stats.SectionsTotal > 0 {
+				m.secDone, m.secTotal = stats.SectionsDone, stats.SectionsTotal
+			}
 			if err != nil {
 				m.state = "error"
 			} else {
 				m.state = "complete"
 			}
+			m.notifyReadyLocked()
 			m.mu.Unlock()
 			if batch == nil {
 				deadline = time.Now().Add(15 * time.Minute)
@@ -476,4 +574,102 @@ func (m *syncManager) syncRequest(ctx context.Context, dir string) any {
 		return map[string]string{"status": "sync_status", "state": "online"}
 	}
 	return m.status()
+}
+
+func (m *syncManager) wakeRetry(parent context.Context, dir string) {
+	s, err := readSession(dir)
+	if err != nil || s.Token == "" || s.Scope == "" || s.LastServer == "" {
+		return
+	}
+	m.mu.Lock()
+	ev := m.events
+	state := m.state
+	running := m.cancel != nil && m.scope == s.Scope && m.server == s.LastServer
+	if running && state == "error" {
+		m.state = "running"
+		m.notifyReadyLocked()
+	}
+	m.mu.Unlock()
+	if !running {
+		m.start(parent, s)
+		return
+	}
+	if state == "error" && ev != nil {
+		ev.add(media.LibraryEvent{Section: ""})
+	}
+}
+
+func (m *syncManager) readinessSnapshot(ctx context.Context, dir string) (map[string]any, chan struct{}) {
+	s, err := readSession(dir)
+	if err != nil || s.Token == "" || s.Scope == "" || s.LastServer == "" {
+		return map[string]any{"status": "ready"}, nil
+	}
+	// Subscribe to readyChanged BEFORE reading SQLite InitialSyncProgress so a
+	// concurrent section commit between the DB read and a subsequent wait never
+	// misses the wakeup broadcast.
+	m.mu.Lock()
+	state := m.state
+	pct := m.percent
+	section := m.section
+	items := m.items
+	seq, ch := m.readyChanLocked()
+	m.mu.Unlock()
+	done, total, onlineOnly, err := m.db.InitialSyncProgress(ctx, s.Scope, s.LastServer)
+	if err != nil {
+		return map[string]any{"status": "storage_error"}, nil
+	}
+	if onlineOnly || total == 0 || done >= total {
+		return map[string]any{"status": "ready"}, nil
+	}
+	if state == "error" {
+		return map[string]any{
+			"status": "prepare_error",
+			"phase":  "initial_sync",
+			"done":   done,
+			"total":  total,
+			"items":  items,
+		}, nil
+	}
+	if secPct := (done * 100) / total; secPct > pct {
+		pct = secPct
+	}
+	if pct > 99 {
+		pct = 99
+	}
+	return map[string]any{
+		"status":  "preparing",
+		"phase":   "initial_sync",
+		"percent": pct,
+		"section": section,
+		"done":    done,
+		"total":   total,
+		"items":   items,
+		"seq":     fmt.Sprintf("sync:%d:%d:%d", seq, done, total),
+	}, ch
+}
+
+func (m *syncManager) readiness(ctx context.Context, dir string) map[string]any {
+	rep, _ := m.readinessSnapshot(ctx, dir)
+	return rep
+}
+
+func (m *syncManager) readinessWait(ctx context.Context, dir string, args []string) map[string]any {
+	rep, ch := m.readinessSnapshot(ctx, dir)
+	if rep["status"] != "preparing" || ch == nil || len(args) < 2 || args[0] != "wait" || args[1] == "" || rep["seq"] != args[1] {
+		return rep
+	}
+	timer := time.NewTimer(300 * time.Millisecond)
+	select {
+	case <-ch:
+	case <-timer.C:
+	case <-ctx.Done():
+		timer.Stop()
+		return rep
+	}
+	timer.Stop()
+	if ctx.Err() != nil {
+		return rep
+	}
+	next, _ := m.readinessSnapshot(ctx, dir)
+	return next
 }
