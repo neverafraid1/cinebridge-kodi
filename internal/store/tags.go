@@ -757,10 +757,10 @@ func (s *Store) BackfillCreditNamesWithProgress(ctx context.Context, onProgress 
 	if err := s.backfillShortFTS(ctx, shortOnly, onProgress); err != nil {
 		return err
 	}
-	return s.backfillCreditNamesPinyin(ctx)
+	return s.backfillCreditNamesPinyin(ctx, onProgress)
 }
 
-func (s *Store) backfillCreditNamesPinyin(ctx context.Context) error {
+func (s *Store) backfillCreditNamesPinyin(ctx context.Context, onProgress ProgressFunc) error {
 	pyDone, err := s.metaGet(ctx, "credit_names_pinyin_v1")
 	if err != nil || pyDone == "1" {
 		return err
@@ -799,25 +799,40 @@ func (s *Store) backfillCreditNamesPinyin(ctx context.Context) error {
 	if len(updates) == 0 {
 		return s.metaSet(ctx, "credit_names_pinyin_v1", "1")
 	}
-	const chunk = 1000
-	for start := 0; start < len(updates); start += chunk {
-		if err = ctx.Err(); err != nil {
+	total := len(updates)
+	if onProgress != nil {
+		onProgress(Progress{Stage: "credit_index", Percent: 5, Done: 0, Total: total})
+	}
+	if _, err = s.db.ExecContext(ctx, `DROP TRIGGER IF EXISTS credit_names_au`); err != nil {
+		return err
+	}
+	restoreTrigger := func() error {
+		_, e := s.db.ExecContext(context.Background(), creditNamesTriggersSQL)
+		return e
+	}
+	const chunk = 2500
+	for start := 0; start < total; start += chunk {
+		if err = s.YieldBackground(ctx); err != nil {
+			_ = restoreTrigger()
 			return err
 		}
-		part := updates[start:min(start+chunk, len(updates))]
+		part := updates[start:min(start+chunk, total)]
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
+			_ = restoreTrigger()
 			return err
 		}
 		updStmt, err := tx.PrepareContext(ctx, `UPDATE credit_names SET tag_low=? WHERE id_seq=?`)
 		if err != nil {
 			tx.Rollback()
+			_ = restoreTrigger()
 			return err
 		}
 		delShort, err := tx.PrepareContext(ctx, `DELETE FROM credit_names_short_fts WHERE rowid=?`)
 		if err != nil {
 			updStmt.Close()
 			tx.Rollback()
+			_ = restoreTrigger()
 			return err
 		}
 		insShort, err := tx.PrepareContext(ctx, `INSERT INTO credit_names_short_fts(rowid, grams) VALUES(?, ?)`)
@@ -825,6 +840,7 @@ func (s *Store) backfillCreditNamesPinyin(ctx context.Context) error {
 			delShort.Close()
 			updStmt.Close()
 			tx.Rollback()
+			_ = restoreTrigger()
 			return err
 		}
 		for _, u := range part {
@@ -845,17 +861,37 @@ func (s *Store) backfillCreditNamesPinyin(ctx context.Context) error {
 		updStmt.Close()
 		if err != nil {
 			tx.Rollback()
+			_ = restoreTrigger()
 			return err
-		}
-		if start+chunk >= len(updates) {
-			if err = metaSetTx(ctx, tx, "credit_names_pinyin_v1", "1"); err != nil {
-				tx.Rollback()
-				return err
-			}
 		}
 		if err = tx.Commit(); err != nil {
+			_ = restoreTrigger()
 			return err
 		}
+		done := min(start+chunk, total)
+		if onProgress != nil {
+			onProgress(Progress{Stage: "credit_index", Percent: 5 + (done*80)/total, Done: done, Total: total})
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		_ = restoreTrigger()
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO credit_names_fts(credit_names_fts) VALUES('rebuild');`+creditNamesTriggersSQL); err != nil {
+		tx.Rollback()
+		_ = restoreTrigger()
+		return err
+	}
+	if err = metaSetTx(ctx, tx, "credit_names_pinyin_v1", "1"); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(Progress{Stage: "credit_index", Percent: 100, Done: total, Total: total})
 	}
 	return nil
 }

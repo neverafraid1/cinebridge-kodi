@@ -323,17 +323,17 @@ func (s *Store) SearchPeople(ctx context.Context, scope, server, term string, li
 	var rows *sql.Rows
 	if utf8.RuneCountInString(low) >= 3 {
 		phrase := `"` + strings.ReplaceAll(low, `"`, `""`) + `"`
-		rows, err = tx.QueryContext(ctx, `SELECT n.person, n.pid, n.tag_key, n.tag, n.thumb
+		rows, err = tx.QueryContext(ctx, `SELECT n.person, n.pid, n.tag_key, n.tag, n.thumb, n.tag_low
  FROM credit_names_fts f
  CROSS JOIN credit_names n ON n.id_seq=f.rowid
  WHERE credit_names_fts MATCH ? AND n.scope=? AND n.server=?
- LIMIT 2000`, phrase, scope, server)
+ LIMIT 1500`, phrase, scope, server)
 	} else if match := shortSearchMatch(low); match != "" {
-		rows, err = tx.QueryContext(ctx, `SELECT n.person, n.pid, n.tag_key, n.tag, n.thumb
+		rows, err = tx.QueryContext(ctx, `SELECT n.person, n.pid, n.tag_key, n.tag, n.thumb, n.tag_low
  FROM credit_names_short_fts f
  CROSS JOIN credit_names n ON n.id_seq=f.rowid
  WHERE credit_names_short_fts MATCH ? AND n.scope=? AND n.server=?
- LIMIT 2000`, match, scope, server)
+ LIMIT 1500`, match, scope, server)
 	}
 	if err != nil {
 		return nil, err
@@ -344,35 +344,36 @@ func (s *Store) SearchPeople(ctx context.Context, scope, server, term string, li
 		count  int
 		tier   int
 	}
-	rankTier := func(tag string) int {
-		pl := " " + personSearchLow(tag) + " "
-		if strings.EqualFold(tag, low) || strings.Contains(pl, " "+low+" ") {
+	rankTierFromLow := func(tag, tagLow string) int {
+		padded := " " + tagLow + " "
+		if strings.EqualFold(tag, low) || strings.Contains(padded, " "+low+" ") {
 			return 0
 		}
-		if strings.HasPrefix(strings.ToLower(tag), low) || strings.Contains(pl, " "+low) {
+		if strings.HasPrefix(strings.ToLower(tag), low) || strings.Contains(padded, " "+low) {
 			return 1
 		}
 		return 2
 	}
 	cands := make(map[string]*cand, 64)
-	var ids []string
+	var preRanked []*cand
 	if rows != nil {
 		for rows.Next() {
-			var id, tagKey, tag, thumb string
+			var id, tagKey, tag, thumb, tagLow string
 			var pid int64
-			if err = rows.Scan(&id, &pid, &tagKey, &tag, &thumb); err != nil {
+			if err = rows.Scan(&id, &pid, &tagKey, &tag, &thumb, &tagLow); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			if _, ok := cands[id]; ok {
 				continue
 			}
-			cands[id] = &cand{
+			c := &cand{
 				id:     id,
 				person: media.Person{ID: media.FlexInt64(pid), TagKey: tagKey, Tag: tag, Thumb: thumb},
-				tier:   rankTier(tag),
+				tier:   rankTierFromLow(tag, tagLow),
 			}
-			ids = append(ids, id)
+			cands[id] = c
+			preRanked = append(preRanked, c)
 		}
 		if err = rows.Err(); err != nil {
 			rows.Close()
@@ -381,115 +382,137 @@ func (s *Store) SearchPeople(ctx context.Context, scope, server, term string, li
 		rows.Close()
 	}
 	secPH := strings.TrimSuffix(strings.Repeat("?,", len(sections)), ",")
-	if len(ids) > 0 {
-		const chunk = 400
-		for start := 0; start < len(ids); start += chunk {
-			part := ids[start:min(start+chunk, len(ids))]
-			idPH := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
-			args := make([]any, 0, 4+len(part)+len(sections))
-			args = append(args, scope, server)
-			for _, id := range part {
-				args = append(args, id)
+	if len(preRanked) > 0 {
+		// Pre-sort by match tier (exact token -> prefix -> substring) and shorter
+		// name BEFORE joining credit_people x credit_items so large 200k-credit
+		// libraries only count works for the top candidates instead of 2,000 rows.
+		sort.Slice(preRanked, func(i, j int) bool {
+			if preRanked[i].tier != preRanked[j].tier {
+				return preRanked[i].tier < preRanked[j].tier
 			}
-			args = append(args, scope, server)
-			for _, sec := range sections {
-				args = append(args, sec)
+			if len(preRanked[i].person.Tag) != len(preRanked[j].person.Tag) {
+				return len(preRanked[i].person.Tag) < len(preRanked[j].person.Tag)
 			}
-			crows, err := tx.QueryContext(ctx, fmt.Sprintf(`WITH pw AS (
- SELECT DISTINCT p.person, ci.work
+			return preRanked[i].person.Tag < preRanked[j].person.Tag
+		})
+		maxEval := max(limit*4, 48)
+		if len(preRanked) > maxEval {
+			preRanked = preRanked[:maxEval]
+		}
+		idPH := strings.TrimSuffix(strings.Repeat("?,", len(preRanked)), ",")
+		args := make([]any, 0, 4+len(preRanked)+len(sections))
+		args = append(args, scope, server)
+		for _, c := range preRanked {
+			args = append(args, c.id)
+		}
+		args = append(args, scope, server)
+		for _, sec := range sections {
+			args = append(args, sec)
+		}
+		crows, err := tx.QueryContext(ctx, fmt.Sprintf(`WITH pw AS (
+ SELECT p.person, ci.work
  FROM credit_people p
- CROSS JOIN credit_items ci ON ci.scope=p.scope AND ci.server=p.server AND ci.digest=p.digest
+ CROSS JOIN credit_items ci INDEXED BY credits_by_cast
+   ON ci.scope=p.scope AND ci.server=p.server AND ci.digest=p.digest
  WHERE p.scope=? AND p.server=? AND p.person IN (%s)
+ GROUP BY p.person, ci.work
 )
 SELECT pw.person, COUNT(DISTINCT m.rating_key)
 FROM pw
 CROSS JOIN item_meta m ON m.scope=? AND m.server=? AND m.rating_key=pw.work
 WHERE m.section IN (%s)
 GROUP BY pw.person`, idPH, secPH), args...)
-			if err != nil {
-				return nil, err
-			}
-			for crows.Next() {
-				var id string
-				var cnt int
-				if err = crows.Scan(&id, &cnt); err != nil {
-					crows.Close()
-					return nil, err
-				}
-				if c, ok := cands[id]; ok {
-					c.count = cnt
-				}
-			}
-			if err = crows.Err(); err != nil {
+		if err != nil {
+			return nil, err
+		}
+		for crows.Next() {
+			var id string
+			var cnt int
+			if err = crows.Scan(&id, &cnt); err != nil {
 				crows.Close()
 				return nil, err
 			}
+			if c, ok := cands[id]; ok {
+				c.count = cnt
+			}
+		}
+		if err = crows.Err(); err != nil {
 			crows.Close()
+			return nil, err
 		}
+		crows.Close()
 	} else {
-		// Cold-sync fallback before SyncCredits runs: search indexed directors/actors in item_tags.
-		tArgs := make([]any, 0, 3+len(sections))
-		tArgs = append(tArgs, scope, server)
-		for _, sec := range sections {
-			tArgs = append(tArgs, sec)
+		// Only run cold-sync item_tags fallback when credit_names has not yet been
+		// populated for this server; otherwise 0 FTS hits genuinely means 0 matches!
+		var hasCredits int
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credit_names WHERE scope=? AND server=? LIMIT 1)`, scope, server).Scan(&hasCredits); err != nil {
+			return nil, err
 		}
-		tArgs = append(tArgs, low)
-		trows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT tag, COUNT(DISTINCT rating_key)
+		if hasCredits == 0 {
+			tArgs := make([]any, 0, 3+len(sections))
+			tArgs = append(tArgs, scope, server)
+			for _, sec := range sections {
+				tArgs = append(tArgs, sec)
+			}
+			tArgs = append(tArgs, low)
+			trows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT tag, COUNT(DISTINCT rating_key)
  FROM item_tags
  WHERE scope=? AND server=? AND kind IN ('movie','show') AND section IN (%s)
  AND tag_type IN ('director','actor') AND instr(lower(tag),?)>0
  GROUP BY tag LIMIT 200`, secPH), tArgs...)
-		if err != nil {
-			return nil, err
-		}
-		for trows.Next() {
-			var tag string
-			var cnt int
-			if err = trows.Scan(&tag, &cnt); err != nil {
+			if err != nil {
+				return nil, err
+			}
+			for trows.Next() {
+				var tag string
+				var cnt int
+				if err = trows.Scan(&tag, &cnt); err != nil {
+					trows.Close()
+					return nil, err
+				}
+				p := media.Person{Tag: tag}
+				id := p.Identity()
+				cands[id] = &cand{id: id, person: p, count: cnt, tier: rankTierFromLow(tag, personSearchLow(tag))}
+			}
+			if err = trows.Err(); err != nil {
 				trows.Close()
 				return nil, err
 			}
-			p := media.Person{Tag: tag}
-			id := p.Identity()
-			cands[id] = &cand{id: id, person: p, count: cnt, tier: rankTier(tag)}
-		}
-		if err = trows.Err(); err != nil {
 			trows.Close()
-			return nil, err
-		}
-		trows.Close()
-		if len(cands) == 0 {
-			pArgs := make([]any, 0, 2+len(sections))
-			pArgs = append(pArgs, scope, server)
-			for _, sec := range sections {
-				pArgs = append(pArgs, sec)
-			}
-			prows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT tag, COUNT(DISTINCT rating_key)
+			if len(cands) == 0 {
+				pArgs := make([]any, 0, 2+len(sections))
+				pArgs = append(pArgs, scope, server)
+				for _, sec := range sections {
+					pArgs = append(pArgs, sec)
+				}
+				prows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT tag, COUNT(DISTINCT rating_key)
  FROM item_tags
  WHERE scope=? AND server=? AND kind IN ('movie','show') AND section IN (%s)
  AND tag_type IN ('director','actor')
  GROUP BY tag`, secPH), pArgs...)
-			if err != nil {
-				return nil, err
-			}
-			for prows.Next() {
-				var tag string
-				var cnt int
-				if err = prows.Scan(&tag, &cnt); err != nil {
+				if err != nil {
+					return nil, err
+				}
+				for prows.Next() {
+					var tag string
+					var cnt int
+					if err = prows.Scan(&tag, &cnt); err != nil {
+						prows.Close()
+						return nil, err
+					}
+					pLow := personSearchLow(tag)
+					if strings.Contains(pLow, low) {
+						p := media.Person{Tag: tag}
+						id := p.Identity()
+						cands[id] = &cand{id: id, person: p, count: cnt, tier: rankTierFromLow(tag, pLow)}
+					}
+				}
+				if err = prows.Err(); err != nil {
 					prows.Close()
 					return nil, err
 				}
-				if strings.Contains(personSearchLow(tag), low) {
-					p := media.Person{Tag: tag}
-					id := p.Identity()
-					cands[id] = &cand{id: id, person: p, count: cnt, tier: rankTier(tag)}
-				}
-			}
-			if err = prows.Err(); err != nil {
 				prows.Close()
-				return nil, err
 			}
-			prows.Close()
 		}
 	}
 	ranked := make([]*cand, 0, len(cands))
