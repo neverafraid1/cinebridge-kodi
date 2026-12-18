@@ -27,6 +27,7 @@ from presentation import (
 CONTINUE, RECENT, TOP_UNWATCHED = 110, 120, 130
 WALL = 200
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
+SEARCH_RESULTS = 420
 DETAIL_ACTION_BTNS = ("301", "305", "311", "306", "307", "303", "308", "309", "304")
 MAX_CAST_ITEMS = 60
 
@@ -817,6 +818,10 @@ class DetailController:
             row = w.selected(control)
         elif w.screen == "wall" and control == WALL:
             row = w.selected(WALL)
+        elif w.screen == "search" and control == SEARCH_RESULTS:
+            row = w.selected(SEARCH_RESULTS)
+            if row:
+                w.search_view.remember_current_query()
         elif w.screen == "detail":
             if control in (EPISODES, COLLECTION, RELATED):
                 row = w.selected(control)

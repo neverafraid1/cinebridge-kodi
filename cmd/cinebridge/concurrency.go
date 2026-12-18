@@ -88,11 +88,12 @@ func (g *itemLocks) acquire(ctx context.Context, key mediaKey) (func(), error) {
 	return nil, ctx.Err()
 }
 
-// Keep headroom for the playback monitor and fast local SQLite reads when
-// upstream HTTP enrichment or startup hubs run concurrently.
+// Keep headroom for the playback monitor, fast local SQLite reads, and
+// interactive navigation while isolating background detail enrichment.
 type limits struct {
 	normal   chan struct{}
 	local    chan struct{}
+	enrich   chan struct{}
 	playback chan struct{}
 	events   chan struct{}
 }
@@ -100,7 +101,8 @@ type limits struct {
 func newLimits() limits {
 	return limits{
 		normal:   make(chan struct{}, 4),
-		local:    make(chan struct{}, 6),
+		local:    make(chan struct{}, 8),
+		enrich:   make(chan struct{}, 2),
 		playback: make(chan struct{}, 1),
 		events:   make(chan struct{}, 1),
 	}
@@ -111,7 +113,9 @@ func (l limits) poolFor(action string) chan struct{} {
 		return l.events
 	case "play_prepare":
 		return l.playback
-	case "detail_local", "shelf", "letters", "sync_status", "ready_status":
+	case "detail_enrich", "avatar":
+		return l.enrich
+	case "detail_local", "shelf", "letters", "hub", "home_shelves", "collections", "genres", "sync_status", "ready_status":
 		return l.local
 	default:
 		return l.normal
@@ -133,7 +137,7 @@ func (l limits) admitWait(ctx context.Context, action string, wait time.Duration
 	if release := l.admit(action); release != nil {
 		return release
 	}
-	if wait <= 0 || action == "play_event" || action == "play_prepare" {
+	if wait <= 0 || action == "play_prepare" {
 		return nil
 	}
 	pool := l.poolFor(action)
@@ -146,6 +150,132 @@ func (l limits) admitWait(ctx context.Context, action string, wait time.Duration
 		return nil
 	case <-ctx.Done():
 		return nil
+	}
+}
+
+// priorityGate makes background library sync, credit indexing, pruning, and
+// poster disk caching yield cleanly to active video playback and foreground UI
+// requests without polling loops.
+type priorityGate struct {
+	mu          sync.Mutex
+	fgInFlight  int
+	lastFgAt    time.Time
+	playing     bool
+	initialSync bool
+	changed     chan struct{}
+	grace       time.Duration
+}
+
+func newPriorityGate(grace time.Duration) *priorityGate {
+	return &priorityGate{
+		changed: make(chan struct{}),
+		grace:   grace,
+	}
+}
+
+func (g *priorityGate) notifyLocked() {
+	close(g.changed)
+	g.changed = make(chan struct{})
+}
+
+func isForegroundAction(action string) bool {
+	switch action {
+	case "poster_mode", "ready_status", "sync_status", "detail_enrich", "avatar", "serve", "play_abort":
+		return false
+	default:
+		return true
+	}
+}
+
+func (g *priorityGate) enterForeground() func() {
+	if g == nil {
+		return func() {}
+	}
+	g.mu.Lock()
+	g.fgInFlight++
+	g.notifyLocked()
+	g.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			if g.fgInFlight > 0 {
+				g.fgInFlight--
+			}
+			g.lastFgAt = time.Now()
+			g.notifyLocked()
+			g.mu.Unlock()
+		})
+	}
+}
+
+func (g *priorityGate) setPlaying(active bool) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.playing != active {
+		g.playing = active
+		g.notifyLocked()
+	}
+	g.mu.Unlock()
+}
+
+func (g *priorityGate) setInitialSync(active bool) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.initialSync != active {
+		g.initialSync = active
+		g.notifyLocked()
+	}
+	g.mu.Unlock()
+}
+
+func (g *priorityGate) waitBackground(ctx context.Context) error {
+	if g == nil {
+		return ctx.Err()
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.mu.Lock()
+		if g.initialSync {
+			g.mu.Unlock()
+			return nil
+		}
+		busy := g.playing || g.fgInFlight > 0
+		var waitGrace time.Duration
+		if !busy && !g.lastFgAt.IsZero() && g.grace > 0 {
+			if elapsed := time.Since(g.lastFgAt); elapsed < g.grace {
+				waitGrace = g.grace - elapsed
+			}
+		}
+		ch := g.changed
+		g.mu.Unlock()
+
+		if !busy && waitGrace <= 0 {
+			return nil
+		}
+		if busy {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ch:
+			}
+			continue
+		}
+		timer := time.NewTimer(waitGrace)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 }
 

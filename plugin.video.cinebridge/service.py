@@ -66,17 +66,18 @@ class PlaybackMonitor(xbmc.Player):
                 if self.abandon.is_set() or not self.pending:
                     return
                 session, state, position, sequence = self.pending.popleft()
-            max_attempts = 3 if state == "stopped" else (2 if state == "paused" else 1)
+            max_attempts = 4 if state == "stopped" else (2 if state == "paused" else 1)
             cancel_ev = self.abandon if state == "stopped" else self.flush_now
+            call_timeout = 2.5 if (state == "stopped" and self.closing) else 15
             result = None
             last_err = None
             for attempt in range(max_attempts):
                 if cancel_ev.is_set():
                     break
                 try:
-                    result = bridge.call("play_event", session, state, position, sequence, timeout=5, cancel=cancel_ev)
+                    result = bridge.call("play_event", session, state, position, sequence, timeout=call_timeout, cancel=cancel_ev)
                     st = result.get("status") if isinstance(result, dict) else None
-                    retryable_status = st == "overloaded" or (state == "stopped" and st == "storage_error")
+                    retryable_status = st == "overloaded" or (state in ("paused", "stopped") and st == "storage_error")
                     if not retryable_status or attempt + 1 >= max_attempts:
                         last_err = None
                         break
@@ -86,7 +87,7 @@ class PlaybackMonitor(xbmc.Player):
                     result = None
                     if attempt + 1 >= max_attempts:
                         break
-                if cancel_ev.wait(0.05 * (attempt + 1)):
+                if cancel_ev.wait(0.08 * (attempt + 1)):
                     break
             if last_err is not None:
                 if not self.abandon.is_set() and not (state != "stopped" and self.flush_now.is_set()):
@@ -117,11 +118,15 @@ class PlaybackMonitor(xbmc.Player):
                         }))
                     except (RuntimeError, TypeError, ValueError) as err:
                         _log(f"notify play_sync failed: {err}")
+            if status == "storage_error" and state != "stopped":
+                _log(f"transient storage_error during {state} #{sequence}; suppressed on-screen toast")
+                continue
             if not self.abandon.is_set() and notified != session:
                 if status == "conflict":
                     xbmc.executebuiltin("Notification(CineBridge," + tr("观看进度存在冲突，已保留本机记录") + ")")
                     notified = session
-                elif status == "storage_error":
+                elif status == "storage_error" and state == "stopped":
+                    _log(f"terminal play_event storage_error after {max_attempts} attempts (#{sequence})")
                     xbmc.executebuiltin("Notification(CineBridge," + tr("本机存储读写失败。") + ")")
                     notified = session
 

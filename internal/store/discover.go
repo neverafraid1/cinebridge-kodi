@@ -342,6 +342,17 @@ func (s *Store) SearchPeople(ctx context.Context, scope, server, term string, li
 		id     string
 		person media.Person
 		count  int
+		tier   int
+	}
+	rankTier := func(tag string) int {
+		pl := " " + personSearchLow(tag) + " "
+		if strings.EqualFold(tag, low) || strings.Contains(pl, " "+low+" ") {
+			return 0
+		}
+		if strings.HasPrefix(strings.ToLower(tag), low) || strings.Contains(pl, " "+low) {
+			return 1
+		}
+		return 2
 	}
 	cands := make(map[string]*cand, 64)
 	var ids []string
@@ -359,6 +370,7 @@ func (s *Store) SearchPeople(ctx context.Context, scope, server, term string, li
 			cands[id] = &cand{
 				id:     id,
 				person: media.Person{ID: media.FlexInt64(pid), TagKey: tagKey, Tag: tag, Thumb: thumb},
+				tier:   rankTier(tag),
 			}
 			ids = append(ids, id)
 		}
@@ -439,13 +451,46 @@ GROUP BY pw.person`, idPH, secPH), args...)
 			}
 			p := media.Person{Tag: tag}
 			id := p.Identity()
-			cands[id] = &cand{id: id, person: p, count: cnt}
+			cands[id] = &cand{id: id, person: p, count: cnt, tier: rankTier(tag)}
 		}
 		if err = trows.Err(); err != nil {
 			trows.Close()
 			return nil, err
 		}
 		trows.Close()
+		if len(cands) == 0 {
+			pArgs := make([]any, 0, 2+len(sections))
+			pArgs = append(pArgs, scope, server)
+			for _, sec := range sections {
+				pArgs = append(pArgs, sec)
+			}
+			prows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT tag, COUNT(DISTINCT rating_key)
+ FROM item_tags
+ WHERE scope=? AND server=? AND kind IN ('movie','show') AND section IN (%s)
+ AND tag_type IN ('director','actor')
+ GROUP BY tag`, secPH), pArgs...)
+			if err != nil {
+				return nil, err
+			}
+			for prows.Next() {
+				var tag string
+				var cnt int
+				if err = prows.Scan(&tag, &cnt); err != nil {
+					prows.Close()
+					return nil, err
+				}
+				if strings.Contains(personSearchLow(tag), low) {
+					p := media.Person{Tag: tag}
+					id := p.Identity()
+					cands[id] = &cand{id: id, person: p, count: cnt, tier: rankTier(tag)}
+				}
+			}
+			if err = prows.Err(); err != nil {
+				prows.Close()
+				return nil, err
+			}
+			prows.Close()
+		}
 	}
 	ranked := make([]*cand, 0, len(cands))
 	for _, c := range cands {
@@ -454,6 +499,9 @@ GROUP BY pw.person`, idPH, secPH), args...)
 		}
 	}
 	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].tier != ranked[j].tier {
+			return ranked[i].tier < ranked[j].tier
+		}
 		if ranked[i].count != ranked[j].count {
 			return ranked[i].count > ranked[j].count
 		}

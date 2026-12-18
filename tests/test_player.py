@@ -601,4 +601,71 @@ class TestServiceEnvironment(unittest.TestCase):
         self.assertEqual(builtins, ["RunScript(plugin.video.cinebridge, startup)"])
         self.assertEqual(props.get("CineBridge.StartupHandled"), "1")
 
+    def test_transient_playing_storage_error_silent_and_terminal_stopped_notifies_only_after_retries(self):
+        notifications = []
+        calls = []
+        stop_fail_budget = [2]  # First stopped succeeds on attempt 3 -> silent; second session fails all 4 -> notifies!
+
+        def fake_call(action, session, state, position, sequence, **kwargs):
+            calls.append((session, state, sequence))
+            if state in ("playing", "paused"):
+                return {"status": "storage_error"}
+            if stop_fail_budget[0] > 0:
+                stop_fail_budget[0] -= 1
+                return {"status": "storage_error"}
+            if session.startswith("b"):
+                return {"status": "storage_error"}
+            return {"status": "ok"}
+
+        class Player:
+            file = "http://127.0.0.1/play/" + "a" * 32
+            def getPlayingFile(self): return self.file
+            def isPlaying(self): return True
+            def getTime(self): return 30.0
+            def getTotalTime(self): return 120.0
+
+        window = types.SimpleNamespace(getProperty=lambda _: "", setProperty=lambda *a: None, clearProperty=lambda _: None)
+        modules = {
+            "xbmcgui": types.SimpleNamespace(Window=lambda _: window),
+            "xbmc": types.SimpleNamespace(
+                Player=Player,
+                executebuiltin=lambda cmd: notifications.append(cmd),
+                log=lambda *a, **k: None,
+                LOGWARNING=3,
+            ),
+            "xbmcaddon": types.SimpleNamespace(),
+            "xbmcvfs": types.SimpleNamespace(),
+            "i18n": types.SimpleNamespace(tr=str),
+            "bridge": types.SimpleNamespace(call=fake_call, redact_sensitive=str),
+        }
+        with patch.dict(sys.modules, modules):
+            path = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge" / "service.py"
+            spec = importlib.util.spec_from_file_location("tiered_storage_error_service", path)
+            service = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(service)
+            player = service.PlaybackMonitor()
+            try:
+                # Session A: playing & paused get storage_error -> ZERO intrusive toast!
+                # stopped fails twice with storage_error then succeeds on attempt 3 -> ZERO toast!
+                player.onAVStarted()
+                player.onPlayBackResumed()
+                player.onPlayBackPaused()
+                player.onPlayBackStopped()
+
+                # Session B: persistent storage failure across all 4 terminal stopped attempts -> 1 toast!
+                player.file = "http://127.0.0.1/play/" + "b" * 32
+                player.onAVStarted()
+                player.onPlayBackStopped()
+            finally:
+                player.close()
+
+        # Paused retried twice on Session A, stopped retried 3 times on Session A and 4 times on Session B.
+        a_paused = [c for c in calls if c[0].startswith("a") and c[1] == "paused"]
+        a_stopped = [c for c in calls if c[0].startswith("a") and c[1] == "stopped"]
+        b_stopped = [c for c in calls if c[0].startswith("b") and c[1] == "stopped"]
+        self.assertEqual(len(a_paused), 2)
+        self.assertEqual(len(a_stopped), 3)
+        self.assertEqual(len(b_stopped), 4)
+        self.assertEqual(notifications, ["Notification(CineBridge,本机存储读写失败。)"])
+
 if __name__ == "__main__": unittest.main()

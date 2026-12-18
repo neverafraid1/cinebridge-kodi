@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/pinyin"
 )
 
 type mediaDimLight struct {
@@ -51,6 +52,7 @@ type stagedItem struct {
 	titleSort    string
 	titleLow     string
 	origTitleLow string
+	pinyinLow    string
 	initial      string
 	thumb        string
 	art          string
@@ -161,6 +163,29 @@ func bestScalarRating(audience, critic float64) float64 {
 	return best
 }
 
+func titlePinyinLow(title, origTitle string) string {
+	p1 := pinyin.SearchTokens(title)
+	if origTitle == "" || origTitle == title {
+		return p1
+	}
+	p2 := pinyin.SearchTokens(origTitle)
+	if p2 == "" {
+		return p1
+	}
+	if p1 == "" {
+		return p2
+	}
+	return p1 + " " + p2
+}
+
+func personSearchLow(tag string) string {
+	low := strings.ToLower(tag)
+	if py := pinyin.SearchTokens(tag); py != "" {
+		return low + " " + py
+	}
+	return low
+}
+
 func stageFromMediaItem(kind string, pos int, it *media.Item) stagedItem {
 	sortTitle := it.TitleSort
 	if sortTitle == "" {
@@ -182,6 +207,7 @@ func stageFromMediaItem(kind string, pos int, it *media.Item) stagedItem {
 		titleSort:    sortTitle,
 		titleLow:     strings.ToLower(it.Title),
 		origTitleLow: strings.ToLower(it.OriginalTitle),
+		pinyinLow:    titlePinyinLow(it.Title, it.OriginalTitle),
 		initial:      sortInitial(sortTitle),
 		thumb:        it.Thumb,
 		art:          it.Art,
@@ -241,6 +267,7 @@ func stageFromLight(kind string, pos int, rk string, it *indexItemLight) stagedI
 		titleSort:    sortTitle,
 		titleLow:     strings.ToLower(it.Title),
 		origTitleLow: strings.ToLower(it.OriginalTitle),
+		pinyinLow:    titlePinyinLow(it.Title, it.OriginalTitle),
 		initial:      sortInitial(sortTitle),
 		thumb:        it.Thumb,
 		art:          it.Art,
@@ -515,7 +542,7 @@ func indexListTx(ctx context.Context, tx *sql.Tx, l List, generation string, sta
 	}
 
 	insMeta, err := tx.PrepareContext(ctx,
-		`INSERT OR REPLACE INTO item_meta(scope,server,kind,key,section,position,rating_key,title,title_sort,title_low,orig_title_low,initial,thumb,art,clear_logo,year,rating,added_at,watched,in_progress,progress,is_uhd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT OR REPLACE INTO item_meta(scope,server,kind,key,section,position,rating_key,title,title_sort,title_low,orig_title_low,pinyin_low,initial,thumb,art,clear_logo,year,rating,added_at,watched,in_progress,progress,is_uhd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	)
 	if err != nil {
 		return err
@@ -534,7 +561,7 @@ func indexListTx(ctx context.Context, tx *sql.Tx, l List, generation string, sta
 		st := &batch[i]
 		if _, err = insMeta.ExecContext(ctx,
 			l.Scope, l.Server, l.Kind, l.Key, sec, st.pos, st.ratingKey,
-			st.title, st.titleSort, st.titleLow, st.origTitleLow, st.initial, st.thumb, st.art, st.clearLogo,
+			st.title, st.titleSort, st.titleLow, st.origTitleLow, st.pinyinLow, st.initial, st.thumb, st.art, st.clearLogo,
 			st.year, st.rating, st.addedAt, st.watched, st.inProgress, st.progress, st.isUHD,
 		); err != nil {
 			return err
@@ -727,7 +754,110 @@ func (s *Store) BackfillCreditNamesWithProgress(ctx context.Context, onProgress 
 			}
 		}
 	}
-	return s.backfillShortFTS(ctx, shortOnly, onProgress)
+	if err := s.backfillShortFTS(ctx, shortOnly, onProgress); err != nil {
+		return err
+	}
+	return s.backfillCreditNamesPinyin(ctx)
+}
+
+func (s *Store) backfillCreditNamesPinyin(ctx context.Context) error {
+	pyDone, err := s.metaGet(ctx, "credit_names_pinyin_v1")
+	if err != nil || pyDone == "1" {
+		return err
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT id_seq, tag, tag_low FROM credit_names`)
+	if err != nil {
+		return err
+	}
+	type updRow struct {
+		id     int64
+		newLow string
+		grams  string
+	}
+	var updates []updRow
+	for rows.Next() {
+		var id int64
+		var tag, oldLow string
+		if err = rows.Scan(&id, &tag, &oldLow); err != nil {
+			rows.Close()
+			return err
+		}
+		wantLow := personSearchLow(tag)
+		if wantLow != oldLow {
+			updates = append(updates, updRow{
+				id:     id,
+				newLow: wantLow,
+				grams:  shortSearchGrams(wantLow),
+			})
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(updates) == 0 {
+		return s.metaSet(ctx, "credit_names_pinyin_v1", "1")
+	}
+	const chunk = 1000
+	for start := 0; start < len(updates); start += chunk {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		part := updates[start:min(start+chunk, len(updates))]
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		updStmt, err := tx.PrepareContext(ctx, `UPDATE credit_names SET tag_low=? WHERE id_seq=?`)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		delShort, err := tx.PrepareContext(ctx, `DELETE FROM credit_names_short_fts WHERE rowid=?`)
+		if err != nil {
+			updStmt.Close()
+			tx.Rollback()
+			return err
+		}
+		insShort, err := tx.PrepareContext(ctx, `INSERT INTO credit_names_short_fts(rowid, grams) VALUES(?, ?)`)
+		if err != nil {
+			delShort.Close()
+			updStmt.Close()
+			tx.Rollback()
+			return err
+		}
+		for _, u := range part {
+			if _, err = updStmt.ExecContext(ctx, u.newLow, u.id); err != nil {
+				break
+			}
+			if _, err = delShort.ExecContext(ctx, u.id); err != nil {
+				break
+			}
+			if u.grams != "" {
+				if _, err = insShort.ExecContext(ctx, u.id, u.grams); err != nil {
+					break
+				}
+			}
+		}
+		insShort.Close()
+		delShort.Close()
+		updStmt.Close()
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if start+chunk >= len(updates) {
+			if err = metaSetTx(ctx, tx, "credit_names_pinyin_v1", "1"); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) backfillCreditNamesTable(ctx context.Context, onProgress ProgressFunc) error {
@@ -789,7 +919,7 @@ func (s *Store) backfillCreditNamesTable(ctx context.Context, onProgress Progres
 				}
 				people[k] = personVal{
 					tag:    p.Tag,
-					tagLow: strings.ToLower(p.Tag),
+					tagLow: personSearchLow(p.Tag),
 					pid:    int64(p.ID),
 					tagKey: p.TagKey,
 					thumb:  p.Thumb,
@@ -803,7 +933,7 @@ func (s *Store) backfillCreditNamesTable(ctx context.Context, onProgress Progres
 	}
 	rows.Close()
 	if len(people) == 0 {
-		return s.metaSet(ctx, "credit_names_backfilled", "1", "short_fts_cursor", "0", "short_fts_target", "0")
+		return s.metaSet(ctx, "credit_names_backfilled", "1", "credit_names_pinyin_v1", "1", "short_fts_cursor", "0", "short_fts_target", "0")
 	}
 
 	type personRow struct {
@@ -896,6 +1026,9 @@ func (s *Store) backfillCreditNamesTable(ctx context.Context, onProgress Progres
 		return err
 	}
 	if err = metaSetTx(ctx, tx, "credit_names_backfilled", "1"); err != nil {
+		return err
+	}
+	if err = metaSetTx(ctx, tx, "credit_names_pinyin_v1", "1"); err != nil {
 		return err
 	}
 	if err = metaSetTx(ctx, tx, "short_fts_cursor", strconv.FormatInt(prevMax, 10)); err != nil {

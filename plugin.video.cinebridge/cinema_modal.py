@@ -1,15 +1,14 @@
 """Modal popovers, filter/sort menus, context actions, and settings controllers for Cinema."""
 import xbmcaddon
-import xbmcgui
 
 from i18n import tr
-import prefs
 from presentation import media_info_sheet
 
 
-LIBRARIES, MODAL, MODAL_SCROLL, CONTINUE, RECENT, TOP_UNWATCHED = 100, 102, 104, 110, 120, 130
+MODAL, MODAL_SCROLL, CONTINUE, RECENT, TOP_UNWATCHED = 102, 104, 110, 120, 130
 WALL, JUMP, SCRUB, WALL_MODES, PEOPLE = 200, 204, 205, 206, 208
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
+SEARCH_RESULTS = 420
 WALL_DENSITIES = (6, 7, 8, 9, 10)
 
 
@@ -123,68 +122,6 @@ class ModalController:
         w.bind(MODAL, [])
         if refocus and ret:
             w.focus_on(ret)
-
-    def open_search_popover(self):
-        w = self.win
-        recents = prefs.recent_searches()
-        items = [
-            {"label": tr("输入搜索词…"), "sub": tr("搜索片名或演员"), "accent": True},
-            {"label": tr("4K"), "sub": tr("筛选")},
-            {"label": tr("高分未看"), "sub": tr("排序")},
-        ]
-        for term in recents:
-            items.append({"label": term, "sub": tr("最近搜索")})
-
-        def picked(idx):
-            if idx < 0 or idx >= len(items):
-                return
-            origin = (w.modal or {}).get("return_focus") or 101
-            if idx == 0:
-                w.close_modal(refocus=False)
-                term = xbmcgui.Dialog().input(tr("搜索标题"), "")
-                term = term.strip()
-                if term:
-                    prefs.add_recent_search(term)
-                    w.pending_origin_focus = origin
-                    w.open_wall(search=term, origin_focus=origin)
-                else:
-                    w.focus_on(origin)
-                return
-            if idx == 1:
-                w.close_modal(refocus=False)
-                sec = w._first_section("movie")
-                if sec:
-                    w.pending_origin_focus = origin
-                    w.open_wall(section=sec, initial_filter="uhd", origin_focus=origin)
-                else:
-                    w.focus_on(origin)
-                return
-            if idx == 2:
-                w.close_modal(refocus=False)
-                if w.rows.get(TOP_UNWATCHED):
-                    if w.screen != "home" and w.rows.get(LIBRARIES):
-                        w.positions[LIBRARIES] = 0
-                        try:
-                            w.getControl(LIBRARIES).selectItem(0)
-                        except RuntimeError:
-                            pass
-                        w.activate_tab(w.rows[LIBRARIES][0], focus_content=False)
-                    w.focus_on(TOP_UNWATCHED)
-                else:
-                    sec = w._first_section("movie")
-                    if sec:
-                        w.pending_origin_focus = origin
-                        w.open_wall(section=sec, initial_filter="unwatched", initial_sort="rating", origin_focus=origin)
-                    else:
-                        w.focus_on(origin)
-                return
-            term = recents[idx - 3]
-            w.close_modal(refocus=False)
-            prefs.add_recent_search(term)
-            w.pending_origin_focus = origin
-            w.open_wall(search=term, origin_focus=origin)
-
-        w.open_modal(tr("搜索"), items, picked, anchor="top")
 
     def choose_density(self, keep_focus=False, from_settings=False):
         w = self.win
@@ -305,6 +242,8 @@ class ModalController:
             row = w.selected(control)
         elif w.screen == "wall" and control == WALL:
             row = w.selected(WALL)
+        elif w.screen == "search" and control == SEARCH_RESULTS:
+            row = w.selected(SEARCH_RESULTS)
         elif w.screen == "detail":
             row = w.selected(control) if control in (EPISODES, COLLECTION, RELATED) else w.current
         if not row or not row.get("ratingKey"):
@@ -313,8 +252,8 @@ class ModalController:
         actions = []
         if w.screen == "home" and control == CONTINUE and kind == "episode":
             actions.append((tr("前往剧集"), lambda origin: w.detail(row, origin_focus=origin), "nav"))
-        elif (w.screen in ("home", "wall") or (w.screen == "detail" and control in (COLLECTION, RELATED))) and kind != "collection":
-            actions.append((tr("详情"), lambda origin: w.detail(row, origin_focus=origin), "nav"))
+        elif (w.screen in ("home", "wall", "search") or (w.screen == "detail" and control in (COLLECTION, RELATED))) and kind != "collection":
+            actions.append((tr("详情"), lambda origin: (w.search_view.remember_current_query() if w.screen == "search" else None, w.detail(row, origin_focus=origin)), "nav"))
         if kind in ("movie", "episode"):
             if w.screen == "home" or (w.screen == "detail" and control == EPISODES):
                 actions.append((tr("从头播放"), lambda _o: w.play(row, False), "stay"))
@@ -371,7 +310,7 @@ class ModalController:
                 elif fld in ("viewCount", "viewOffset", "progress"):
                     target.pop(fld, None)
 
-        for cid in (WALL, EPISODES, SEASONS, COLLECTION, RELATED):
+        for cid in (WALL, SEARCH_RESULTS, EPISODES, SEASONS, COLLECTION, RELATED):
             rows = w.rows.get(cid)
             if not rows:
                 continue

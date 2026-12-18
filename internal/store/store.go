@@ -106,6 +106,33 @@ type Store struct {
 	scanWatchMu  sync.Mutex
 	openScans    int
 	touchedWatch map[string]struct{}
+
+	yieldMu sync.RWMutex
+	yieldFn func(context.Context) error
+}
+
+// SetBackgroundYield installs an optional hook that background batch writers
+// call before acquiring the single SQLite write connection so active playback
+// and foreground UI requests never queue behind maintenance transactions.
+func (s *Store) SetBackgroundYield(fn func(context.Context) error) {
+	s.yieldMu.Lock()
+	s.yieldFn = fn
+	s.yieldMu.Unlock()
+}
+
+// YieldBackground blocks while high-priority foreground or playback work owns
+// priority, returning immediately if ctx is cancelled or no hook is set.
+func (s *Store) YieldBackground(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.yieldMu.RLock()
+	fn := s.yieldFn
+	s.yieldMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx)
 }
 
 func watchTouchKey(scope, server, key string) string {
@@ -232,7 +259,7 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
 		mmapSQL = fmt.Sprintf("PRAGMA mmap_size=%d", mmapBytes)
 	}
 	db := openSQLite(uri+"?mode=rwc&_txlock=immediate", []string{
-		"PRAGMA busy_timeout=5000",
+		"PRAGMA busy_timeout=15000",
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA temp_store=MEMORY",
 		"PRAGMA cache_size=-16000",
@@ -251,12 +278,12 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
 		return nil, err
 	}
 	if hasItemMetaTbl > 0 {
-		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('item_meta') WHERE name IN ('title','art','progress')`).Scan(&hasNewCols); err != nil {
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('item_meta') WHERE name IN ('title','art','progress','pinyin_low')`).Scan(&hasNewCols); err != nil {
 			db.Close()
 			return nil, err
 		}
-		if hasNewCols < 3 {
-			if _, err = db.ExecContext(ctx, `DROP TABLE item_meta`); err != nil {
+		if hasNewCols < 4 {
+			if _, err = db.ExecContext(ctx, `DROP INDEX IF EXISTS item_meta_search; DROP INDEX IF EXISTS item_meta_search_v2; DROP TABLE item_meta`); err != nil {
 				db.Close()
 				return nil, err
 			}
@@ -273,6 +300,7 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
  DROP INDEX IF EXISTS credit_names_low;
  DROP INDEX IF EXISTS item_meta_hub;
  DROP INDEX IF EXISTS item_meta_sort_rating;
+ DROP INDEX IF EXISTS item_meta_search;
  CREATE TABLE IF NOT EXISTS lists (scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, generation TEXT NOT NULL, count INTEGER NOT NULL, updated INTEGER NOT NULL, section TEXT NOT NULL, PRIMARY KEY(scope,server,kind,key));
  CREATE INDEX IF NOT EXISTS lists_section_v2 ON lists(scope,server,section,kind);
  CREATE TABLE IF NOT EXISTS pending_scan_lists (generation TEXT NOT NULL, scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(generation,scope,server,kind,key)) WITHOUT ROWID;
@@ -294,13 +322,13 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
  CREATE TRIGGER IF NOT EXISTS credit_names_ad AFTER DELETE ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); END;
  CREATE TRIGGER IF NOT EXISTS credit_names_au AFTER UPDATE OF tag_low ON credit_names BEGIN INSERT INTO credit_names_fts(credit_names_fts, rowid, tag_low) VALUES ('delete', old.id_seq, old.tag_low); INSERT INTO credit_names_fts(rowid, tag_low) VALUES (new.id_seq, new.tag_low); END;
  CREATE TABLE IF NOT EXISTS item_tags(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, section TEXT NOT NULL, tag_type TEXT NOT NULL, tag TEXT NOT NULL, rating_key TEXT NOT NULL, year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,section,tag_type,tag,rating_key)) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS item_meta(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, section TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', title_sort TEXT NOT NULL DEFAULT '', title_low TEXT NOT NULL DEFAULT '', orig_title_low TEXT NOT NULL DEFAULT '', initial TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '', art TEXT NOT NULL DEFAULT '', clear_logo TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, added_at INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0, in_progress INTEGER NOT NULL DEFAULT 0, progress INTEGER NOT NULL DEFAULT 0, is_uhd INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,key,position)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS item_meta(scope TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, section TEXT NOT NULL, position INTEGER NOT NULL, rating_key TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', title_sort TEXT NOT NULL DEFAULT '', title_low TEXT NOT NULL DEFAULT '', orig_title_low TEXT NOT NULL DEFAULT '', pinyin_low TEXT NOT NULL DEFAULT '', initial TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '', art TEXT NOT NULL DEFAULT '', clear_logo TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, added_at INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0, in_progress INTEGER NOT NULL DEFAULT 0, progress INTEGER NOT NULL DEFAULT 0, is_uhd INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,server,kind,key,position)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS item_meta_rating ON item_meta(scope,server,rating_key,section,year);
  CREATE INDEX IF NOT EXISTS item_meta_title ON item_meta(scope,server,kind,key,title_sort COLLATE NOCASE,position,watched,in_progress,is_uhd,initial);
  CREATE INDEX IF NOT EXISTS item_meta_sort_rating_v2 ON item_meta(scope,server,kind,key,rating DESC,position,watched,in_progress,is_uhd,rating_key);
  CREATE INDEX IF NOT EXISTS item_meta_sort_year ON item_meta(scope,server,kind,key,year DESC,position,watched,in_progress,is_uhd);
  CREATE INDEX IF NOT EXISTS item_meta_sort_recent ON item_meta(scope,server,kind,key,added_at DESC,position,watched,in_progress,is_uhd);
- CREATE INDEX IF NOT EXISTS item_meta_search ON item_meta(scope,server,kind,section,title_low,orig_title_low,rating_key,year);
+ CREATE INDEX IF NOT EXISTS item_meta_search_v2 ON item_meta(scope,server,kind,section,title_low,orig_title_low,pinyin_low,rating_key,year);
  CREATE TABLE IF NOT EXISTS meta_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, server TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL, duration INTEGER NOT NULL, base_offset INTEGER NOT NULL, base_count INTEGER NOT NULL, base_last INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0, attempted INTEGER NOT NULL DEFAULT 0);`
 	if _, err = db.ExecContext(ctx, schema); err != nil {
@@ -331,7 +359,7 @@ func OpenWithProgress(dir string, onProgress ProgressFunc) (*Store, error) {
 	// long catalogue import, even during list replacement.
 	read := openSQLite(uri+"?mode=ro", []string{
 		"PRAGMA query_only=ON",
-		"PRAGMA busy_timeout=5000",
+		"PRAGMA busy_timeout=15000",
 		"PRAGMA temp_store=MEMORY",
 		"PRAGMA cache_size=-4000",
 		mmapSQL,
@@ -403,6 +431,9 @@ func (s *Store) Append(ctx context.Context, scan *Scan, items []media.Item) erro
 
 // AppendBatch stages groups in a single transaction, retaining their separate order.
 func (s *Store) AppendBatch(ctx context.Context, batches []Batch) error {
+	if err := s.YieldBackground(ctx); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -466,9 +497,12 @@ func (s *Store) FinishBatch(ctx context.Context, scans []*Scan) error {
 	if len(scans) == 0 {
 		return nil
 	}
-	const chunk = 500
+	const chunk = 50
 	now := time.Now().Unix()
 	for i := 0; i < len(scans); i += chunk {
+		if err := s.YieldBackground(ctx); err != nil {
+			return err
+		}
 		part := scans[i:min(i+chunk, len(scans))]
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
@@ -701,7 +735,7 @@ func (s *Store) ClearScope(ctx context.Context, scope string) error {
 		return err
 	}
 	if anyLeft == 0 {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM meta_state WHERE key IN ('credit_names_backfilled','short_fts_cursor','short_fts_target')`); err != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM meta_state WHERE key IN ('credit_names_backfilled','credit_names_pinyin_v1','short_fts_cursor','short_fts_target')`); err != nil {
 			return err
 		}
 	}
@@ -720,10 +754,43 @@ func (s *Store) Section(ctx context.Context, l List) (string, error) {
 	return section, err
 }
 
-// Queue preserves the original remote baseline across retries within a session
-// and supersedes any older outbox records on the same item once a new playback
-// session emits progress.
+// Queue preserves the original remote baseline across retries within a session,
+// handles same-sequence retries idempotently, and supersedes any older outbox
+// records on the same item once a new playback session emits progress.
 func (s *Store) Queue(ctx context.Context, r progress.Record) (progress.Record, error) {
+	return s.QueueAndUpdateWatchState(ctx, r, false, 0)
+}
+
+func queueTx(ctx context.Context, tx *sql.Tx, r progress.Record) (progress.Record, error) {
+	if r.ID == "" || r.Scope == "" || r.Server == "" || r.Key == "" || r.Duration <= 0 || r.Offset < 0 || r.Offset > r.Duration || r.Seq < 1 {
+		return progress.Record{}, errors.New("invalid progress")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbox WHERE scope=? AND server=? AND key=? AND id<>?`,
+		r.Scope, r.Server, r.Key, r.ID); err != nil {
+		return progress.Record{}, err
+	}
+	var conflict, attempted int
+	if err := tx.QueryRowContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict,attempted) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0)
+ ON CONFLICT(id) DO UPDATE SET
+  state=excluded.state,
+  seq=excluded.seq,
+  offset=excluded.offset,
+  duration=excluded.duration,
+  attempted=CASE WHEN excluded.seq>outbox.seq THEN 0 ELSE outbox.attempted END
+ WHERE excluded.seq>=outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key
+ RETURNING base_offset,base_count,base_last,conflict,attempted`,
+		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed).Scan(&r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &attempted); err != nil {
+		return progress.Record{}, err
+	}
+	r.Conflict = conflict != 0
+	r.Attempted = attempted != 0
+	return r, nil
+}
+
+// QueueAndUpdateWatchState atomically persists the playback event in outbox and,
+// when updateCatalog is true, updates cached catalogue items and item_meta in
+// the exact same SQLite transaction so half-committed states cannot occur.
+func (s *Store) QueueAndUpdateWatchState(ctx context.Context, r progress.Record, updateCatalog bool, nowUnix int64) (progress.Record, error) {
 	if r.ID == "" || r.Scope == "" || r.Server == "" || r.Key == "" || r.Duration <= 0 || r.Offset < 0 || r.Offset > r.Duration || r.Seq < 1 {
 		return progress.Record{}, errors.New("invalid progress")
 	}
@@ -732,23 +799,25 @@ func (s *Store) Queue(ctx context.Context, r progress.Record) (progress.Record, 
 		return progress.Record{}, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM outbox WHERE scope=? AND server=? AND key=? AND id<>?`,
-		r.Scope, r.Server, r.Key, r.ID); err != nil {
+	pending, err := queueTx(ctx, tx, r)
+	if err != nil {
 		return progress.Record{}, err
 	}
-	var conflict, attempted int
-	if err = tx.QueryRowContext(ctx, `INSERT INTO outbox(id,scope,server,key,state,seq,offset,duration,base_offset,base_count,base_last,conflict,attempted) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0)
- ON CONFLICT(id) DO UPDATE SET state=excluded.state,seq=excluded.seq,offset=excluded.offset,duration=excluded.duration,attempted=0
- WHERE excluded.seq>outbox.seq AND excluded.scope=outbox.scope AND excluded.server=outbox.server AND excluded.key=outbox.key RETURNING base_offset,base_count,base_last,conflict,attempted`,
-		r.ID, r.Scope, r.Server, r.Key, r.State, r.Seq, r.Offset, r.Duration, r.Base.Offset, r.Base.Count, r.Base.LastViewed).Scan(&r.Base.Offset, &r.Base.Count, &r.Base.LastViewed, &conflict, &attempted); err != nil {
-		return progress.Record{}, err
+	var touched []string
+	if updateCatalog {
+		snap := progress.LocalSnapshot(pending, nowUnix)
+		touched, err = s.updateWatchStateTx(ctx, tx, r.Scope, r.Server, r.Key, snap)
+		if err != nil {
+			return progress.Record{}, err
+		}
 	}
-	r.Conflict = conflict != 0
-	r.Attempted = attempted != 0
 	if err = tx.Commit(); err != nil {
 		return progress.Record{}, err
 	}
-	return r, nil
+	if len(touched) > 0 {
+		s.markWatchTouched(r.Scope, r.Server, touched...)
+	}
+	return pending, nil
 }
 func (s *Store) Pending(ctx context.Context, id string) (progress.Record, error) {
 	var r progress.Record
@@ -798,6 +867,13 @@ func (s *Store) Ack(ctx context.Context, id string, seq int64) error {
 // to nextBase so the newer event won't falsely conflict against the remote
 // update just committed.
 func (s *Store) AckOrAdvanceBase(ctx context.Context, id string, seq int64, nextBase progress.Snapshot) (bool, error) {
+	return s.AckOrAdvanceWatchState(ctx, id, seq, nextBase, "", "", "", false)
+}
+
+// AckOrAdvanceWatchState atomically ACKs/advances the outbox row and (when the
+// row is ACKed and updateCatalog is true) applies nextBase to local catalogue
+// items in the same transaction.
+func (s *Store) AckOrAdvanceWatchState(ctx context.Context, id string, seq int64, nextBase progress.Snapshot, scope, server, key string, updateCatalog bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -815,7 +891,20 @@ func (s *Store) AckOrAdvanceBase(ctx context.Context, id string, seq int64, next
 		return false, err
 	}
 	if n > 0 {
-		return true, tx.Commit()
+		var touched []string
+		if updateCatalog && scope != "" && server != "" && key != "" {
+			touched, err = s.updateWatchStateTx(ctx, tx, scope, server, key, nextBase)
+			if err != nil {
+				return false, err
+			}
+		}
+		if err = tx.Commit(); err != nil {
+			return false, err
+		}
+		if len(touched) > 0 {
+			s.markWatchTouched(scope, server, touched...)
+		}
+		return true, nil
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE outbox SET base_offset=?,base_count=?,base_last=? WHERE id=? AND seq>?`,
 		nextBase.Offset, nextBase.Count, nextBase.LastViewed, id, seq); err != nil {
@@ -998,9 +1087,21 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 		return err
 	}
 	defer tx.Rollback()
+	touched, err := s.updateWatchStateTx(ctx, tx, scope, server, key, state)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.markWatchTouched(scope, server, touched...)
+	return nil
+}
+
+func (s *Store) updateWatchStateTx(ctx context.Context, tx *sql.Tx, scope, server, key string, state progress.Snapshot) ([]string, error) {
 	deltasBySection := make(map[string]int, 2)
 	var parentKey, grandparentKey string
-	if err = updateItemsTx(ctx, tx, scope, server, key, false, func(item *media.Item, isActive bool, sec string) {
+	if err := updateItemsTx(ctx, tx, scope, server, key, false, func(item *media.Item, isActive bool, sec string) {
 		if isActive && item.Type == "episode" {
 			if _, recorded := deltasBySection[sec]; !recorded {
 				wasWatched := item.ViewCount > 0
@@ -1026,7 +1127,7 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 		item.ViewCount = state.Count
 		item.LastViewedAt = state.LastViewed
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	hasDelta := false
 	for _, d := range deltasBySection {
@@ -1070,18 +1171,14 @@ func (s *Store) UpdateWatchState(ctx context.Context, scope, server, key string,
 				anc.ViewedLeafCount = &v
 			})
 		}
-		if err = adjustLeaf(parentKey); err != nil {
-			return err
+		if err := adjustLeaf(parentKey); err != nil {
+			return nil, err
 		}
-		if err = adjustLeaf(grandparentKey); err != nil {
-			return err
+		if err := adjustLeaf(grandparentKey); err != nil {
+			return nil, err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.markWatchTouched(scope, server, key, parentKey, grandparentKey)
-	return nil
+	return []string{key, parentKey, grandparentKey}, nil
 }
 
 // UpdateUserRating updates cached copies only within the selected account/server.

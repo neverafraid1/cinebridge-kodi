@@ -604,3 +604,104 @@ func TestConcurrentWatchStateDuringScanPreservedInItemMeta(t *testing.T) {
 		t.Fatalf("item_meta falsely listed watched m1 in unwatched filter: %+v err=%v", unwatchedShelf, err)
 	}
 }
+
+func TestPinyinTitleAndPeopleSearchWithLegacyCreditUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err = db.SaveLibraries(ctx, "a", "s", "Plex", []media.Section{{Key: "1", Title: "Movies", Type: "movie"}}); err != nil {
+		t.Fatal(err)
+	}
+	l := List{Scope: "a", Server: "s", Section: "1", Kind: "movie", Key: "1"}
+	scan, err := db.Begin(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []media.Item{
+		{
+			RatingKey: "m1", Type: "movie", Title: "星际穿越", OriginalTitle: "Interstellar", Year: 2014,
+			Director: []media.Person{{Tag: "克里斯托弗·诺兰"}},
+		},
+		{
+			RatingKey: "m2", Type: "movie", Title: "疯狂动物城2", Year: 2025,
+		},
+		{
+			RatingKey: "m3", Type: "movie", Title: "重庆森林", Year: 1994,
+			Role: []media.Person{{Tag: "梁朝伟"}},
+		},
+		{
+			RatingKey: "m4", Type: "movie", Title: "功夫", Year: 2004,
+			Director: []media.Person{{Tag: "周星驰"}},
+		},
+	}
+	if err = db.Append(ctx, scan, items); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cold-sync Pinyin people search (before SaveCredits runs, via item_tags fallback)
+	pplCold, err := db.SearchPeople(ctx, "a", "s", "nl", 10)
+	if err != nil || len(pplCold) != 1 || pplCold[0].Tag != "克里斯托弗·诺兰" {
+		t.Fatalf("cold SearchPeople(nl) = %+v err=%v", pplCold, err)
+	}
+
+	// Title search: initials, prefix, full pinyin, and polyphone (cqsl / zqsl)
+	for _, probe := range []struct{ q, want string }{
+		{"xjcy", "m1"},
+		{"XJ", "m1"},
+		{"xingjichuan", "m1"},
+		{"fkdw", "m2"},
+		{"fkdwc2", "m2"},
+		{"cqsl", "m3"},
+		{"zqsl", "m3"},
+	} {
+		pg, e := db.SearchTitles(ctx, "a", "s", probe.q, 0, 10)
+		if e != nil || len(pg.Items) == 0 || pg.Items[0].RatingKey != probe.want {
+			t.Fatalf("SearchTitles(%q) = %+v err=%v, want top %s", probe.q, pg.Items, e, probe.want)
+		}
+		shelfPg, e := db.ShelfPage(ctx, l, media.Query{Kind: "movie", Key: "1", Search: probe.q, Size: 10}, false)
+		if e != nil || len(shelfPg.Items) == 0 || shelfPg.Items[0].RatingKey != probe.want {
+			t.Fatalf("ShelfPage(search=%q) = %+v err=%v, want %s", probe.q, shelfPg.Items, e, probe.want)
+		}
+	}
+
+	// Enriched credit_names search + legacy non-pinyin credit_names backfill simulation
+	if err = db.SaveCredits(ctx, "a", "s", items); err != nil {
+		t.Fatal(err)
+	}
+	for _, probe := range []struct{ q, want string }{
+		{"zxc", "周星驰"},
+		{"zhouxing", "周星驰"},
+		{"nl", "克里斯托弗·诺兰"},
+		{"lcw", "梁朝伟"},
+	} {
+		ppl, e := db.SearchPeople(ctx, "a", "s", probe.q, 10)
+		if e != nil || len(ppl) == 0 || ppl[0].Tag != probe.want {
+			t.Fatalf("SearchPeople(%q) = %+v err=%v, want %s", probe.q, ppl, e, probe.want)
+		}
+	}
+
+	// Simulate pre-v0.4.14 credit_names row without Pinyin tokens and verify backfill upgrades it
+	if _, err = db.db.ExecContext(ctx, `UPDATE credit_names SET tag_low='周星驰' WHERE tag='周星驰'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT OR REPLACE INTO meta_state(key,value) VALUES('credit_names_backfilled','1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `DELETE FROM meta_state WHERE key='credit_names_pinyin_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.BackfillCreditNames(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pplAfter, err := db.SearchPeople(ctx, "a", "s", "zxc", 10)
+	if err != nil || len(pplAfter) == 0 || pplAfter[0].Tag != "周星驰" {
+		t.Fatalf("SearchPeople(zxc) after legacy backfill = %+v err=%v", pplAfter, err)
+	}
+}

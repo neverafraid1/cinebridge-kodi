@@ -29,6 +29,9 @@ func SyncCredits(ctx context.Context, api media.CreditSource, db *store.Store, s
 				return err
 			}
 			for len(keys) > 0 {
+				if err = db.YieldBackground(ctx); err != nil {
+					return err
+				}
 				n := min(len(keys), media.CreditBatch)
 				rows, err := api.Credits(ctx, srv, keys[:n])
 				if err != nil {
@@ -41,6 +44,9 @@ func SyncCredits(ctx context.Context, api media.CreditSource, db *store.Store, s
 					}
 				}
 				if len(valid) > 0 {
+					if err = db.YieldBackground(ctx); err != nil {
+						return err
+					}
 					if err = db.SaveCredits(ctx, scope, server, valid); err != nil {
 						return err
 					}

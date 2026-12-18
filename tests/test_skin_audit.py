@@ -282,8 +282,8 @@ class TestSkinAudit(unittest.TestCase):
                 # Rating slots pb.r0.* .. pb.r7.* are written dynamically via f"r{i}.*"
                 if re.match(r"^pb\.r[0-7]\.", prop):
                     continue
-                # Shelf properties pb.has100..pb.has360 and pb.110..pb.130
-                if re.match(r"^pb\.(has)?(100|110|120|130|200|204|205|206|208|310|320|330|340|350|360)$", prop):
+                # Shelf properties pb.has100..pb.has420 and pb.110..pb.130
+                if re.match(r"^pb\.(has)?(100|110|120|130|200|204|205|206|208|310|320|330|340|350|360|400|404|410|420)$", prop):
                     continue
                 xml_props.add(prop)
 
@@ -315,6 +315,21 @@ class TestSkinAudit(unittest.TestCase):
                 f"String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),{bucket})",
                 txt,
             )
+
+    def test_live_search_screen_geometry_and_controls(self):
+        tree = self._trees()["CineBridge.xml"]
+        root = tree.getroot()
+        by_id = {c.attrib["id"]: c for c in root.iter("control") if "id" in c.attrib}
+        for cid in ("400", "401", "402", "403", "404", "405", "410", "420"):
+            self.assertIn(cid, by_id, f"Missing Search Screen control id={cid}")
+        # 6x6 keypad: 6 * 66 = 396 x 396
+        self.assertEqual(int_child(by_id["400"], "width"), 396)
+        self.assertEqual(int_child(by_id["400"], "height"), 396)
+        # 5-column poster grid: 5 * 270 = 1350
+        self.assertEqual(int_child(by_id["420"], "width"), 1350)
+        fl_420 = by_id["420"].find("focusedlayout")
+        self.assertEqual(int(fl_420.attrib["width"]), 270)
+        self.assertEqual(int(fl_420.attrib["height"]), 432)
 
 
 if __name__ == "__main__":

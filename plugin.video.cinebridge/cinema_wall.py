@@ -9,10 +9,11 @@ from i18n import tr
 LIBRARIES, MODAL, MODAL_SCROLL = 100, 102, 104
 WALL, JUMP, SCRUB, WALL_MODES, PEOPLE = 200, 204, 205, 206, 208
 SEASONS, EPISODES, CAST, RELATED = 310, 320, 330, 350
+SEARCH_RESULTS = 420
 
 SCRUB_STEPS = 27
 WALL_DENSITIES = (6, 7, 8, 9, 10)
-BATCH = {EPISODES: 24, SEASONS: 30}
+BATCH = {EPISODES: 24, SEASONS: 30, SEARCH_RESULTS: 40}
 
 
 class WallController:
@@ -399,7 +400,13 @@ class WallController:
             size = src["start"] - start
         else:
             start = src["start"]
-        if src["kind"] in ("search", "actor"):
+        if control == SEARCH_RESULTS:
+            query = src.get("query") or w.search_query
+            if src["kind"] == "search":
+                args = ("hub", w.server, "search", str(start), str(size), query)
+            else:
+                args = ("shelf", w.server, src["kind"], src["key"], str(start), str(size), query, "", "", "")
+        elif src["kind"] in ("search", "actor"):
             args = ("hub", w.server, src["kind"], str(start), str(size), w.actor or w.search)
             if w.actor_id:
                 args += (w.actor_id,)

@@ -11,6 +11,8 @@ ADDON_ROOT = Path(__file__).resolve().parents[1] / "plugin.video.cinebridge"
 
 
 def _load_cinema(modules):
+    for sub in ("cinema_modal", "cinema_wall", "cinema_detail", "cinema_search"):
+        sys.modules.pop(sub, None)
     spec = importlib.util.spec_from_file_location("cinema_under_test", ADDON_ROOT / "cinema.py")
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, modules):
@@ -53,6 +55,11 @@ class DirectEntryTests(unittest.TestCase):
             getSettingInt=lambda k: int(settings_store.get(k, 0)),
             setSettingInt=lambda k, v: settings_store.__setitem__(k, int(v)),
         )
+        recent_store = []
+        def _add_recent(term):
+            term = (term or "").strip()
+            if term:
+                recent_store[:] = [term] + [t for t in recent_store if t != term]
         return {
             "xbmc": types.SimpleNamespace(
                 log=lambda *a, **k: None, LOGERROR=4, LOGWARNING=3, executebuiltin=lambda *a: None,
@@ -64,7 +71,12 @@ class DirectEntryTests(unittest.TestCase):
             "xbmcgui": types.SimpleNamespace(WindowXML=DummyWindowXML, Dialog=dialog_cls, DialogProgress=Mock, Window=lambda _: types.SimpleNamespace(getProperty=lambda k: "", setProperty=lambda *a: None, clearProperty=lambda k: None)),
             "xbmcvfs": types.SimpleNamespace(translatePath=lambda p: p),
             "bridge": types.SimpleNamespace(call=bridge_call, BackendError=RuntimeError),
-            "prefs": types.SimpleNamespace(),
+            "prefs": types.SimpleNamespace(
+                recent_searches=lambda: list(recent_store),
+                add_recent_search=_add_recent,
+                match_series_track=lambda *a, **k: None,
+                remember_series_track=lambda *a, **k: None,
+            ),
             "i18n": types.SimpleNamespace(tr=lambda s: s),
             "presentation": types.SimpleNamespace(
                 audio_only_format=Mock(), badges=Mock(), brief_specs=Mock(), dynamic_range=Mock(),
@@ -649,6 +661,219 @@ class DirectEntryTests(unittest.TestCase):
             self.assertEqual(win._props.get("version_active"), "")
             self.assertEqual(win._props.get("has_trailer"), "")
             self.assertEqual(win._props.get("action_btn"), "301")
+
+    def test_live_pinyin_search_screen_debounce_and_navigation_stack(self):
+        class FakeListItem:
+            def __init__(self, label="", label2="", offscreen=False):
+                self.label = label
+                self.label2 = label2
+                self.props = {}
+                self.art = {}
+
+            def setProperty(self, k, v):
+                self.props[k] = v
+
+            def setArt(self, art):
+                self.art.update(art)
+
+        class FakeControl:
+            def __init__(self):
+                self.items = []
+                self.selected_pos = 0
+
+            def reset(self):
+                self.items.clear()
+                self.selected_pos = 0
+
+            def addItems(self, items):
+                self.items.extend(items)
+
+            def selectItem(self, pos):
+                self.selected_pos = pos
+
+            def size(self):
+                return len(self.items)
+
+            def getListItem(self, idx):
+                return self.items[idx]
+
+        controls = {}
+        mods = self._base_modules(Mock(), Mock())
+        mods["xbmcgui"].ListItem = FakeListItem
+        pres_spec = importlib.util.spec_from_file_location("presentation", ADDON_ROOT / "presentation.py")
+        real_pres = importlib.util.module_from_spec(pres_spec)
+        with patch.dict(sys.modules, {"i18n": mods["i18n"]}):
+            pres_spec.loader.exec_module(real_pres)
+        mods["presentation"] = real_pres
+        mods["xbmc"].getInfoLabel = lambda expr: (
+            str(controls[int(expr.split("(")[1].split(")")[0])].selected_pos + 1)
+            if expr.startswith("Container(") and int(expr.split("(")[1].split(")")[0]) in controls
+            and controls[int(expr.split("(")[1].split(")")[0])].items
+            else "1"
+        )
+
+        with patch.dict(sys.modules, mods):
+            prefs = mods["prefs"]
+            cinema = _load_cinema(mods)
+
+            for cid in (
+                cinema.LIBRARIES, cinema.MODAL, cinema.CONTINUE, cinema.RECENT, cinema.TOP_UNWATCHED,
+                cinema.WALL, cinema.JUMP, cinema.SCRUB, cinema.WALL_MODES, cinema.PEOPLE,
+                cinema.SEASONS, cinema.EPISODES, cinema.CAST, cinema.COLLECTION, cinema.RELATED,
+                cinema.SEARCH_KEYPAD, cinema.SEARCH_RECENTS, cinema.SEARCH_PEOPLE, cinema.SEARCH_RESULTS,
+            ):
+                controls[cid] = FakeControl()
+
+            win = cinema.Cinema()
+            win._lock = cinema.threading.RLock()
+            win._props = {}
+            win._dom_gen = {}
+            win.rows = {}
+            win.positions = {}
+            win.sources = {}
+            win.jobs = {}
+            win.ready = True
+            win.alive = True
+            win.focus_request = None
+            win.setProperty = lambda k, v: None
+            win.setFocusId = lambda cid: setattr(win, "_focused_id", cid)
+            win.getFocusId = lambda: getattr(win, "_focused_id", 101)
+            win.getControl = lambda cid: controls.setdefault(cid, FakeControl())
+            win.wall_cols = 7
+            win.reduce_motion = False
+            win.art_slot = 0
+            win.modal = None
+            win.modal_stack = []
+            win.modal_seq = 0
+            win.toast_until = 0
+            win.busy_since = 0
+            win.back_exit_until = 0
+
+            home = {
+                "server": "srv1",
+                "name": "MyPlex",
+                "sections": [{"key": "1", "title": "电影", "type": "movie"}],
+            }
+            win._reset_session_fields(home)
+
+            # Seed TOP_UNWATCHED so opening Search shows instant discovery posters
+            disc_movie = {"ratingKey": "d1", "type": "movie", "title": "盗梦空间", "year": 2010}
+            win.bind(cinema.TOP_UNWATCHED, [disc_movie])
+
+            calls = []
+
+            def fake_submit(control, fn, done):
+                calls.append(control)
+                done(fn())
+
+            def fake_read(action, *args, **kwargs):
+                calls.append((action, *args))
+                if action == "hub" and args[1] == "search":
+                    q = args[4]
+                    return {
+                        "status": "hub",
+                        "page": {
+                            "start": 0,
+                            "next": 40,
+                            "total": 2,
+                            "people": [{"tag": "克里斯托弗·诺兰", "person": "nolan"}],
+                            "items": [
+                                {"ratingKey": "m1", "type": "movie", "title": f"星际穿越({q})", "year": 2014},
+                                {"ratingKey": "m2", "type": "movie", "title": "信条", "year": 2020},
+                            ],
+                        },
+                    }
+                if action == "shelf":
+                    q = args[5]
+                    return {
+                        "status": "page",
+                        "page": {
+                            "start": 0,
+                            "next": 0,
+                            "total": 1,
+                            "items": [{"ratingKey": "m3", "type": "movie", "title": f"库内({q})", "year": 2023}],
+                        },
+                    }
+                if action == "detail_local":
+                    return {
+                        "status": "detail_local",
+                        "item": {"ratingKey": args[2], "type": "movie", "title": "信条", "year": 2020, "Media": []},
+                        "collection": {"items": []},
+                        "related": {"items": []},
+                    }
+                if action == "detail_enrich":
+                    return {"status": "detail_enrich", "versions": [], "extras": []}
+                if action == "play_options":
+                    return {"status": "play_options", "versions": []}
+                raise AssertionError(f"Unexpected read: {action} {args}")
+
+            win.submit = fake_submit
+            win.read = fake_read
+
+            # 1. Click top-bar search button 101 -> enters live search with 36-key keypad & instant discovery
+            win.onClick(101)
+            self.assertEqual(win.screen, "search")
+            self.assertEqual(win._props.get("screen"), "search")
+            self.assertEqual(len(win.rows[cinema.SEARCH_KEYPAD]), 36)
+            self.assertEqual(win.rows[cinema.SEARCH_RESULTS][0]["title"], "盗梦空间")
+            self.assertEqual(calls, [])  # 0 backend calls needed when TOP_UNWATCHED is cached!
+
+            # 2. Rapidly tap X -> J -> C -> Y on keypad 400: 0ms input updates, single debounced query
+            key_index = {r["key"]: idx for idx, r in enumerate(win.rows[cinema.SEARCH_KEYPAD])}
+            for ch in "XJCY":
+                controls[cinema.SEARCH_KEYPAD].selectItem(key_index[ch])
+                win.onClick(cinema.SEARCH_KEYPAD)
+            self.assertEqual(win.search_query, "XJCY")
+            self.assertEqual(win._props.get("search_input"), "XJCY")
+            self.assertEqual(calls, [])  # Still debouncing!
+
+            win._flush_debounced(cinema.time.monotonic() + 1.0)
+            self.assertIn(("hub", "srv1", "search", "0", "40", "XJCY"), calls)
+            self.assertEqual(len(win.rows[cinema.SEARCH_PEOPLE]), 1)
+            self.assertEqual(len(win.rows[cinema.SEARCH_RESULTS]), 2)
+            self.assertEqual(win._props.get("search_count"), "共 2 部")
+            self.assertIn(cinema.SEARCH_RESULTS, win.sources)
+
+            # 3. Physical keyboard Backspace (110) deletes 1 char instead of leaving Search
+            win.onAction(types.SimpleNamespace(getId=lambda: 110))
+            self.assertEqual(win.screen, "search")
+            self.assertEqual(win.search_query, "XJC")
+            controls[cinema.SEARCH_KEYPAD].selectItem(key_index["Y"])
+            win.onClick(cinema.SEARCH_KEYPAD)
+            win._flush_debounced(cinema.time.monotonic() + 1.0)
+
+            # 4. Select second movie in 420 -> records recent search "XJCY", opens Detail, and Back restores Search O(1)
+            saved_gen = win._dom_gen[cinema.SEARCH_RESULTS]
+            controls[cinema.SEARCH_RESULTS].selectItem(1)
+            win._focused_id = cinema.SEARCH_RESULTS
+            win.onClick(cinema.SEARCH_RESULTS)
+            self.assertEqual(win.screen, "detail")
+            self.assertEqual(prefs.recent_searches()[0], "XJCY")
+
+            # Remote Back (92) from Detail -> restores Search screen, query, results & cursor without rebuild
+            win.onAction(types.SimpleNamespace(getId=lambda: 92))
+            self.assertEqual(win.screen, "search")
+            self.assertEqual(win.search_query, "XJCY")
+            self.assertEqual(win._props.get("search_input"), "XJCY")
+            self.assertEqual(win.positions[cinema.SEARCH_RESULTS], 1)
+            self.assertEqual(win._dom_gen[cinema.SEARCH_RESULTS], saved_gen)
+
+            # Remote Back (92) on Search -> exits Search immediately in 1 press (even with non-empty query!)
+            win.onAction(types.SimpleNamespace(getId=lambda: 92))
+            self.assertEqual(win.screen, "home")
+            self.assertEqual(win.search_query, "")
+
+            # 5. Scoped library search via 203 -> sets scope "搜索 · 电影" and queries library shelf
+            win.screen = "wall"
+            win.section = {"key": "1", "title": "电影", "type": "movie"}
+            win.rows[cinema.WALL] = [disc_movie]
+            win.onClick(203)
+            self.assertEqual(win.screen, "search")
+            self.assertEqual(win._props.get("search_scope"), "搜索 · 电影")
+            controls[cinema.SEARCH_KEYPAD].selectItem(key_index["A"])
+            win.onClick(cinema.SEARCH_KEYPAD)
+            win._flush_debounced(cinema.time.monotonic() + 1.0)
+            self.assertIn(("shelf", "srv1", "movie", "1", "0", "40", "A", "", "", ""), calls)
 
 
 if __name__ == "__main__":

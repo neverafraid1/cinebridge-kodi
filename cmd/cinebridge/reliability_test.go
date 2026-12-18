@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/neverafraid1/cinebridge-kodi/internal/media"
+	"github.com/neverafraid1/cinebridge-kodi/internal/progress"
 	"github.com/neverafraid1/cinebridge-kodi/internal/store"
 )
 
@@ -350,5 +351,136 @@ func TestOnlineLongSeasonFocusedPageLocatesLateEpisode(t *testing.T) {
 	})
 	if err != nil || pg2.FocusKey != "ep-75" || pg2.Start != 60 {
 		t.Fatalf("expected explicit focus on ep-75 (start=60), got start=%d focus=%q err=%v", pg2.Start, pg2.FocusKey, err)
+	}
+}
+
+func TestAtomicProgressIdempotentRetryAndPriorityGateYieldsToPlaybackAndForeground(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Seed a movie so QueueAndUpdateWatchState updates both outbox and catalogue item_meta/items.
+	list := store.List{Scope: "sc", Server: "srv", Section: "1", Kind: "movie", Key: "1"}
+	scan, err := db.Begin(ctx, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Append(ctx, scan, []media.Item{{
+		RatingKey: "m1", Type: "movie", Title: "星际穿越", Duration: 100000,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Finish(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishSection(ctx, "sc", "srv", "1", "mk1", []store.ListKey{{Kind: "movie", Key: "1"}}, 100); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Same-sequence retry on Queue / QueueAndUpdateWatchState MUST be idempotent (never sql.ErrNoRows!).
+	rec := progress.Record{
+		ID: "sess1", Scope: "sc", Server: "srv", Key: "m1",
+		State: "paused", Seq: 5, Offset: 42000, Duration: 100000,
+		Base: progress.Snapshot{Offset: 1000, Count: 0, LastViewed: 10},
+	}
+	p1, err := db.QueueAndUpdateWatchState(ctx, rec, false, 200)
+	if err != nil {
+		t.Fatalf("first Queue failed: %v", err)
+	}
+	if err := db.MarkAttempted(ctx, "sess1", 5); err != nil {
+		t.Fatal(err)
+	}
+	// Retry same seq=5 with updateCatalog=true (simulating retry after transient contention):
+	p2, err := db.QueueAndUpdateWatchState(ctx, rec, true, 200)
+	if err != nil {
+		t.Fatalf("same-seq retry failed with %v (expected idempotent success)", err)
+	}
+	if p2.Base != p1.Base || !p2.Attempted {
+		t.Fatalf("expected preserved baseline & attempted flag on same-seq retry: got %+v vs %+v", p2, p1)
+	}
+	item, err := db.Item(ctx, "sc", "srv", "m1")
+	if err != nil || item.ViewOffset != 42000 {
+		t.Fatalf("expected atomic catalogue ViewOffset=42000, got offset=%d err=%v", item.ViewOffset, err)
+	}
+
+	// 2. Enrich pool isolation: filling detail_enrich / avatar slots MUST NOT block hub/shelf/home/page/play_event.
+	lim := newLimits()
+	rEnrich1 := lim.admit("detail_enrich")
+	rEnrich2 := lim.admit("avatar")
+	if rEnrich1 == nil || rEnrich2 == nil || lim.admit("detail_enrich") != nil {
+		t.Fatal("expected enrich pool capacity 2")
+	}
+	defer rEnrich1()
+	defer rEnrich2()
+	for _, act := range []string{"hub", "shelf", "detail_local", "home_shelves", "page", "home", "play_prepare", "play_event"} {
+		rel := lim.admit(act)
+		if rel == nil {
+			t.Fatalf("background enrich pool starved foreground action %q", act)
+		}
+		rel()
+	}
+
+	// 3. priorityGate: yields during active playback & foreground UI requests, unthrottled during initialSync.
+	gate := newPriorityGate(40 * time.Millisecond)
+	db.SetBackgroundYield(gate.waitBackground)
+
+	gate.setPlaying(true)
+	gate.setInitialSync(true)
+	// During initialSync, background writes do not block even if playing/fg flags are set.
+	if err := db.YieldBackground(ctx); err != nil {
+		t.Fatalf("initialSync should not block: %v", err)
+	}
+	gate.setInitialSync(false)
+
+	bgDone := make(chan error, 1)
+	go func() {
+		bgDone <- db.YieldBackground(ctx)
+	}()
+	select {
+	case err := <-bgDone:
+		t.Fatalf("background task did not yield during active playback: %v", err)
+	case <-time.After(35 * time.Millisecond):
+	}
+
+	// Hold foreground request while stopping playback -> background still yields until foreground + grace complete!
+	leaveFg := gate.enterForeground()
+	gate.setPlaying(false)
+	select {
+	case err := <-bgDone:
+		t.Fatalf("background task resumed while foreground request was still in flight: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	leaveFg()
+
+	select {
+	case err := <-bgDone:
+		if err != nil {
+			t.Fatalf("expected clean resume after foreground grace, got %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("background task did not wake after foreground grace window")
+	}
+
+	// 4. PruneCredits fast read-only preflight (no orphans -> no error, and cleans orphans when list shrinks).
+	if err := db.SaveCredits(ctx, "sc", "srv", []media.Item{
+		{RatingKey: "m1", Type: "movie", UpdatedAt: 1, Director: []media.Person{{Tag: "诺兰", TagKey: "n1"}}},
+		{RatingKey: "orphan-99", Type: "movie", UpdatedAt: 1, Director: []media.Person{{Tag: "幽灵导演", TagKey: "g1"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PruneCredits(ctx, "sc", "srv"); err != nil {
+		t.Fatal(err)
+	}
+	// Second call hits 0-orphan read-only preflight fast path.
+	if err := db.PruneCredits(ctx, "sc", "srv"); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := db.SearchPeople(ctx, "sc", "srv", "幽灵导演", 5)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("expected orphan credit pruned, got hits=%+v err=%v", hits, err)
 	}
 }

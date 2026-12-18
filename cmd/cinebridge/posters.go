@@ -62,6 +62,12 @@ func (p *player) posterLoop(ctx context.Context, s session, api posterSource, se
 		if p.paused.Load() {
 			continue
 		}
+		if p.waitBackground(ctx) != nil {
+			return
+		}
+		if p.paused.Load() {
+			continue
+		}
 		if wait := time.Until(next); wait > 0 {
 			tick = time.After(wait)
 			continue

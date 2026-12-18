@@ -75,7 +75,7 @@ jobs:
           with zipfile.ZipFile("dist/cinebridge-linux-arm64.zip") as z:
               assert z.testzip() is None
               names = set(z.namelist())
-              for req in ("addon.xml", "cinebridge", "cinema.py", "cinema_modal.py", "cinema_wall.py", "cinema_detail.py", "service.py", "playback.py", "bridge.py", "overlay.py"):
+              for req in ("addon.xml", "cinebridge", "cinema.py", "cinema_modal.py", "cinema_wall.py", "cinema_detail.py", "cinema_search.py", "service.py", "playback.py", "bridge.py", "overlay.py"):
                   assert f"plugin.video.cinebridge/{req}" in names, f"Missing {req} in ZIP"
           '
           python3 repository_build.py

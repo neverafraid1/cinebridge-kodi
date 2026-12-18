@@ -18,6 +18,7 @@ import xbmcvfs
 import bridge
 from cinema_detail import DetailController
 from cinema_modal import ModalController
+from cinema_search import SearchController
 from cinema_wall import WallController
 import playback
 from presentation import (
@@ -34,13 +35,15 @@ from i18n import tr
 LIBRARIES, MODAL, MODAL_SCROLL, CONTINUE, RECENT, TOP_UNWATCHED = 100, 102, 104, 110, 120, 130
 WALL, JUMP, SCRUB, WALL_MODES, PEOPLE = 200, 204, 205, 206, 208
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
+SEARCH_KEYPAD, SEARCH_RECENTS, SEARCH_BACK, SEARCH_PEOPLE, SEARCH_RESULTS = 400, 404, 405, 410, 420
+SEARCH_BTN_BKSP, SEARCH_BTN_CLEAR, SEARCH_BTN_KBD = 401, 402, 403
 DETAIL_ACTION_BTNS = (301, 305, 311, 306, 307, 303, 308, 309, 304)
 
 SCRUB_STEPS = 27
 MAX_CAST_ITEMS = 60
 WALL_DENSITIES = (6, 7, 8, 9, 10)
-BATCH = {EPISODES: 24, SEASONS: 30}
-MARGIN = {EPISODES: 5, SEASONS: 7}
+BATCH = {EPISODES: 24, SEASONS: 30, SEARCH_RESULTS: 40}
+MARGIN = {EPISODES: 5, SEASONS: 7, SEARCH_RESULTS: 15}
 
 ACTION_SELECT_ITEM = 7
 ACTION_SHOW_INFO = 11
@@ -138,7 +141,11 @@ def card(row, control):
         return xbmcgui.ListItem(label=row.get("key", "#"), offscreen=True)
     if control == SCRUB:
         return xbmcgui.ListItem(label="", offscreen=True)
-    if control in (CAST, PEOPLE):
+    if control == SEARCH_KEYPAD:
+        return xbmcgui.ListItem(label=row.get("key", ""), offscreen=True)
+    if control == SEARCH_RECENTS:
+        return xbmcgui.ListItem(label=row.get("label", ""), label2=row.get("sub", ""), offscreen=True)
+    if control in (CAST, PEOPLE, SEARCH_PEOPLE):
         name = row.get("tag", "")
         item = xbmcgui.ListItem(label=name, label2=row.get("role", ""), offscreen=True)
         if row.get("thumb"):
@@ -168,14 +175,14 @@ def card(row, control):
             extra = "S%02dE%02d" % (row.get("parentIndex", 0), row.get("index", 0))
         elif control == TOP_UNWATCHED:
             extra = ""
-    elif control == TOP_UNWATCHED:
+    elif control in (TOP_UNWATCHED, SEARCH_RESULTS):
         parts = []
         if row.get("year"):
             parts.append(str(row["year"]))
         score = primary_rating(row)
         if score:
             parts.append(score)
-        if "4K" in brief_specs(row):
+        if control == TOP_UNWATCHED and "4K" in brief_specs(row):
             parts.append("4K")
         extra = "  ·  ".join(parts)
     elif control == RECENT:
@@ -188,7 +195,7 @@ def card(row, control):
             poster = row.get("thumb") or row.get("art") or row.get("grandparentArt") or row.get("parentArt") or row.get("grandparentThumb")
         else:
             poster = row.get("art") or poster
-    elif control in (WALL, RECENT, TOP_UNWATCHED, COLLECTION, RELATED) and kind == "episode":
+    elif control in (WALL, SEARCH_RESULTS, RECENT, TOP_UNWATCHED, COLLECTION, RELATED) and kind == "episode":
         poster = row.get("grandparentThumb") or row.get("parentThumb") or poster
     if poster:
         item.setArt({"thumb": poster})
@@ -267,15 +274,19 @@ class Cinema(xbmcgui.WindowXML):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.search_query = ""
+        self.search_section = None
+        self.pending_search = None
         self.modals = ModalController(self)
         self.wall_view = WallController(self)
         self.detail_view = DetailController(self)
+        self.search_view = SearchController(self)
 
     def _clear_all_pending(self):
         with self._lock:
             self.pending_art = self.pending_hero = self.pending_wallart = None
             self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
-            self.pending_season = self.pending_wall_mode = None
+            self.pending_season = self.pending_wall_mode = self.pending_search = None
             self.pending_rail = self.pending_loading = None
 
     def _reset_session_fields(self, home):
@@ -291,6 +302,8 @@ class Cinema(xbmcgui.WindowXML):
         self.collection_key = self.collection_title = ""
         self.actor = self.search = self.sort = self.filter = self.genre = self.genre_title = ""
         self.actor_thumb = self.actor_id = ""
+        self.search_query = ""
+        self.search_section = None
         self.wall_total = 0
         self.wall_refocus = True
         self.jump_target_pos = None
@@ -324,6 +337,7 @@ class Cinema(xbmcgui.WindowXML):
         for key in (
             CONTINUE, RECENT, TOP_UNWATCHED, WALL, JUMP, SCRUB, WALL_MODES, PEOPLE,
             SEASONS, EPISODES, CAST, COLLECTION, RELATED,
+            SEARCH_RECENTS, SEARCH_PEOPLE, SEARCH_RESULTS,
         ):
             self.sources.pop(key, None)
             if key in self.rows:
@@ -339,6 +353,7 @@ class Cinema(xbmcgui.WindowXML):
             "hero", "herologo", "feature", "featureinfo", "featureplot",
             "wallart", "walllogo", "wall_count", "can_shuffle", "empty",
             "poster", "logo", "has_trailer", "multi_version", "version_active", "col_title",
+            "search_input", "search_heading", "search_count", "search_empty",
         ):
             self.text(prop, "")
         self._bind_top_tabs(home.get("sections", []), active_key="home")
@@ -402,6 +417,7 @@ class Cinema(xbmcgui.WindowXML):
                             self.pending_hero, self.pending_art, self.pending_wallart,
                             self.pending_cast, self.pending_opts, self.pending_scrub,
                             self.pending_tab, self.pending_season, self.pending_wall_mode,
+                            self.pending_search,
                         ) if p
                     ]
                     if self.pending_rail:
@@ -499,6 +515,9 @@ class Cinema(xbmcgui.WindowXML):
             pwm = self.pending_wall_mode if self.pending_wall_mode and now >= self.pending_wall_mode[0] else None
             if pwm:
                 self.pending_wall_mode = None
+            psrch = self.pending_search if self.pending_search and now >= self.pending_search[0] else None
+            if psrch:
+                self.pending_search = None
             pr = self.pending_rail if self.pending_rail and now >= self.pending_rail else None
             if pr:
                 self.pending_rail = None
@@ -534,6 +553,8 @@ class Cinema(xbmcgui.WindowXML):
             self.season(psn[1], focus_episodes=False)
         if pwm and self.screen == "wall" and not self.modal:
             self._apply_wall_mode(pwm[1], focus_wall=False)
+        if psrch and self.screen == "search" and not self.modal:
+            self.search_view.execute_query(psrch[1])
         if pr and self.screen == "wall":
             self.sync_wall_rail()
         if pl and loading_still_pending and not self.modal:
@@ -547,6 +568,8 @@ class Cinema(xbmcgui.WindowXML):
             return MODAL
         if self.screen == "home":
             return LIBRARIES if self.rows.get(LIBRARIES) else 101
+        if self.screen == "search":
+            return SEARCH_KEYPAD if self.rows.get(SEARCH_KEYPAD) else SEARCH_BTN_KBD
         if self.screen == "wall":
             if self.rows.get(WALL):
                 return WALL
@@ -679,10 +702,13 @@ class Cinema(xbmcgui.WindowXML):
         self._notify()
         self.initialized = True
         for key, label in (
-            ("search", "搜索"), ("version", "版本"), ("audio", "音轨"), ("subtitle", "字幕"), ("sort", "排序"),
+            ("search", "搜索"), ("back", "返回"), ("version", "版本"), ("audio", "音轨"), ("subtitle", "字幕"), ("sort", "排序"),
             ("filter", "筛选"), ("info", "详情"), ("cast", "演职人员"), ("related", "相关推荐"),
             ("continue", "继续观看"), ("recent", "最近添加"), ("top_unwatched", "高分未看"),
             ("people_heading", "相关演员"), ("queue", "连播"), ("trailer", "预告片"), ("shuffle", "随便看"),
+            ("search_scope", "搜索"), ("search_placeholder", "首字母 / 拼音 / 片名"),
+            ("search_bksp", "退格"), ("search_clear", "清空"), ("search_kbd", "全键盘"),
+            ("search_recent_heading", "最近搜索"),
         ):
             self.text(key, tr(label))
         self.text("server", self.home.get("name"))
@@ -813,6 +839,8 @@ class Cinema(xbmcgui.WindowXML):
                 self.refresh_title(self.current["ratingKey"])
         elif self.screen == "wall" and self.rows.get(WALL):
             self.reload_wall(focus_wall=False)
+        elif self.screen == "search":
+            self.search_view.refresh()
 
     def submit(self, control, fn, done):
         with self._lock:
@@ -1015,8 +1043,8 @@ class Cinema(xbmcgui.WindowXML):
             with self._lock:
                 self.pending_hero = None
 
-    def open_search_popover(self):
-        return self.modals.open_search_popover()
+    def open_search(self, section=None, initial_query="", origin_focus=None):
+        return self.search_view.open_search(section=section, initial_query=initial_query, origin_focus=origin_focus)
 
     def _first_section(self, preferred_type="movie"):
         sections = self.home.get("sections") or []
@@ -1036,13 +1064,17 @@ class Cinema(xbmcgui.WindowXML):
             with self._lock:
                 self.pending_wallart = self.pending_scrub = self.pending_rail = self.pending_wall_mode = None
             self._cancel_jobs((WALL, JUMP, 202))
+        if self.screen == "search" and screen != "search":
+            with self._lock:
+                self.pending_search = None
+            self._cancel_jobs(("search_live",))
         parent = None
-        if self.screen == "detail" or (self.screen == "wall" and screen == "wall"):
+        if self.screen in ("detail", "search") or (self.screen == "wall" and screen != "detail"):
             with self._lock:
                 self.pending_art = self.pending_cast = self.pending_opts = self.pending_season = None
-                self.pending_wall_mode = None
+                self.pending_wall_mode = self.pending_search = None
             self._cancel_jobs((WALL, JUMP, 202, SEASONS, EPISODES, RELATED, COLLECTION,
-                               "details", "detail_enrich", 306, 307, 311, "open_season"))
+                               "details", "detail_enrich", 306, 307, 311, "open_season", "search_live"))
             parent = (
                 self.section, self.wall_mode, self.wall_tabbed, self.collection_key, self.collection_title,
                 self.search, self.sort, self.filter, self.genre, self.genre_title,
@@ -1052,9 +1084,16 @@ class Cinema(xbmcgui.WindowXML):
                 self.default_version, self.default_tracks.copy(),
                 self.cached_versions, self.active_audio_stream, self.trailer,
                 self._props.get("action_btn", "301"),
+                self.search_query, self.search_section,
+                (
+                    self._props.get("search_heading", ""),
+                    self._props.get("search_count", ""),
+                    self._props.get("search_empty", ""),
+                ),
                 self.sources.copy(),
-                {k: (self.rows[k], self.positions[k], getattr(self, "_dom_gen", {}).get(k, 0)) for k in
-                 (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED)
+                {k: (self.rows[k], self.positions.get(k, 0), getattr(self, "_dom_gen", {}).get(k, 0)) for k in
+                 (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED,
+                  SEARCH_KEYPAD, SEARCH_RECENTS, SEARCH_PEOPLE, SEARCH_RESULTS)
                  if k in self.rows},
             )
             if self.screen == "detail":
@@ -1107,6 +1146,14 @@ class Cinema(xbmcgui.WindowXML):
         self.back_exit_until = 0
         if self.screen == "detail":
             controls = (SEASONS, EPISODES, CAST, COLLECTION, RELATED, "details", "detail_enrich", 306, 307, 311, "open_season", "play", "next_up")
+        elif self.screen == "search":
+            with self._lock:
+                self.pending_search = None
+            self.search_query = ""
+            self.search_section = None
+            for k in ("search_input", "search_heading", "search_count", "search_empty"):
+                self.text(k, "")
+            controls = (SEARCH_PEOPLE, SEARCH_RESULTS, "search_live", "play", "next_up")
         else:
             controls = (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, 202, "shuffle", "play", "next_up")
         self.screen, self.focus, parent = self.stack.pop()
@@ -1118,7 +1165,7 @@ class Cinema(xbmcgui.WindowXML):
         with self._lock:
             self.pending_art = self.pending_wallart = self.pending_cast = None
             self.pending_opts = self.pending_scrub = self.pending_rail = None
-            self.pending_season = self.pending_wall_mode = None
+            self.pending_season = self.pending_wall_mode = self.pending_search = None
         self.detail_art = ""
         self.jump_target_pos = None
         self.text("empty", "")
@@ -1132,6 +1179,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.default_version, self.default_tracks,
                 self.cached_versions, self.active_audio_stream, self.trailer,
                 saved_action_btn,
+                self.search_query, self.search_section, saved_search_meta,
                 self.sources, lists,
             ) = parent
             self.text("wall_tabbed", "yes" if self.wall_tabbed else "")
@@ -1157,7 +1205,7 @@ class Cinema(xbmcgui.WindowXML):
                             self.bind(key, rows, pos)
                 else:
                     self.bind(key, rows, pos)
-            if self.screen == "wall" or self.section:
+            if self.screen == "wall" or (self.screen != "search" and self.section):
                 self.wall_header()
             if self.screen == "detail":
                 ep_src = self.sources.get(EPISODES) or {}
@@ -1170,6 +1218,14 @@ class Cinema(xbmcgui.WindowXML):
                 else:
                     self.track_key = None
                 self.describe(self.current, immediate_art=True, fetch_opts=not self.cached_versions)
+            elif self.screen == "search":
+                sh, sc, se = saved_search_meta
+                self.text("search_heading", sh)
+                self.text("search_count", sc)
+                self.text("search_empty", se)
+                self.search_view.restore_from_snapshot()
+                if self.focus in (SEARCH_PEOPLE, SEARCH_RESULTS) and not self.rows.get(self.focus):
+                    self.focus = SEARCH_KEYPAD
             elif self.screen == "wall":
                 self.ensure_scrub()
                 if self.rows.get(WALL):
@@ -1329,6 +1385,9 @@ class Cinema(xbmcgui.WindowXML):
             elif self.modal.get("mode") == "text" and key == ACTION_SELECT_ITEM and self.getFocusId() == MODAL_SCROLL:
                 self.pop_modal()
             return
+        if key == 110 and self.screen == "search" and self.search_query:
+            self.search_view.backspace()
+            return
         if key in BACK_ACTIONS:
             self.back()
             return
@@ -1410,6 +1469,8 @@ class Cinema(xbmcgui.WindowXML):
             return
         if control in (CONTINUE, RECENT, TOP_UNWATCHED):
             self.highlight(row)
+        if control == SEARCH_RESULTS:
+            self.wall_highlight(row)
         if control == WALL:
             with self._lock:
                 ps = self.pending_scrub
@@ -1490,7 +1551,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.pop_modal()
             return
         if control == 101:
-            self.open_search_popover()
+            self.open_search(origin_focus=101)
         elif control == 203:
             if self.actor or self.collection_key:
                 self.back()
@@ -1499,12 +1560,15 @@ class Cinema(xbmcgui.WindowXML):
                 self.search = ""
                 self.reload_wall()
                 return
-            term = xbmcgui.Dialog().input(tr("搜索标题"), self.search)
-            if term.strip():
-                self.search = term.strip()
-                if self.wall_mode == "collections":
-                    self.wall_mode = "all"
-                self.reload_wall()
+            self.open_search(section=self.section, origin_focus=203)
+        elif control == SEARCH_BTN_BKSP:
+            self.search_view.backspace()
+        elif control == SEARCH_BTN_CLEAR:
+            self.search_view.clear()
+        elif control == SEARCH_BTN_KBD:
+            self.search_view.open_system_keyboard()
+        elif control == SEARCH_BACK:
+            self.back()
         elif control == 103:
             self.open_account_menu()
         elif control == 201:
@@ -1558,11 +1622,19 @@ class Cinema(xbmcgui.WindowXML):
                 step = self.positions.get(SCRUB, 0)
                 offset = round(step * max(0, self.wall_total - self.wall_cols) / max(1, SCRUB_STEPS - 1))
                 self.jump_wall(offset, refocus_wall=True)
-            elif control in (CAST, PEOPLE):
+            elif control == SEARCH_KEYPAD:
+                self.search_view.append_char(row["key"])
+            elif control == SEARCH_RECENTS:
+                self.search_view.activate_recent(row)
+            elif control in (CAST, PEOPLE, SEARCH_PEOPLE):
+                if control == SEARCH_PEOPLE:
+                    self.search_view.remember_current_query()
                 self.open_wall(actor=row["tag"], person=row.get("person") or identity(row), thumb=row.get("thumb", ""))
             elif control == WALL and self.wall_mode == "collections" and not self.collection_key:
                 self.open_wall(collection_key=row["ratingKey"], collection_title=row.get("title", ""))
             else:
+                if control == SEARCH_RESULTS:
+                    self.search_view.remember_current_query()
                 self.detail(row)
 
 

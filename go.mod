@@ -12,4 +12,5 @@ require (
 require (
 	github.com/cplieger/go/httpclient v1.2.1 // indirect
 	github.com/cplieger/go/xmlx v1.1.1 // indirect
+	github.com/mozillazg/go-pinyin v0.20.0 // indirect
 )

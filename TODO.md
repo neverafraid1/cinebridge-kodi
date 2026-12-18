@@ -6,19 +6,9 @@
 
 ---
 
-## 1. [P2] 合并 `outbox` 入队与本地观看状态更新为单事务
+## 1. ~~[P2] 合并 `outbox` 入队与本地观看状态更新为单事务~~（已在 `v0.4.14` 完成）
 
-- **涉及文件**：
-  - `cmd/cinebridge/playback.go`（`play_event` 本地持久化段，约 `L1481-L1508`）
-  - `internal/store/store.go`（`Queue` 约 `L726-L752`，`UpdateWatchState` 约 `L995-L1085`）
-- **问题根因**：
-  - 目前 `p.db.Queue()` 与 `p.db.UpdateWatchState()` 是两次独立的 SQLite 写事务。
-  - 若 `Queue()` 已提交（`outbox.seq` 已更新为 `N`），而紧随其后的 `UpdateWatchState()` 超时或报错，`play_event` 会返回 `storage_error`，且不会更新内存中的 `ps.lastSeq` 或启动 `enqueueProgressSync`。
-  - 当 Python 端携带同一 `seq = N` 重试 `stopped` 时，`Queue()` 中的 `ON CONFLICT(id) DO UPDATE ... WHERE excluded.seq > outbox.seq` 因 `N > N` 不成立导致 `RETURNING` 返回 `sql.ErrNoRows`，使当次会话内的同序号重试持续报 `storage_error`（虽有后台周期 `recoverPending` / 下次启动兜底不丢数据，但当次立即同步与本地缓存刷新会延后）。
-- **修改方案**：
-  - 在 `internal/store/store.go` 中抽取出 `updateWatchStateTx(ctx, tx, ...)`，新增单事务方法（如 `QueueWatchProgress`），在同一个 `sql.Tx` 内原子完成 `outbox` 写入与 `items` / `item_meta` 观看状态更新（事务 `Commit()` 成功后调用 `markWatchTouched`）。
-  - 顺带收益：每次播放进度上报的 SQLite 写事务从 2 次降为 1 次。
-  - 补充回归单测：验证单事务回滚及同 `(session, state, seq)` 重试幂等性。
+- **完成说明**：已新增单事务 `QueueAndUpdateWatchState` 与 `AckOrAdvanceWatchState`，修复 `excluded.seq >= outbox.seq` 同序号重试幂等，并加入 `priorityGate` 播放期/前台交互期后台写库礼让与心跳分级容错。
 
 ---
 

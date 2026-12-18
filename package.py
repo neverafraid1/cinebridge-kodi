@@ -19,6 +19,7 @@ sources = [addon / name for name in (
     "cinema_modal.py",
     "cinema_wall.py",
     "cinema_detail.py",
+    "cinema_search.py",
     "presentation.py",
     "bridge.py",
     "i18n.py",

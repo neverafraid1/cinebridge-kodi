@@ -175,8 +175,8 @@ func buildMetaQueryParts(l List, q media.Query) (string, []any, string) {
 	}
 	if q.Search != "" {
 		low := strings.ToLower(q.Search)
-		fromWhere += " AND (instr(m.title_low,?)>0 OR instr(m.orig_title_low,?)>0)"
-		args = append(args, low, low)
+		fromWhere += " AND (instr(m.title_low,?)>0 OR instr(m.orig_title_low,?)>0 OR instr(m.pinyin_low,?)>0)"
+		args = append(args, low, low, low)
 	}
 	switch q.Filter {
 	case "watched":
@@ -667,18 +667,21 @@ func (s *Store) SearchTitles(ctx context.Context, scope, server, term string, st
 	}
 	secPH := strings.TrimSuffix(strings.Repeat("?,", len(sections)), ",")
 	low := strings.ToLower(term)
-	args := make([]any, 0, 6+len(sections))
+	args := make([]any, 0, 12+len(sections))
 	args = append(args, scope, server)
 	for _, sec := range sections {
 		args = append(args, sec)
 	}
-	args = append(args, low, low, size+1, start)
+	args = append(args, low, low, low, low, low, low, low, low, low, size+1, start)
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT rating_key
- FROM item_meta INDEXED BY item_meta_search
+ FROM item_meta INDEXED BY item_meta_search_v2
  WHERE scope=? AND server=? AND kind IN ('movie','show') AND section IN (%s)
- AND (instr(title_low,?)>0 OR instr(orig_title_low,?)>0)
+ AND (instr(title_low,?)>0 OR instr(orig_title_low,?)>0 OR instr(pinyin_low,?)>0)
  GROUP BY rating_key
- ORDER BY MAX(year) DESC, rating_key
+ ORDER BY MIN(CASE
+   WHEN title_low=? OR orig_title_low=? OR instr(' '||pinyin_low||' ',' '||?||' ')>0 THEN 0
+   WHEN instr(title_low,?)=1 OR instr(orig_title_low,?)=1 OR instr(' '||pinyin_low,' '||?)>0 THEN 1
+   ELSE 2 END) ASC, MAX(year) DESC, rating_key
  LIMIT ? OFFSET ?`, secPH), args...)
 	if err != nil {
 		return media.Page{}, err

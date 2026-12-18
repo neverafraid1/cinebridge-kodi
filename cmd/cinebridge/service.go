@@ -152,6 +152,7 @@ func serve(ctx context.Context, dir string) error {
 	go func() { <-ctx.Done(); listener.Close() }()
 
 	prep := newStartupState()
+	prio := newPriorityGate(1500 * time.Millisecond)
 	var (
 		db      *store.Store
 		player  *player
@@ -172,6 +173,7 @@ func serve(ctx context.Context, dir string) error {
 			listener.Close()
 			return
 		}
+		openedDB.SetBackgroundYield(prio.waitBackground)
 		openedPlayer, plErr := newPlayer(openedDB, dir)
 		if plErr != nil {
 			openedDB.Close()
@@ -179,9 +181,11 @@ func serve(ctx context.Context, dir string) error {
 			listener.Close()
 			return
 		}
+		openedPlayer.prio = prio
 		openedPlayer.discovery = &cache
 		openedManager := &syncManager{
 			player:     openedPlayer,
+			prio:       prio,
 			db:         openedDB,
 			progressMu: &openedPlayer.locks,
 			active: func(record progress.Record) bool {
@@ -232,7 +236,7 @@ func serve(ctx context.Context, dir string) error {
 	registry := sessions{parent: ctx}
 	var linking sync.Mutex
 	limits := newLimits()
-	sockets := make(chan struct{}, 8)
+	sockets := make(chan struct{}, 24)
 	var clients sync.WaitGroup
 	defer clients.Wait()
 	for {
@@ -310,13 +314,20 @@ func serve(ctx context.Context, dir string) error {
 			if prep.err != nil || db == nil {
 				return
 			}
-			release := limits.admitWait(ctx, request.Action, 150*time.Millisecond)
+			admitTimeout := 250 * time.Millisecond
+			if request.Action == "play_event" {
+				admitTimeout = 2 * time.Second
+			}
+			release := limits.admitWait(ctx, request.Action, admitTimeout)
 			if release == nil {
 				conn.SetWriteDeadline(time.Now().Add(time.Second))
 				json.NewEncoder(conn).Encode(view{Status: "overloaded"})
 				return
 			}
 			defer release()
+			if isForegroundAction(request.Action) {
+				defer prio.enterForeground()()
+			}
 			requestCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			go func() { _, _ = br.ReadByte(); cancel() }()

@@ -71,7 +71,7 @@ func (s *Store) SaveCredits(ctx context.Context, scope, server string, items []m
 			return nil
 		}
 		id := p.Identity()
-		low := strings.ToLower(p.Tag)
+		low := personSearchLow(p.Tag)
 		var idSeq int64
 		var oldLow, oldThumb string
 		qErr := lookupName.QueryRowContext(ctx, scope, server, id).Scan(&idSeq, &oldLow, &oldThumb)
@@ -319,11 +319,26 @@ func (s *Store) MissingCredits(ctx context.Context, scope, server, kind, section
 }
 
 func (s *Store) PruneCredits(ctx context.Context, scope, server string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := s.YieldBackground(ctx); err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	// Fast read-only preflight on s.read: 99% of sync passes delete zero items,
+	// so avoid acquiring the single SQLite write lock or touching disk at all.
+	var hasOrphans int
+	preflightErr := s.read.QueryRowContext(ctx, `SELECT
+  EXISTS(SELECT 1 FROM credit_items AS c WHERE scope=? AND server=? AND NOT EXISTS
+   (SELECT 1 FROM items i JOIN lists l USING(scope,server,kind,key,generation)
+    WHERE i.scope=c.scope AND i.server=c.server AND i.rating_key=c.rating_key) LIMIT 1)
+  OR EXISTS(SELECT 1 FROM credit_sets AS c WHERE scope=? AND server=? AND NOT EXISTS
+   (SELECT 1 FROM credit_items i WHERE i.scope=c.scope AND i.server=c.server AND i.digest=c.digest) LIMIT 1)
+  OR EXISTS(SELECT 1 FROM credit_people AS c WHERE scope=? AND server=? AND NOT EXISTS
+   (SELECT 1 FROM credit_sets i WHERE i.scope=c.scope AND i.server=c.server AND i.digest=c.digest) LIMIT 1)
+  OR EXISTS(SELECT 1 FROM credit_names AS c WHERE scope=? AND server=? AND NOT EXISTS
+   (SELECT 1 FROM credit_people p WHERE p.scope=c.scope AND p.server=c.server AND p.person=c.person) LIMIT 1)`,
+		scope, server, scope, server, scope, server, scope, server).Scan(&hasOrphans)
+	if preflightErr == nil && hasOrphans == 0 {
+		return nil
+	}
 	for _, q := range []string{
 		`DELETE FROM credit_items AS c WHERE scope=? AND server=? AND NOT EXISTS
  (SELECT 1 FROM items i JOIN lists l USING(scope,server,kind,key,generation)
@@ -338,9 +353,12 @@ func (s *Store) PruneCredits(ctx context.Context, scope, server string) error {
 		`DELETE FROM credit_names WHERE scope=? AND server=? AND NOT EXISTS
  (SELECT 1 FROM credit_people p WHERE p.scope=credit_names.scope AND p.server=credit_names.server AND p.person=credit_names.person)`,
 	} {
-		if _, err = tx.ExecContext(ctx, q, scope, server); err != nil {
+		if err := s.YieldBackground(ctx); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, q, scope, server); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

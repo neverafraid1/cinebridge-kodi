@@ -23,6 +23,7 @@ import (
 
 type syncManager struct {
 	player            *player
+	prio              *priorityGate
 	events            *notifications
 	mu                sync.Mutex
 	cancel            context.CancelFunc
@@ -301,6 +302,18 @@ func (m *syncManager) start(parent context.Context, s session) {
 			}
 			var stats syncer.Stats
 			if err == nil {
+				if m.prio != nil {
+					sel, cfg, selErr := m.db.Selection(ctx, s.Scope, s.LastServer)
+					explicitOnline := selErr == nil && cfg && sel != nil && len(sel) == 0
+					doneSec, totalSec, _, initErr := m.db.InitialSyncProgress(ctx, s.Scope, s.LastServer)
+					inInitial := !explicitOnline && initErr == nil && (totalSec == 0 || doneSec < totalSec)
+					m.prio.setInitialSync(inInitial)
+					if !inInitial {
+						if wErr := m.prio.waitBackground(ctx); wErr != nil {
+							return
+						}
+					}
+				}
 				stats, err = syncer.Refresh(ctx, api, m.db, s.Scope, srv, batch, func(v syncer.Stats) {
 					m.mu.Lock()
 					changed := m.items != v.Items || m.lists != v.Lists
@@ -322,6 +335,10 @@ func (m *syncManager) start(parent context.Context, s session) {
 					}
 					m.mu.Unlock()
 				})
+				if m.prio != nil {
+					doneSec, totalSec, onlineOnly, initErr := m.db.InitialSyncProgress(ctx, s.Scope, s.LastServer)
+					m.prio.setInitialSync(initErr == nil && !onlineOnly && totalSec > 0 && doneSec < totalSec)
+				}
 			}
 			m.mu.Lock()
 			creditsComplete := m.credits == "complete"
@@ -462,16 +479,15 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 			current := progress.Snapshot{Offset: remote.ViewOffset, Count: remote.ViewCount, LastViewed: remote.LastViewedAt}
 			if !current.Equal(record.Base) {
 				if record.Attempted && record.MatchesOutcome(current) {
-					finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					finCtx, finCancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer finCancel()
-					_ = db.UpdateWatchState(finCtx, scope, srv.ClientIdentifier, record.Key, current)
-					_ = db.Ack(finCtx, record.ID, record.Seq)
+					_, _ = db.AckOrAdvanceWatchState(finCtx, record.ID, record.Seq, current, scope, srv.ClientIdentifier, record.Key, true)
 					return
 				}
 				_ = db.Conflict(ctx, record.ID)
 				return
 			}
-			markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			markCtx, markCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_ = db.MarkAttempted(markCtx, record.ID, record.Seq)
 			markCancel()
 			if e = api.Timeline(ctx, srv, record.Key, "stopped", record.Offset, record.Duration); e != nil {
@@ -480,7 +496,7 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 				}
 				return
 			}
-			finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			finCtx, finCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer finCancel()
 			snap := progress.LocalSnapshot(record, time.Now().Unix())
 			if after, re := api.PlaybackDetails(finCtx, srv, record.Key); re == nil {
@@ -489,8 +505,7 @@ func recoverPendingWithGuard(ctx context.Context, db *store.Store, api progressS
 					snap = observed
 				}
 			}
-			_ = db.UpdateWatchState(finCtx, scope, srv.ClientIdentifier, record.Key, snap)
-			_ = db.Ack(finCtx, record.ID, record.Seq)
+			_, _ = db.AckOrAdvanceWatchState(finCtx, record.ID, record.Seq, snap, scope, srv.ClientIdentifier, record.Key, true)
 		}()
 	}
 }
