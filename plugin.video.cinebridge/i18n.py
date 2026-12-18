@@ -3,7 +3,7 @@ import xbmc
 
 _EN = {
     "演员": "Cast", "客串": "Guest star", "导演": "Director", "编剧": "Writer", "制片人": "Producer",
-    "音轨": "Audio", "字幕": "Subtitles", "关闭": "Off", "无可用音轨": "No audio tracks",
+    "版本": "Version", "音轨": "Audio", "字幕": "Subtitles", "关闭": "Off", "无可用音轨": "No audio tracks",
     "音轨或字幕已变化": "Audio or subtitle tracks have changed", "无法切换音轨或字幕": "Unable to switch audio or subtitles",
     "首页": "Home",
     "搜索": "Search",
@@ -67,7 +67,8 @@ _EN = {
     "最近添加": "Recently added", "未观看": "Unwatched",
     "标为已观看": "Mark watched", "标为未观看": "Mark unwatched", "标题": "Title", "正在同步": "Syncing",
     "正在获取 Plex 授权码…": "Getting a Plex link code…", "此项目没有可直接播放的单文件版本。": "No single-file version can be directly played.",
-    "清除搜索与筛选": "Clear search and filters", "清除本机授权、服务器选择、媒体缓存和待发送的观看进度？": "Remove local authorization, server selection, media cache, and pending watch progress?",
+    "清除搜索与筛选": "Clear search and filters",
+    "将清除本机授权、媒体缓存和待同步进度": "Removes local sign-in, media cache, and pending progress",
     "筛选": "Filter", "继续观看": "Continue watching", "评分": "Rating",
     "退出登录": "Sign out", "选择 Plex 服务器": "Choose a Plex server", "选择版本": "Choose a version",
     "默认": "Default",
@@ -75,7 +76,7 @@ _EN = {
     "观看进度存在冲突，已保留本机记录": "Watch progress conflicts. The local record was kept.",
     "无可用字幕": "No subtitles", "无音轨": "No audio", "无字幕": "No subs",
     "外挂": "External", "强制": "Forced",
-    "保存": "Save", "已开启": "On", "已关闭": "Off",
+    "保存": "Save", "取消": "Cancel", "已开启": "On", "已关闭": "Off",
     "离线": "Offline",
     "预加载海报缩略图": "Prefetch poster thumbnails",
     "开机自动进入影院": "Auto-launch on Kodi startup",

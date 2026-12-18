@@ -12,9 +12,16 @@ def identity(person):
     return "name:" + person["tag"]
 
 
+_DEFAULT_CREW_ROLES = {
+    "Director": "director",
+    "Writer": "writer",
+    "Producer": "producer",
+}
+
+
 def people(row, series):
     result, seen = [], set()
-    for field, label in (("Role", "演员"), ("GuestStar", "客串"), ("Director", "导演"),
+    for field, label in (("Director", "导演"), ("Role", "演员"), ("GuestStar", "客串"),
                          ("Writer", "编剧"), ("Producer", "制片人")):
         for entry in (row, series):
             if field == "Role" and not entry.get("fullCredits") and (row.get("fullCredits") or series.get("fullCredits")) and not any(
@@ -23,7 +30,11 @@ def people(row, series):
             for person in entry.get(field, []):
                 if not person.get("tag"):
                     continue
-                role = person.get("role") or tr(label)
+                raw_role = (person.get("role") or "").strip()
+                if not raw_role or raw_role.lower() == _DEFAULT_CREW_ROLES.get(field):
+                    role = tr(label)
+                else:
+                    role = raw_role
                 key = (identity(person), field, role)
                 if key not in seen:
                     seen.add(key)
@@ -416,19 +427,31 @@ def remaining_text(row):
     return tr("剩 {n} 分钟").format(n=mins)
 
 
+def _version_res(v):
+    width, height = v.get("width") or 0, v.get("height") or 0
+    if width >= 3800 or height >= 2160:
+        return "4K"
+    if width >= 1920 or height >= 1080:
+        return "1080p"
+    if width >= 1280 or height >= 720:
+        return "720p"
+    return f"{height}p" if height else ""
+
+
+def _version_codec(v):
+    vc = (v.get("videoCodec") or "").lower()
+    if not vc:
+        return ""
+    return {"hevc": "HEVC", "h265": "HEVC", "h264": "H.264", "avc": "H.264", "av1": "AV1", "vp9": "VP9"}.get(vc, vc.upper())
+
+
 def version_label(v):
     if not v:
         return ""
     parts = []
-    width, height = v.get("width") or 0, v.get("height") or 0
-    if width >= 3800 or height >= 2160:
-        parts.append("4K")
-    elif width >= 1920 or height >= 1080:
-        parts.append("1080p")
-    elif width >= 1280 or height >= 720:
-        parts.append("720p")
-    elif height:
-        parts.append(f"{height}p")
+    res = _version_res(v)
+    if res:
+        parts.append(res)
     dr = dynamic_range(v)
     if dr:
         parts.append("DV" if dr == "Dolby Vision" else dr)
@@ -437,13 +460,82 @@ def version_label(v):
         parts.append(f"{bitrate / 1000:.1f} Mbps")
     elif bitrate > 0:
         parts.append(f"{bitrate} kbps")
-    vc = (v.get("videoCodec") or "").lower()
+    vc = _version_codec(v)
     if vc:
-        parts.append({"hevc": "HEVC", "h265": "HEVC", "h264": "H.264", "avc": "H.264", "av1": "AV1", "vp9": "VP9"}.get(vc, vc.upper()))
+        parts.append(vc)
     cont = (v.get("container") or "").upper()
     if cont:
         parts.append(cont)
     return "  ·  ".join(parts) if parts else f"#{v.get('id', '')}"
+
+
+def version_row(v):
+    """Return (main_label, right_meta) for the anchored Version dropdown."""
+    if not v:
+        return tr("版本"), ""
+    main_parts = []
+    res = _version_res(v)
+    if res:
+        main_parts.append(res)
+    dr = dynamic_range(v)
+    if dr:
+        main_parts.append("DV" if dr == "Dolby Vision" else dr)
+    vc = _version_codec(v)
+    if vc:
+        main_parts.append(vc)
+    main = "  ·  ".join(main_parts) if main_parts else f"#{v.get('id', '')}"
+    meta_parts = []
+    bitrate = int(v.get("bitrate") or 0)
+    if bitrate >= 1000:
+        meta_parts.append(f"{bitrate / 1000:.1f} Mbps")
+    elif bitrate > 0:
+        meta_parts.append(f"{bitrate} kbps")
+    cont = (v.get("container") or "").upper()
+    if cont:
+        meta_parts.append(cont)
+    return main, " · ".join(meta_parts)
+
+
+def version_pill_label(v, all_versions=None):
+    """Return a concise, disambiguated active-version label for the detail capsule."""
+    if not v:
+        return tr("版本")
+
+    def _base(ver):
+        res = _version_res(ver)
+        dr = dynamic_range(ver)
+        dr_short = "DV" if dr == "Dolby Vision" else dr
+        vc = _version_codec(ver)
+        if res and dr_short:
+            return f"{res} · {dr_short}"
+        if res and vc:
+            return f"{res} · {vc}"
+        return res or dr_short or vc
+
+    base = _base(v)
+    pool = list(all_versions or [])
+    if len(pool) > 1:
+        idx = next(
+            (i + 1 for i, cand in enumerate(pool) if cand is v or (v.get("id") and str(cand.get("id")) == str(v.get("id")))),
+            1,
+        )
+        if not base:
+            return f"{tr('版本')} {idx}"
+        dups = [cand for cand in pool if _base(cand) == base]
+        if len(dups) > 1:
+            def _br_tag(ver):
+                br = int(ver.get("bitrate") or 0)
+                return f"{round(br / 1000)}M" if br >= 1000 else (f"{br}k" if br > 0 else "")
+            br_tags = [_br_tag(cand) for cand in dups]
+            my_br = _br_tag(v)
+            if my_br and all(br_tags) and len(set(br_tags)) == len(dups):
+                return f"{base} · {my_br}"
+            conts = [(cand.get("container") or "").upper() for cand in dups]
+            my_cont = (v.get("container") or "").upper()
+            if my_cont and all(conts) and len(set(conts)) == len(dups):
+                return f"{base} · {my_cont}"
+            return f"{base} #{idx}"
+    return base or tr("版本")
 
 
 def media_info_sheet(row, versions=None, version_id=None):

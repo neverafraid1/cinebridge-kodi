@@ -34,6 +34,7 @@ from i18n import tr
 LIBRARIES, MODAL, MODAL_SCROLL, CONTINUE, RECENT, TOP_UNWATCHED = 100, 102, 104, 110, 120, 130
 WALL, JUMP, SCRUB, WALL_MODES, PEOPLE = 200, 204, 205, 206, 208
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
+DETAIL_ACTION_BTNS = (301, 305, 311, 306, 307, 303, 308, 309, 304)
 
 SCRUB_STEPS = 27
 MAX_CAST_ITEMS = 60
@@ -87,10 +88,6 @@ def facts(row, versions_count=0):
             values.append(" / ".join(genres))
     if row.get("contentRating"):
         values.append(row["contentRating"])
-    if row.get("type") == "movie":
-        directors = [d["tag"] for d in (row.get("Director") or [])[:1] if d.get("tag")]
-        if directors:
-            values.append(directors[0])
     v_count = versions_count or len(row.get("Media") or [])
     if v_count > 1:
         values.append(tr("{n} 个版本").format(n=v_count))
@@ -274,7 +271,14 @@ class Cinema(xbmcgui.WindowXML):
         self.wall_view = WallController(self)
         self.detail_view = DetailController(self)
 
-    def start(self, home):
+    def _clear_all_pending(self):
+        with self._lock:
+            self.pending_art = self.pending_hero = self.pending_wallart = None
+            self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
+            self.pending_season = self.pending_wall_mode = None
+            self.pending_rail = self.pending_loading = None
+
+    def _reset_session_fields(self, home):
         self.server = home["server"]
         self.home = home
         self.screen = "home"
@@ -287,43 +291,17 @@ class Cinema(xbmcgui.WindowXML):
         self.collection_key = self.collection_title = ""
         self.actor = self.search = self.sort = self.filter = self.genre = self.genre_title = ""
         self.actor_thumb = self.actor_id = ""
-        self.rows = {}
-        self.positions = {}
-        self.sources = {}
-        self.jobs = {}
-        self._dom_gen = {}
-        self._props = {}
-        self._lock = threading.RLock()
-        self._wake = threading.Event()
-        self._ui_thread_id = threading.get_ident()
-        self.focus = LIBRARIES
-        self.focus_request = None
-        self.modal = None
-        self.modal_seq = 0
-        self.toast_until = 0
-        self.busy_since = 0
-        self.back_exit_until = 0
-        self.alive = True
-        self.ready = False
-        self.initialized = False
-        self.pending_art = self.pending_hero = self.pending_wallart = None
-        self.pending_cast = self.pending_opts = self.pending_scrub = self.pending_tab = None
-        self.pending_season = self.pending_wall_mode = None
-        self.pending_rail = self.pending_loading = None
-        saved_cols = xbmcaddon.Addon().getSettingInt("wall_columns")
-        self.wall_cols = saved_cols if saved_cols in WALL_DENSITIES else 7
-        self.reduce_motion = bool(xbmcaddon.Addon().getSettingBool("reduce_motion"))
         self.wall_total = 0
         self.wall_refocus = True
         self.jump_target_pos = None
         self.hero_art = self.detail_art = self.wall_art = self.wall_logo = ""
-        self.art_slot = 0
         self.track_key = None
         self.tracks = {}
         self.version = None
         self.default_version = None
         self.default_tracks = {}
         self.cached_versions = []
+        self.versions_loaded = False
         self.active_audio_stream = None
         self.trailer = None
         self.collection_tag = ""
@@ -331,12 +309,75 @@ class Cinema(xbmcgui.WindowXML):
         self.series = None
         self.active_season = None
         self.resume_hint = {}
-        self.refresh_after_play = False
         self.pending_origin_focus = None
-        self.play_sync_seen = ""
-        self.play_sync_pending = False
         self.home_initialized = False
         self._wall_watch_dirty = False
+        self._clear_all_pending()
+
+    def reset_for_server(self, home):
+        if self.modal:
+            self.close_modal(refocus=False)
+        with self._lock:
+            all_keys = list(self.jobs.keys())
+        self._cancel_jobs(all_keys)
+        self._clear_loading()
+        for key in (
+            CONTINUE, RECENT, TOP_UNWATCHED, WALL, JUMP, SCRUB, WALL_MODES, PEOPLE,
+            SEASONS, EPISODES, CAST, COLLECTION, RELATED,
+        ):
+            self.sources.pop(key, None)
+            if key in self.rows:
+                self.bind(key, [])
+        self._reset_session_fields(home)
+        self._set_detail_backdrop("")
+        self.text("screen", "home")
+        self.text("wall_tabbed", "")
+        self.text("wall_at_top", "yes")
+        self.text("action_btn", "301")
+        self.text("server", home.get("name"))
+        for prop in (
+            "hero", "herologo", "feature", "featureinfo", "featureplot",
+            "wallart", "walllogo", "wall_count", "can_shuffle", "empty",
+            "poster", "logo", "has_trailer", "multi_version", "version_active", "col_title",
+        ):
+            self.text(prop, "")
+        self._bind_top_tabs(home.get("sections", []), active_key="home")
+        self.submit("avatar", lambda: read("avatar", self.server).get("path"),
+                    lambda path: self.text("avatar", path))
+        self.focus_on(LIBRARIES if self.rows.get(LIBRARIES) else 101)
+        self.load_home(initial=True)
+        if home.get("chooseSync"):
+            self.open_sync_settings()
+
+    def start(self, home):
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._ui_thread_id = threading.get_ident()
+        self.rows = {}
+        self.positions = {}
+        self.sources = {}
+        self.jobs = {}
+        self._dom_gen = {}
+        self._props = {}
+        self.focus = LIBRARIES
+        self.focus_request = None
+        self.modal = None
+        self.modal_stack = []
+        self.modal_seq = 0
+        self.toast_until = 0
+        self.busy_since = 0
+        self.back_exit_until = 0
+        self.alive = True
+        self.ready = False
+        self.initialized = False
+        saved_cols = xbmcaddon.Addon().getSettingInt("wall_columns")
+        self.wall_cols = saved_cols if saved_cols in WALL_DENSITIES else 7
+        self.reduce_motion = bool(xbmcaddon.Addon().getSettingBool("reduce_motion"))
+        self.art_slot = 0
+        self.refresh_after_play = False
+        self.play_sync_seen = ""
+        self.play_sync_pending = False
+        self._reset_session_fields(home)
         monitor = _make_cinema_monitor(self._on_play_sync_event)
         player = xbmc.Player()
         # Only socket reads run in workers. Window mutations stay on this thread.
@@ -513,9 +554,10 @@ class Cinema(xbmcgui.WindowXML):
                 return PEOPLE
             return WALL_MODES if self.rows.get(WALL_MODES) else 203
         if self.screen == "detail":
-            for cid in (EPISODES, SEASONS):
-                if self.rows.get(cid):
-                    return cid
+            if self.rows.get(EPISODES):
+                return EPISODES
+            if len(self.rows.get(SEASONS) or []) > 1:
+                return SEASONS
             if self.current and self.current.get("type") in ("movie", "episode"):
                 return 301
             for cid in (CAST, COLLECTION, RELATED):
@@ -543,6 +585,8 @@ class Cinema(xbmcgui.WindowXML):
                 self.focus = control
             req = (control, time.monotonic() + 0.8)
             self.focus_request = req
+        if control in DETAIL_ACTION_BTNS:
+            self.text("action_btn", str(control))
         if control and self.ready and getattr(self, "_ui_thread_id", None) == threading.get_ident():
             if xbmc.getCondVisibility("Control.IsVisible(%d)" % control):
                 self.setFocusId(control)
@@ -603,6 +647,13 @@ class Cinema(xbmcgui.WindowXML):
     def close_modal(self, *args, **kwargs):
         return self.modals.close_modal(*args, **kwargs)
 
+    def pop_modal(self):
+        return self.modals.pop_modal()
+
+    def onFocus(self, control):
+        if control in DETAIL_ACTION_BTNS:
+            self.text("action_btn", str(control))
+
     def onInit(self):
         self.window_id = xbmcgui.getCurrentWindowId()
         self.ready = True
@@ -628,7 +679,7 @@ class Cinema(xbmcgui.WindowXML):
         self._notify()
         self.initialized = True
         for key, label in (
-            ("search", "搜索"), ("audio", "音轨"), ("subtitle", "字幕"), ("sort", "排序"),
+            ("search", "搜索"), ("version", "版本"), ("audio", "音轨"), ("subtitle", "字幕"), ("sort", "排序"),
             ("filter", "筛选"), ("info", "详情"), ("cast", "演职人员"), ("related", "相关推荐"),
             ("continue", "继续观看"), ("recent", "最近添加"), ("top_unwatched", "高分未看"),
             ("people_heading", "相关演员"), ("queue", "连播"), ("trailer", "预告片"), ("shuffle", "随便看"),
@@ -642,6 +693,7 @@ class Cinema(xbmcgui.WindowXML):
         self.text("screen", "home")
         self.text("wall_tabbed", "")
         self.text("wall_at_top", "yes")
+        self.text("action_btn", "301")
         self._bind_top_tabs(self.home.get("sections", []), active_key="home")
         self.focus_on(LIBRARIES if self.rows.get(LIBRARIES) else 101)
         self.load_home(initial=True)
@@ -827,6 +879,8 @@ class Cinema(xbmcgui.WindowXML):
         view = self.getControl(control)
         view.reset()
         self.text("has" + str(control), "yes" if rows else "")
+        if control == SEASONS:
+            self.text("multi_season", "yes" if len(rows) > 1 else "")
         if rows:
             pos = min(max(0, pos), len(rows) - 1)
             view.addItems([card(r, control) for r in rows])
@@ -988,7 +1042,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.pending_art = self.pending_cast = self.pending_opts = self.pending_season = None
                 self.pending_wall_mode = None
             self._cancel_jobs((WALL, JUMP, 202, SEASONS, EPISODES, RELATED, COLLECTION,
-                               "details", "detail_enrich", 306, 307, "open_season"))
+                               "details", "detail_enrich", 306, 307, 311, "open_season"))
             parent = (
                 self.section, self.wall_mode, self.wall_tabbed, self.collection_key, self.collection_title,
                 self.search, self.sort, self.filter, self.genre, self.genre_title,
@@ -997,6 +1051,7 @@ class Cinema(xbmcgui.WindowXML):
                 self.track_key, self.tracks.copy(), self.version,
                 self.default_version, self.default_tracks.copy(),
                 self.cached_versions, self.active_audio_stream, self.trailer,
+                self._props.get("action_btn", "301"),
                 self.sources.copy(),
                 {k: (self.rows[k], self.positions[k], getattr(self, "_dom_gen", {}).get(k, 0)) for k in
                  (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED)
@@ -1051,7 +1106,7 @@ class Cinema(xbmcgui.WindowXML):
         self.modal_seq += 1
         self.back_exit_until = 0
         if self.screen == "detail":
-            controls = (SEASONS, EPISODES, CAST, COLLECTION, RELATED, "details", "detail_enrich", 306, 307, "open_season", "play", "next_up")
+            controls = (SEASONS, EPISODES, CAST, COLLECTION, RELATED, "details", "detail_enrich", 306, 307, 311, "open_season", "play", "next_up")
         else:
             controls = (WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, 202, "shuffle", "play", "next_up")
         self.screen, self.focus, parent = self.stack.pop()
@@ -1076,12 +1131,14 @@ class Cinema(xbmcgui.WindowXML):
                 self.track_key, self.tracks, self.version,
                 self.default_version, self.default_tracks,
                 self.cached_versions, self.active_audio_stream, self.trailer,
+                saved_action_btn,
                 self.sources, lists,
             ) = parent
             self.text("wall_tabbed", "yes" if self.wall_tabbed else "")
             self.text("series", "yes" if self.series else "")
             self.text("col_title", self.collection_tag)
             self.text("has_trailer", "yes" if self.trailer else "")
+            self.text("action_btn", saved_action_btn or "301")
             dom_gen = getattr(self, "_dom_gen", {})
             for key, entry in lists.items():
                 if key == WALL_MODES:
@@ -1091,6 +1148,8 @@ class Cinema(xbmcgui.WindowXML):
                 if saved_gen and dom_gen.get(key) == saved_gen and self.rows.get(key) is rows:
                     self.positions[key] = pos
                     self.text("has" + str(key), "yes" if rows else "")
+                    if key == SEASONS:
+                        self.text("multi_season", "yes" if len(rows) > 1 else "")
                     if rows:
                         try:
                             self.getControl(key).selectItem(min(max(0, pos), len(rows) - 1))
@@ -1164,29 +1223,17 @@ class Cinema(xbmcgui.WindowXML):
     def _load_wall(self, *args, **kwargs):
         return self.wall_view._load_wall(*args, **kwargs)
 
-    def _bind_wall_modes(self):
-        return self.wall_view._bind_wall_modes()
-
-    def _set_active_wall_mode(self, mode_id):
-        return self.wall_view._set_active_wall_mode(mode_id)
-
     def _apply_wall_mode(self, *args, **kwargs):
         return self.wall_view._apply_wall_mode(*args, **kwargs)
 
     def wall_header(self):
         return self.wall_view.wall_header()
 
-    def _update_wall_count(self):
-        return self.wall_view._update_wall_count()
-
     def reload_wall(self, *args, **kwargs):
         return self.wall_view.reload_wall(*args, **kwargs)
 
     def wall_highlight(self, *args, **kwargs):
         return self.wall_view.wall_highlight(*args, **kwargs)
-
-    def wall_batch(self):
-        return self.wall_view.wall_batch()
 
     def set_wall_cols(self, cols):
         return self.wall_view.set_wall_cols(cols)
@@ -1206,17 +1253,8 @@ class Cinema(xbmcgui.WindowXML):
     def commit_rail_jump(self, *args, **kwargs):
         return self.wall_view.commit_rail_jump(*args, **kwargs)
 
-    def pages(self, *args, **kwargs):
-        return self.wall_view.pages(*args, **kwargs)
-
     def extend(self, *args, **kwargs):
         return self.wall_view.extend(*args, **kwargs)
-
-    def merge(self, *args, **kwargs):
-        return self.wall_view.merge(*args, **kwargs)
-
-    def _set_active_season(self, season_key):
-        return self.detail_view._set_active_season(season_key)
 
     def _bind_cast(self, cast):
         return self.detail_view._bind_cast(cast)
@@ -1230,15 +1268,6 @@ class Cinema(xbmcgui.WindowXML):
     def _prepare_local_tracks(self, row):
         return self.detail_view._prepare_local_tracks(row)
 
-    def _prepare_tracks_from_bundle(self, row, bundle):
-        return self.detail_view._prepare_tracks_from_bundle(row, bundle)
-
-    def _enrich_detail(self, *args, **kwargs):
-        return self.detail_view._enrich_detail(*args, **kwargs)
-
-    def _commit_detail(self, *args, **kwargs):
-        return self.detail_view._commit_detail(*args, **kwargs)
-
     def _refresh_series_in_place(self):
         return self.detail_view._refresh_series_in_place()
 
@@ -1248,26 +1277,17 @@ class Cinema(xbmcgui.WindowXML):
     def describe(self, *args, **kwargs):
         return self.detail_view.describe(*args, **kwargs)
 
-    def update_facts(self, row, show, logo):
-        return self.detail_view.update_facts(row, show, logo)
-
     def load_play_options(self, key):
         return self.detail_view.load_play_options(key)
 
     def update_active_tracks(self, *args, **kwargs):
         return self.detail_view.update_active_tracks(*args, **kwargs)
 
-    def media_info(self, row, show):
-        return self.detail_view.media_info(row, show)
+    def choose_version(self, *args, **kwargs):
+        return self.detail_view.choose_version(*args, **kwargs)
 
     def choose_track(self, *args, **kwargs):
         return self.detail_view.choose_track(*args, **kwargs)
-
-    def choose_density(self, *args, **kwargs):
-        return self.modals.choose_density(*args, **kwargs)
-
-    def choose_genre(self, *args, **kwargs):
-        return self.modals.choose_genre(*args, **kwargs)
 
     def open_sort_menu(self, *args, **kwargs):
         return self.modals.open_sort_menu(*args, **kwargs)
@@ -1293,20 +1313,8 @@ class Cinema(xbmcgui.WindowXML):
     def open_account_menu(self):
         return self.modals.open_account_menu()
 
-    def choose_startup_delay(self, *args, **kwargs):
-        return self.modals.choose_startup_delay(*args, **kwargs)
-
-    def open_plugin_settings(self, *args, **kwargs):
-        return self.modals.open_plugin_settings(*args, **kwargs)
-
     def open_sync_settings(self, *args, **kwargs):
         return self.modals.open_sync_settings(*args, **kwargs)
-
-    def show_sync_status(self, *args, **kwargs):
-        return self.modals.show_sync_status(*args, **kwargs)
-
-    def switch_server(self, *args, **kwargs):
-        return self.modals.switch_server(*args, **kwargs)
 
     # ── Input & Playback ───────────────────────────────────────────────────
 
@@ -1317,9 +1325,9 @@ class Cinema(xbmcgui.WindowXML):
         key = action.getId()
         if self.modal:
             if key in BACK_ACTIONS:
-                self.close_modal()
+                self.pop_modal()
             elif self.modal.get("mode") == "text" and key == ACTION_SELECT_ITEM and self.getFocusId() == MODAL_SCROLL:
-                self.close_modal()
+                self.pop_modal()
             return
         if key in BACK_ACTIONS:
             self.back()
@@ -1344,6 +1352,8 @@ class Cinema(xbmcgui.WindowXML):
         prev_focus = self.focus
         control = self.getFocusId()
         self.focus = control
+        if control in DETAIL_ACTION_BTNS:
+            self.text("action_btn", str(control))
         if control != LIBRARIES:
             with self._lock:
                 pt = self.pending_tab
@@ -1477,7 +1487,7 @@ class Cinema(xbmcgui.WindowXML):
                 pos = self.positions.get(MODAL, 0)
                 self.modal["on_select"](pos)
             elif control == MODAL_SCROLL and self.modal.get("mode") == "text":
-                self.close_modal()
+                self.pop_modal()
             return
         if control == 101:
             self.open_search_popover()
@@ -1505,6 +1515,8 @@ class Cinema(xbmcgui.WindowXML):
             self.shuffle_wall()
         elif control == 304:
             self.play_trailer()
+        elif control == 311:
+            self.choose_version()
         elif control in (306, 307):
             self.choose_track("audio" if control == 306 else "subtitle")
         elif control in (301, 305):

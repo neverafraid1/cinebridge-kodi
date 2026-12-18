@@ -302,6 +302,20 @@ class TestSkinAudit(unittest.TestCase):
         missing = sorted(p for p in xml_props if p not in written)
         self.assertEqual(missing, [], f"XML references window properties never set in Python: {missing}")
 
+    def test_centered_modal_and_version_pill_geometry_aligned(self):
+        tree = self._trees()["CineBridge.xml"]
+        root = tree.getroot()
+        btn_311 = next(c for c in root.iter("control") if c.attrib.get("id") == "311")
+        self.assertEqual(int_child(btn_311, "width"), 204)
+        txt = (SKIN_DIR / "CineBridge.xml").read_text("utf-8")
+        self.assertNotIn('end="188,0"', txt)
+        self.assertGreaterEqual(txt.count('end="216,0"'), 3)
+        for bucket in ("2", "3", "4", "5", "6", "6plus"):
+            self.assertIn(
+                f"String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),{bucket})",
+                txt,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

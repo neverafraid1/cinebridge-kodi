@@ -21,11 +21,13 @@ _PASSTHROUGH_ACTIONS = {
     4: "BigStepBack",
     11: "OSD",
     12: "Pause",
+    13: "Stop",
     20: "StepForward",
     21: "StepBack",
     22: "BigStepForward",
     23: "BigStepBack",
     24: "OSD",
+    79: "PlayPause",
     229: "Pause",
 }
 

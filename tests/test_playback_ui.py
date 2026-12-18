@@ -198,6 +198,80 @@ class PlaybackUI(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(json.loads(props["pb.tracks"]), {"audio": 1, "subtitle": -1, "session": "c" * 32})
 
+    def test_non_interactive_prepare_returns_choose_version_without_native_dialog(self):
+        class ForbiddenDialog:
+            def select(self, *args, **kwargs):
+                raise AssertionError("Native Dialog.select must not be called when interactive=False")
+
+            def ok(self, *args, **kwargs):
+                raise AssertionError("Native Dialog.ok must not be called when interactive=False")
+
+        calls = []
+
+        def call(action, *args, **kwargs):
+            calls.append((action, args))
+            if args[1] == "empty_key":
+                return {"status": "play_details", "details": {"versions": []}}
+            return {
+                "status": "play_details",
+                "details": {
+                    "viewOffset": 5000,
+                    "grandparentRatingKey": "s10",
+                    "versions": [{"id": 11, "width": 3840}, {"id": 12, "width": 1920}],
+                },
+            }
+
+        modules = {
+            "xbmc": types.SimpleNamespace(Player=lambda: None),
+            "i18n": types.SimpleNamespace(tr=lambda text: text),
+            "bridge": types.SimpleNamespace(call=call),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "xbmcgui": types.SimpleNamespace(ListItem=Item, Dialog=ForbiddenDialog, Window=lambda _: None),
+        }
+        with patch.dict(sys.modules, modules):
+            mod = _load_playback(modules)
+            outcome = mod.prepare_playback("srv", "multi_key", resume=True, interactive=False)
+            self.assertEqual(outcome[0], "choose_version")
+            self.assertEqual(outcome[2], "s10")
+            self.assertEqual(len(outcome[1]["versions"]), 2)
+            with self.assertRaises(mod.RequestError):
+                mod.prepare_playback("srv", "empty_key", resume=True, interactive=False)
+
+    def test_overlay_forwards_hardware_play_and_stop_keys(self):
+        builtins = []
+        closed = []
+
+        class FakeWindowXMLDialog:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                closed.append(True)
+
+        modules = {
+            "xbmc": types.SimpleNamespace(executebuiltin=lambda cmd: builtins.append(cmd)),
+            "xbmcaddon": types.SimpleNamespace(Addon=Addon),
+            "xbmcgui": types.SimpleNamespace(WindowXMLDialog=FakeWindowXMLDialog),
+            "xbmcvfs": types.SimpleNamespace(translatePath=lambda p: p),
+            "i18n": types.SimpleNamespace(tr=lambda text: text),
+            "playback": types.SimpleNamespace(),
+        }
+        overlay_path = ADDON_ROOT / "overlay.py"
+        spec = importlib.util.spec_from_file_location("cinebridge_test_overlay", overlay_path)
+        ov_mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(ov_mod)
+            dlg = ov_mod.PlaybackOverlay("CineBridgeOverlay.xml", "/tmp", "Default", "1080i")
+            dlg.onAction(types.SimpleNamespace(getId=lambda: 79))
+            self.assertEqual(dlg.action_taken, "dismiss")
+            self.assertEqual(builtins[-1], "Action(PlayPause)")
+
+            dlg2 = ov_mod.PlaybackOverlay("CineBridgeOverlay.xml", "/tmp", "Default", "1080i")
+            dlg2.onAction(types.SimpleNamespace(getId=lambda: 13))
+            self.assertEqual(dlg2.action_taken, "dismiss")
+            self.assertEqual(builtins[-1], "Action(Stop)")
+            self.assertEqual(len(closed), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

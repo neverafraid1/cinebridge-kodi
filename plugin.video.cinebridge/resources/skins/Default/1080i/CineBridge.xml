@@ -1550,7 +1550,9 @@
         <onright condition="String.IsEmpty(Window.Property(pb.has204)) + String.IsEmpty(Window.Property(pb.has205))">noop</onright>
         <onup condition="String.IsEmpty(Window.Property(pb.wall_at_top))">noop</onup>
         <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + !String.IsEmpty(Window.Property(pb.has208))">208</onup>
-        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + !String.IsEmpty(Window.Property(pb.has206))">206</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + !String.IsEmpty(Window.Property(pb.has206)) + [[String.IsEqual(Window.Property(pb.cols),6) + !Integer.IsGreater(Container(200).Column,3)] | [String.IsEqual(Window.Property(pb.cols),7) + !Integer.IsGreater(Container(200).Column,4)] | [String.IsEqual(Window.Property(pb.cols),8) + !Integer.IsGreater(Container(200).Column,5)] | [String.IsEqual(Window.Property(pb.cols),9) + !Integer.IsGreater(Container(200).Column,6)] | [String.IsEqual(Window.Property(pb.cols),10) + !Integer.IsGreater(Container(200).Column,7)]]">206</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + !String.IsEmpty(Window.Property(pb.has206)) + !String.IsEmpty(Window.Property(pb.local)) + [[String.IsEqual(Window.Property(pb.cols),6) + Integer.IsGreater(Container(200).Column,3)] | [String.IsEqual(Window.Property(pb.cols),7) + Integer.IsGreater(Container(200).Column,4)] | [String.IsEqual(Window.Property(pb.cols),8) + Integer.IsGreater(Container(200).Column,5)] | [String.IsEqual(Window.Property(pb.cols),9) + Integer.IsGreater(Container(200).Column,6)] | [String.IsEqual(Window.Property(pb.cols),10) + Integer.IsGreater(Container(200).Column,7)]]">201</onup>
+        <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + !String.IsEmpty(Window.Property(pb.has206)) + String.IsEmpty(Window.Property(pb.local)) + [[String.IsEqual(Window.Property(pb.cols),6) + Integer.IsGreater(Container(200).Column,3)] | [String.IsEqual(Window.Property(pb.cols),7) + Integer.IsGreater(Container(200).Column,4)] | [String.IsEqual(Window.Property(pb.cols),8) + Integer.IsGreater(Container(200).Column,5)] | [String.IsEqual(Window.Property(pb.cols),9) + Integer.IsGreater(Container(200).Column,6)] | [String.IsEqual(Window.Property(pb.cols),10) + Integer.IsGreater(Container(200).Column,7)]]">203</onup>
         <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + String.IsEmpty(Window.Property(pb.has206)) + !String.IsEmpty(Window.Property(pb.local))">201</onup>
         <onup condition="!String.IsEmpty(Window.Property(pb.wall_at_top)) + String.IsEmpty(Window.Property(pb.has208)) + String.IsEmpty(Window.Property(pb.has206)) + String.IsEmpty(Window.Property(pb.local))">203</onup>
         <ondown>noop</ondown>
@@ -3485,12 +3487,21 @@
                 <onup>noop</onup>
                 <onleft>noop</onleft>
                 <onright>noop</onright>
-                <ondown condition="!String.IsEmpty(Window.Property(pb.playable))">301</ondown>
-                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + [String.IsEqual(Window.Property(pb.action_btn),301) | String.IsEmpty(Window.Property(pb.action_btn))]">301</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),305)">305</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),311)">311</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),306)">306</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),307)">307</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),303)">303</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),308)">308</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),309)">309</ondown>
+                <ondown condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),304)">304</ondown>
+                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
+                <ondown condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                 <visible>!String.IsEmpty(Window.Property(pb.clipped))</visible>
               </control>
               <!-- Editorial Synopsis (comfortable 840px reading width, 3 lines max) -->
@@ -3505,15 +3516,15 @@
                 <label>$INFO[Window.Property(pb.plot)]</label>
               </control>
 
-              <!-- HERO ACTION BAR (top=502, crisp breathing room below plot!) -->
-              <!-- 301: Play / Continue Primary CTA with embedded resume progress bar -->
+              <!-- HERO ACTION BAR (top=502, unified frosted liquid-glass material & 12px rhythm!) -->
+              <!-- 301: Play / Continue Primary CTA with elevated pearl glass & embedded resume progress bar -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="zoom" start="100" end="105" center="182,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(301) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <animation effect="zoom" start="100" end="105" center="176,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(301) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="image">
                   <left>76</left>
                   <top>504</top>
-                  <width>212</width>
+                  <width>200</width>
                   <height>86</height>
                   <aspectratio>stretch</aspectratio>
                   <texture border="32" infill="false">pb-shadow.png</texture>
@@ -3521,44 +3532,45 @@
                 <control type="button" id="301">
                   <left>88</left>
                   <top>502</top>
-                  <width>188</width>
+                  <width>176</width>
                   <height>58</height>
                   <onleft>noop</onleft>
                   <onright condition="!String.IsEmpty(Window.Property(pb.resuming))">305</onright>
-                  <onright condition="String.IsEmpty(Window.Property(pb.resuming))">306</onright>
+                  <onright condition="String.IsEmpty(Window.Property(pb.resuming)) + !String.IsEmpty(Window.Property(pb.multi_version))">311</onright>
+                  <onright condition="String.IsEmpty(Window.Property(pb.resuming)) + String.IsEmpty(Window.Property(pb.multi_version))">306</onright>
                   <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                   <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                  <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                   <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
                   <font>font25_title</font>
                   <label>$INFO[Window.Property(pb.play)]</label>
                   <textcolor>00FFFFFF</textcolor>
                   <focusedcolor>00FFFFFF</focusedcolor>
                   <texturefocus border="29">pb-pill-58.png</texturefocus>
-                  <texturenofocus border="29">pb-glass-pill-58.png</texturenofocus>
+                  <texturenofocus border="29">pb-pill-cta-58.png</texturenofocus>
                 </control>
-                <!-- Optically centered Play content (bounded cleanly inside 188px pill with scroll for English) -->
+                <!-- Optically centered Play content inside 176px pill -->
                 <control type="group">
                   <animation effect="slide" end="-22,0" time="0" condition="!String.IsEmpty(Window.Property(pb.resuming))">Conditional</animation>
                   <control type="image">
-                    <left>134</left>
-                    <top>519</top>
-                    <width>24</width>
-                    <height>24</height>
+                    <left>132</left>
+                    <top>520</top>
+                    <width>22</width>
+                    <height>22</height>
                     <aspectratio>keep</aspectratio>
                     <texture>pb-play.png</texture>
                     <colordiffuse>FF090A0F</colordiffuse>
                     <visible>Control.HasFocus(301)</visible>
                   </control>
                   <control type="label">
-                    <left>166</left>
+                    <left>162</left>
                     <top>502</top>
-                    <width>104</width>
+                    <width>88</width>
                     <height>58</height>
                     <font>font25_title</font>
                     <align>left</align>
@@ -3569,9 +3581,9 @@
                     <visible>Control.HasFocus(301) + String.IsEmpty(Window.Property(pb.resuming))</visible>
                   </control>
                   <control type="label">
-                    <left>166</left>
+                    <left>162</left>
                     <top>502</top>
-                    <width>112</width>
+                    <width>104</width>
                     <height>58</height>
                     <font>font25_title</font>
                     <align>left</align>
@@ -3582,19 +3594,19 @@
                     <visible>Control.HasFocus(301) + !String.IsEmpty(Window.Property(pb.resuming))</visible>
                   </control>
                   <control type="image">
-                    <left>134</left>
-                    <top>519</top>
-                    <width>24</width>
-                    <height>24</height>
+                    <left>132</left>
+                    <top>520</top>
+                    <width>22</width>
+                    <height>22</height>
                     <aspectratio>keep</aspectratio>
                     <texture>pb-play.png</texture>
                     <colordiffuse>FFF5F7FA</colordiffuse>
                     <visible>!Control.HasFocus(301)</visible>
                   </control>
                   <control type="label">
-                    <left>166</left>
+                    <left>162</left>
                     <top>502</top>
-                    <width>104</width>
+                    <width>88</width>
                     <height>58</height>
                     <font>font25_title</font>
                     <align>left</align>
@@ -3605,9 +3617,9 @@
                     <visible>!Control.HasFocus(301) + String.IsEmpty(Window.Property(pb.resuming))</visible>
                   </control>
                   <control type="label">
-                    <left>166</left>
+                    <left>162</left>
                     <top>502</top>
-                    <width>112</width>
+                    <width>104</width>
                     <height>58</height>
                     <font>font25_title</font>
                     <align>left</align>
@@ -3622,7 +3634,7 @@
                 <control type="progress">
                   <left>116</left>
                   <top>552</top>
-                  <width>132</width>
+                  <width>120</width>
                   <height>3</height>
                   <info>Window.Property(pb.play_progress)</info>
                   <texturebg colordiffuse="33090A0F">pb-solid.png</texturebg>
@@ -3635,7 +3647,7 @@
                 <control type="progress">
                   <left>116</left>
                   <top>552</top>
-                  <width>132</width>
+                  <width>120</width>
                   <height>3</height>
                   <info>Window.Property(pb.play_progress)</info>
                   <texturebg colordiffuse="38FFFFFF">pb-solid.png</texturebg>
@@ -3650,22 +3662,23 @@
               <!-- 305: Restart Circular Icon Button (shown ONLY when resuming from progress!) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.resuming))</visible>
-                <animation effect="zoom" start="100" end="108" center="319,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(305) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <animation effect="zoom" start="100" end="108" center="305,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(305) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="305">
-                  <left>290</left>
+                  <left>276</left>
                   <top>502</top>
                   <width>58</width>
                   <height>58</height>
                   <onleft>301</onleft>
-                  <onright>306</onright>
+                  <onright condition="!String.IsEmpty(Window.Property(pb.multi_version))">311</onright>
+                  <onright condition="String.IsEmpty(Window.Property(pb.multi_version))">306</onright>
                   <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                   <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                  <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                   <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.resuming))</visible>
                   <font>font13</font>
                   <label>$INFO[Window.Property(pb.restart)]</label>
@@ -3675,7 +3688,7 @@
                   <texturenofocus>pb-circle-glass.png</texturenofocus>
                 </control>
                 <control type="image">
-                  <left>306</left>
+                  <left>292</left>
                   <top>518</top>
                   <width>26</width>
                   <height>26</height>
@@ -3685,7 +3698,7 @@
                   <visible>Control.HasFocus(305)</visible>
                 </control>
                 <control type="image">
-                  <left>306</left>
+                  <left>292</left>
                   <top>518</top>
                   <width>26</width>
                   <height>26</height>
@@ -3695,7 +3708,7 @@
                   <visible>!Control.HasFocus(305)</visible>
                 </control>
                 <control type="label">
-                  <left>239</left>
+                  <left>225</left>
                   <top>565</top>
                   <width>160</width>
                   <height>22</height>
@@ -3709,71 +3722,163 @@
                 </control>
               </control>
 
-              <!-- Secondary Action Controls (shift -72px seamlessly when Restart 305 is hidden) -->
+              <!-- Secondary Action Controls (shift -70px seamlessly when Restart 305 is hidden) -->
               <control type="group">
-                <animation effect="slide" end="-72,0" time="0" condition="String.IsEmpty(Window.Property(pb.resuming))">Conditional</animation>
+                <animation effect="slide" end="-70,0" time="0" condition="String.IsEmpty(Window.Property(pb.resuming))">Conditional</animation>
 
-              <!-- 306: LIVE Audio Track Selector Pill (exact 58px 1:1 pill, displays RAW original audio track name!) -->
+              <!-- 311: LIVE Version Selector Pill (unified frosted glass + disclosure chevron, shown ONLY when multi-version!) -->
               <control type="group">
-                <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="zoom" start="100" end="104" center="499,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(306) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
-                <control type="button" id="306">
-                  <left>362</left>
+                <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.multi_version))</visible>
+                <animation effect="zoom" start="100" end="104" center="448,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(311) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <control type="button" id="311">
+                  <left>346</left>
                   <top>502</top>
-                  <width>274</width>
+                  <width>204</width>
                   <height>58</height>
                   <onleft condition="!String.IsEmpty(Window.Property(pb.resuming))">305</onleft>
                   <onleft condition="String.IsEmpty(Window.Property(pb.resuming))">301</onleft>
+                  <onright>306</onright>
+                  <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
+                  <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.multi_version))</visible>
+                  <font>font12</font>
+                  <label>$INFO[Window.Property(pb.version)]</label>
+                  <textcolor>00FFFFFF</textcolor>
+                  <focusedcolor>00FFFFFF</focusedcolor>
+                  <texturefocus border="29">pb-pill-58.png</texturefocus>
+                  <texturenofocus border="29">pb-pill-frosted-58.png</texturenofocus>
+                </control>
+                <control type="image">
+                  <left>364</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-version.png</texture>
+                  <colordiffuse>FF090A0F</colordiffuse>
+                  <visible>Control.HasFocus(311)</visible>
+                </control>
+                <control type="image">
+                  <left>364</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-version.png</texture>
+                  <colordiffuse>E6F5F7FA</colordiffuse>
+                  <visible>!Control.HasFocus(311)</visible>
+                </control>
+                <control type="label">
+                  <left>394</left>
+                  <top>502</top>
+                  <width>126</width>
+                  <height>58</height>
+                  <font>font12</font>
+                  <align>left</align>
+                  <aligny>center</aligny>
+                  <textcolor>FF090A0F</textcolor>
+                  <label>$INFO[Window.Property(pb.version_active)]</label>
+                  <scroll>true</scroll>
+                  <visible>Control.HasFocus(311)</visible>
+                </control>
+                <control type="label">
+                  <left>394</left>
+                  <top>502</top>
+                  <width>126</width>
+                  <height>58</height>
+                  <font>font12</font>
+                  <align>left</align>
+                  <aligny>center</aligny>
+                  <textcolor>EEF4FAFF</textcolor>
+                  <label>$INFO[Window.Property(pb.version_active)]</label>
+                  <scroll>false</scroll>
+                  <visible>!Control.HasFocus(311)</visible>
+                </control>
+                <control type="image">
+                  <left>524</left>
+                  <top>524</top>
+                  <width>14</width>
+                  <height>14</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-chevron-down.png</texture>
+                  <colordiffuse>CC090A0F</colordiffuse>
+                  <visible>Control.HasFocus(311)</visible>
+                </control>
+                <control type="image">
+                  <left>524</left>
+                  <top>524</top>
+                  <width>14</width>
+                  <height>14</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-chevron-down.png</texture>
+                  <colordiffuse>85F5F7FA</colordiffuse>
+                  <visible>!Control.HasFocus(311)</visible>
+                </control>
+              </control>
+
+              <!-- Stream & Utility Controls (shift +216px seamlessly when Version 311 is shown) -->
+              <control type="group">
+                <animation effect="slide" end="216,0" time="0" condition="!String.IsEmpty(Window.Property(pb.multi_version))">Conditional</animation>
+
+              <!-- 306: LIVE Audio Track Selector Pill (unified frosted glass + disclosure chevron, RAW track name!) -->
+              <control type="group">
+                <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
+                <animation effect="zoom" start="100" end="104" center="470,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(306) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <control type="button" id="306">
+                  <left>346</left>
+                  <top>502</top>
+                  <width>248</width>
+                  <height>58</height>
+                  <onleft condition="!String.IsEmpty(Window.Property(pb.multi_version))">311</onleft>
+                  <onleft condition="String.IsEmpty(Window.Property(pb.multi_version)) + !String.IsEmpty(Window.Property(pb.resuming))">305</onleft>
+                  <onleft condition="String.IsEmpty(Window.Property(pb.multi_version)) + String.IsEmpty(Window.Property(pb.resuming))">301</onleft>
                   <onright>307</onright>
                   <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                   <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                  <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                   <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
                   <font>font12</font>
                   <label>$INFO[Window.Property(pb.audio)]</label>
                   <textcolor>00FFFFFF</textcolor>
                   <focusedcolor>00FFFFFF</focusedcolor>
                   <texturefocus border="29">pb-pill-58.png</texturefocus>
-                  <texturenofocus>-</texturenofocus>
+                  <texturenofocus border="29">pb-pill-frosted-58.png</texturenofocus>
                 </control>
                 <control type="image">
-                  <left>362</left>
-                  <top>502</top>
-                  <width>274</width>
-                  <height>58</height>
-                  <aspectratio>stretch</aspectratio>
-                  <texture border="29" fallback="pb-glass-pill-58.png">$INFO[Window.Property(pb.audio_pill)]</texture>
-                  <visible>!Control.HasFocus(306)</visible>
-                </control>
-                <control type="image">
-                  <left>382</left>
-                  <top>519</top>
-                  <width>24</width>
-                  <height>24</height>
+                  <left>364</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
                   <aspectratio>keep</aspectratio>
                   <texture>pb-audio.png</texture>
                   <colordiffuse>FF090A0F</colordiffuse>
                   <visible>Control.HasFocus(306)</visible>
                 </control>
                 <control type="image">
-                  <left>382</left>
-                  <top>519</top>
-                  <width>24</width>
-                  <height>24</height>
+                  <left>364</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
                   <aspectratio>keep</aspectratio>
                   <texture>pb-audio.png</texture>
                   <colordiffuse>E6F5F7FA</colordiffuse>
                   <visible>!Control.HasFocus(306)</visible>
                 </control>
                 <control type="label">
-                  <left>414</left>
+                  <left>394</left>
                   <top>502</top>
-                  <width>206</width>
+                  <width>170</width>
                   <height>58</height>
                   <font>font12</font>
                   <align>left</align>
@@ -3784,82 +3889,102 @@
                   <visible>Control.HasFocus(306)</visible>
                 </control>
                 <control type="label">
-                  <left>414</left>
+                  <left>394</left>
                   <top>502</top>
-                  <width>206</width>
+                  <width>170</width>
                   <height>58</height>
                   <font>font12</font>
                   <align>left</align>
                   <aligny>center</aligny>
-                  <textcolor>E6EEF4FC</textcolor>
+                  <textcolor>EEF4FAFF</textcolor>
                   <label>$INFO[Window.Property(pb.audio_active)]</label>
                   <scroll>false</scroll>
                   <visible>!Control.HasFocus(306)</visible>
                 </control>
+                <control type="image">
+                  <left>568</left>
+                  <top>524</top>
+                  <width>14</width>
+                  <height>14</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-chevron-down.png</texture>
+                  <colordiffuse>CC090A0F</colordiffuse>
+                  <visible>Control.HasFocus(306)</visible>
+                </control>
+                <control type="image">
+                  <left>568</left>
+                  <top>524</top>
+                  <width>14</width>
+                  <height>14</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-chevron-down.png</texture>
+                  <colordiffuse>85F5F7FA</colordiffuse>
+                  <visible>!Control.HasFocus(306)</visible>
+                </control>
               </control>
 
-              <!-- 307: LIVE Subtitle Track Selector Pill (dims subtly when video has no subtitles) -->
+              <!-- 307: LIVE Subtitle Track Selector Pill (unified frosted glass + chevron, dims cleanly when empty) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="zoom" start="100" end="104" center="762,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <animation effect="zoom" start="100" end="104" center="700,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="307">
-                  <left>650</left>
+                  <left>606</left>
                   <top>502</top>
-                  <width>224</width>
+                  <width>188</width>
                   <height>58</height>
                   <onleft>306</onleft>
                   <onright condition="!String.IsEmpty(Window.Property(pb.series))">303</onright>
                   <onright condition="String.IsEmpty(Window.Property(pb.series))">308</onright>
                   <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                   <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                  <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                   <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
                   <font>font12</font>
                   <label>$INFO[Window.Property(pb.subtitle)]</label>
                   <textcolor>00FFFFFF</textcolor>
                   <focusedcolor>00FFFFFF</focusedcolor>
                   <texturefocus border="29">pb-pill-58.png</texturefocus>
-                  <texturenofocus border="29">pb-pill-sub-58.png</texturenofocus>
+                  <texturenofocus border="29">pb-pill-frosted-58.png</texturenofocus>
                 </control>
                 <control type="image">
-                  <left>670</left>
-                  <top>519</top>
-                  <width>24</width>
-                  <height>24</height>
+                  <left>624</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
                   <aspectratio>keep</aspectratio>
                   <texture>pb-subtitle.png</texture>
                   <colordiffuse>FF090A0F</colordiffuse>
                   <visible>Control.HasFocus(307)</visible>
                 </control>
                 <control type="image">
-                  <left>670</left>
-                  <top>519</top>
-                  <width>24</width>
-                  <height>24</height>
+                  <left>624</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
                   <aspectratio>keep</aspectratio>
                   <texture>pb-subtitle.png</texture>
                   <colordiffuse>E6F5F7FA</colordiffuse>
                   <visible>!Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.sub_empty))</visible>
                 </control>
                 <control type="image">
-                  <left>670</left>
-                  <top>519</top>
-                  <width>24</width>
-                  <height>24</height>
+                  <left>624</left>
+                  <top>520</top>
+                  <width>22</width>
+                  <height>22</height>
                   <aspectratio>keep</aspectratio>
                   <texture>pb-subtitle.png</texture>
                   <colordiffuse>70F5F7FA</colordiffuse>
                   <visible>!Control.HasFocus(307) + !String.IsEmpty(Window.Property(pb.sub_empty))</visible>
                 </control>
                 <control type="label">
-                  <left>702</left>
+                  <left>654</left>
                   <top>502</top>
-                  <width>158</width>
+                  <width>110</width>
                   <height>58</height>
                   <font>font12</font>
                   <align>left</align>
@@ -3870,22 +3995,22 @@
                   <visible>Control.HasFocus(307)</visible>
                 </control>
                 <control type="label">
-                  <left>702</left>
+                  <left>654</left>
                   <top>502</top>
-                  <width>158</width>
+                  <width>110</width>
                   <height>58</height>
                   <font>font12</font>
                   <align>left</align>
                   <aligny>center</aligny>
-                  <textcolor>E6EEF4FC</textcolor>
+                  <textcolor>EEF4FAFF</textcolor>
                   <label>$INFO[Window.Property(pb.sub_active)]</label>
                   <scroll>false</scroll>
                   <visible>!Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.sub_empty))</visible>
                 </control>
                 <control type="label">
-                  <left>702</left>
+                  <left>654</left>
                   <top>502</top>
-                  <width>158</width>
+                  <width>122</width>
                   <height>58</height>
                   <font>font12</font>
                   <align>left</align>
@@ -3895,14 +4020,34 @@
                   <scroll>false</scroll>
                   <visible>!Control.HasFocus(307) + !String.IsEmpty(Window.Property(pb.sub_empty))</visible>
                 </control>
+                <control type="image">
+                  <left>768</left>
+                  <top>524</top>
+                  <width>14</width>
+                  <height>14</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-chevron-down.png</texture>
+                  <colordiffuse>CC090A0F</colordiffuse>
+                  <visible>Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.sub_empty))</visible>
+                </control>
+                <control type="image">
+                  <left>768</left>
+                  <top>524</top>
+                  <width>14</width>
+                  <height>14</height>
+                  <aspectratio>keep</aspectratio>
+                  <texture>pb-chevron-down.png</texture>
+                  <colordiffuse>85F5F7FA</colordiffuse>
+                  <visible>!Control.HasFocus(307) + String.IsEmpty(Window.Property(pb.sub_empty))</visible>
+                </control>
               </control>
 
               <!-- 303: Queue / Binge Play Circular Icon Button (Series only) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.series))</visible>
-                <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(303) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <animation effect="zoom" start="100" end="108" center="835,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(303) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="303">
-                  <left>888</left>
+                  <left>806</left>
                   <top>502</top>
                   <width>58</width>
                   <height>58</height>
@@ -3910,12 +4055,12 @@
                   <onright>308</onright>
                   <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                   <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                  <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                   <visible>!String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.series))</visible>
                   <font>font13</font>
                   <label>$INFO[Window.Property(pb.queue)]</label>
@@ -3925,7 +4070,7 @@
                   <texturenofocus>pb-circle-glass.png</texturenofocus>
                 </control>
                 <control type="image">
-                  <left>904</left>
+                  <left>822</left>
                   <top>518</top>
                   <width>26</width>
                   <height>26</height>
@@ -3935,7 +4080,7 @@
                   <visible>Control.HasFocus(303)</visible>
                 </control>
                 <control type="image">
-                  <left>904</left>
+                  <left>822</left>
                   <top>518</top>
                   <width>26</width>
                   <height>26</height>
@@ -3945,7 +4090,7 @@
                   <visible>!Control.HasFocus(303)</visible>
                 </control>
                 <control type="label">
-                  <left>837</left>
+                  <left>755</left>
                   <top>565</top>
                   <width>160</width>
                   <height>22</height>
@@ -3962,12 +4107,12 @@
               <!-- 308 (Watched Toggle) & 309 (Rate Star) Circular Icon Buttons (stable X on Movies!) -->
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
-                <animation effect="slide" end="72,0" time="0" condition="!String.IsEmpty(Window.Property(pb.series))">Conditional</animation>
+                <animation effect="slide" end="70,0" time="0" condition="!String.IsEmpty(Window.Property(pb.series))">Conditional</animation>
                 <!-- 308: Watched Toggle -->
                 <control type="group">
-                  <animation effect="zoom" start="100" end="108" center="917,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(308) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                  <animation effect="zoom" start="100" end="108" center="835,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(308) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                   <control type="button" id="308">
-                    <left>888</left>
+                    <left>806</left>
                     <top>502</top>
                     <width>58</width>
                     <height>58</height>
@@ -3976,12 +4121,12 @@
                     <onright>309</onright>
                     <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                     <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                    <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                    <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                     <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
                     <font>font13</font>
                     <label>$INFO[Window.Property(pb.watch_label)]</label>
@@ -3991,7 +4136,7 @@
                     <texturenofocus>pb-circle-glass.png</texturenofocus>
                   </control>
                   <control type="image">
-                    <left>905</left>
+                    <left>823</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4001,7 +4146,7 @@
                     <visible>Control.HasFocus(308)</visible>
                   </control>
                   <control type="image">
-                    <left>905</left>
+                    <left>823</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4011,7 +4156,7 @@
                     <visible>!Control.HasFocus(308) + !String.IsEmpty(Window.Property(pb.is_watched))</visible>
                   </control>
                   <control type="image">
-                    <left>905</left>
+                    <left>823</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4021,7 +4166,7 @@
                     <visible>!Control.HasFocus(308) + String.IsEmpty(Window.Property(pb.is_watched))</visible>
                   </control>
                   <control type="label">
-                    <left>837</left>
+                    <left>755</left>
                     <top>565</top>
                     <width>160</width>
                     <height>22</height>
@@ -4037,9 +4182,9 @@
 
                 <!-- 309: Rate Star -->
                 <control type="group">
-                  <animation effect="zoom" start="100" end="108" center="989,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(309) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                  <animation effect="zoom" start="100" end="108" center="905,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(309) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                   <control type="button" id="309">
-                    <left>960</left>
+                    <left>876</left>
                     <top>502</top>
                     <width>58</width>
                     <height>58</height>
@@ -4048,12 +4193,12 @@
                     <onright condition="!String.IsEmpty(Window.Property(pb.series)) | String.IsEmpty(Window.Property(pb.has_trailer))">noop</onright>
                     <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                     <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                    <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                    <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                    <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
+                    <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                     <visible>!String.IsEmpty(Window.Property(pb.playable))</visible>
                     <font>font13</font>
                     <label>$INFO[Window.Property(pb.rate_label)]</label>
@@ -4063,7 +4208,7 @@
                     <texturenofocus>pb-circle-glass.png</texturenofocus>
                   </control>
                   <control type="image">
-                    <left>977</left>
+                    <left>893</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4073,7 +4218,7 @@
                     <visible>Control.HasFocus(309) + !String.IsEmpty(Window.Property(pb.is_rated))</visible>
                   </control>
                   <control type="image">
-                    <left>977</left>
+                    <left>893</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4083,7 +4228,7 @@
                     <visible>Control.HasFocus(309) + String.IsEmpty(Window.Property(pb.is_rated))</visible>
                   </control>
                   <control type="image">
-                    <left>977</left>
+                    <left>893</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4093,7 +4238,7 @@
                     <visible>!Control.HasFocus(309) + !String.IsEmpty(Window.Property(pb.is_rated))</visible>
                   </control>
                   <control type="image">
-                    <left>977</left>
+                    <left>893</left>
                     <top>519</top>
                     <width>24</width>
                     <height>24</height>
@@ -4103,7 +4248,7 @@
                     <visible>!Control.HasFocus(309) + String.IsEmpty(Window.Property(pb.is_rated))</visible>
                   </control>
                   <control type="label">
-                    <left>909</left>
+                    <left>825</left>
                     <top>565</top>
                     <width>160</width>
                     <height>22</height>
@@ -4122,9 +4267,9 @@
               <control type="group">
                 <visible>!String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.has_trailer))</visible>
                 <animation effect="fade" start="0" end="100" time="150">Visible</animation>
-                <animation effect="zoom" start="100" end="108" center="1061,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(304) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
+                <animation effect="zoom" start="100" end="108" center="975,531" time="135" tween="cubic" easing="out" condition="Control.HasFocus(304) + String.IsEmpty(Window.Property(pb.reduce_motion))">Conditional</animation>
                 <control type="button" id="304">
-                  <left>1032</left>
+                  <left>946</left>
                   <top>502</top>
                   <width>58</width>
                   <height>58</height>
@@ -4132,12 +4277,12 @@
                   <onright>noop</onright>
                   <onup condition="!String.IsEmpty(Window.Property(pb.clipped))">302</onup>
                   <onup condition="String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
-                  <ondown condition="!String.IsEmpty(Window.Property(pb.has310))">310</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
-                  <ondown condition="String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
+                  <ondown condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.has320))">320</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has330))">330</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has350)) + String.IsEmpty(Window.Property(pb.has360))">350</ondown>
+                  <ondown condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
                   <visible>!String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.series)) + !String.IsEmpty(Window.Property(pb.has_trailer))</visible>
                   <font>font13</font>
                   <label>$INFO[Window.Property(pb.trailer)]</label>
@@ -4147,7 +4292,7 @@
                   <texturenofocus>pb-circle-glass.png</texturenofocus>
                 </control>
                 <control type="image">
-                  <left>1048</left>
+                  <left>962</left>
                   <top>518</top>
                   <width>26</width>
                   <height>26</height>
@@ -4157,7 +4302,7 @@
                   <visible>Control.HasFocus(304)</visible>
                 </control>
                 <control type="image">
-                  <left>1048</left>
+                  <left>962</left>
                   <top>518</top>
                   <width>26</width>
                   <height>26</height>
@@ -4167,7 +4312,7 @@
                   <visible>!Control.HasFocus(304)</visible>
                 </control>
                 <control type="label">
-                  <left>981</left>
+                  <left>895</left>
                   <top>565</top>
                   <width>160</width>
                   <height>22</height>
@@ -4179,6 +4324,7 @@
                   <label>$INFO[Window.Property(pb.trailer)]</label>
                   <visible>Control.HasFocus(304)</visible>
                 </control>
+              </control>
               </control>
               </control>
             </control>
@@ -4199,7 +4345,15 @@
             <height>48</height>
             <onleft>noop</onleft>
             <onright>noop</onright>
-            <onup condition="!String.IsEmpty(Window.Property(pb.playable))">301</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + [String.IsEqual(Window.Property(pb.action_btn),301) | String.IsEmpty(Window.Property(pb.action_btn))]">301</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),305)">305</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),311)">311</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),306)">306</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),307)">307</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),303)">303</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),308)">308</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),309)">309</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),304)">304</onup>
             <onup condition="String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
             <onup condition="String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
             <ondown condition="!String.IsEmpty(Window.Property(pb.has320))">320</ondown>
@@ -4363,7 +4517,18 @@
             <height>326</height>
             <onleft>noop</onleft>
             <onright>noop</onright>
-            <onup>310</onup>
+            <onup condition="!String.IsEmpty(Window.Property(pb.multi_season))">310</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + [String.IsEqual(Window.Property(pb.action_btn),301) | String.IsEmpty(Window.Property(pb.action_btn))]">301</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),305)">305</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),311)">311</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),306)">306</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),307)">307</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),303)">303</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),308)">308</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),309)">309</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),304)">304</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
             <ondown condition="!String.IsEmpty(Window.Property(pb.has330))">330</ondown>
             <ondown condition="String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has360))">360</ondown>
             <ondown condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
@@ -4646,10 +4811,18 @@
             <onleft>noop</onleft>
             <onright>noop</onright>
             <onup condition="!String.IsEmpty(Window.Property(pb.has320))">320</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has310))">310</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.playable))">301</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.multi_season))">310</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + [String.IsEqual(Window.Property(pb.action_btn),301) | String.IsEmpty(Window.Property(pb.action_btn))]">301</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),305)">305</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),311)">311</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),306)">306</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),307)">307</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),303)">303</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),308)">308</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),309)">309</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),304)">304</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
             <ondown condition="!String.IsEmpty(Window.Property(pb.has360))">360</ondown>
             <ondown condition="String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has350))">350</ondown>
             <ondown condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
@@ -4857,10 +5030,18 @@
             <onright>noop</onright>
             <onup condition="!String.IsEmpty(Window.Property(pb.has330))">330</onup>
             <onup condition="String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has320))">320</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has310))">310</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.playable))">301</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.multi_season))">310</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + [String.IsEqual(Window.Property(pb.action_btn),301) | String.IsEmpty(Window.Property(pb.action_btn))]">301</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),305)">305</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),311)">311</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),306)">306</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),307)">307</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),303)">303</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),308)">308</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),309)">309</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),304)">304</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
             <ondown condition="!String.IsEmpty(Window.Property(pb.has350))">350</ondown>
             <ondown condition="String.IsEmpty(Window.Property(pb.has350))">noop</ondown>
             <visible>!String.IsEmpty(Window.Property(pb.has360))</visible>
@@ -5104,10 +5285,18 @@
             <onup condition="!String.IsEmpty(Window.Property(pb.has360))">360</onup>
             <onup condition="String.IsEmpty(Window.Property(pb.has360)) + !String.IsEmpty(Window.Property(pb.has330))">330</onup>
             <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + !String.IsEmpty(Window.Property(pb.has320))">320</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.has310))">310</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + !String.IsEmpty(Window.Property(pb.playable))">301</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
-            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.has310)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + !String.IsEmpty(Window.Property(pb.multi_season))">310</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + [String.IsEqual(Window.Property(pb.action_btn),301) | String.IsEmpty(Window.Property(pb.action_btn))]">301</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),305)">305</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),311)">311</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),306)">306</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),307)">307</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),303)">303</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),308)">308</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),309)">309</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + !String.IsEmpty(Window.Property(pb.playable)) + String.IsEqual(Window.Property(pb.action_btn),304)">304</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + !String.IsEmpty(Window.Property(pb.clipped))">302</onup>
+            <onup condition="String.IsEmpty(Window.Property(pb.has360)) + String.IsEmpty(Window.Property(pb.has330)) + String.IsEmpty(Window.Property(pb.has320)) + String.IsEmpty(Window.Property(pb.multi_season)) + String.IsEmpty(Window.Property(pb.playable)) + String.IsEmpty(Window.Property(pb.clipped))">noop</onup>
             <ondown>noop</ondown>
             <visible>!String.IsEmpty(Window.Property(pb.has350))</visible>
             <orientation>horizontal</orientation>
@@ -5437,14 +5626,17 @@
         <visible>!String.IsEqual(Window.Property(pb.modal_anchor),center) + !String.IsEqual(Window.Property(pb.modal_anchor),text)</visible>
         <!-- Position per anchor -->
         <animation effect="slide" end="1296,106" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),top)">Conditional</animation>
-        <animation effect="slide" end="362,594" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_movie)">Conditional</animation>
-        <animation effect="slide" end="362,482" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_series)">Conditional</animation>
-        <animation effect="slide" end="650,594" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_movie)">Conditional</animation>
-        <animation effect="slide" end="650,482" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_series)">Conditional</animation>
-        <!-- Sync X offset when Restart 305 is hidden, and Y offset when Hero AV specs or Ratings collapse -->
-        <animation effect="slide" end="-72,0" time="0" condition="String.IsEmpty(Window.Property(pb.resuming)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
-        <animation effect="slide" end="0,-42" time="0" condition="String.IsEmpty(Window.Property(pb.has_specs)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
-        <animation effect="slide" end="0,-38" time="0" condition="String.IsEmpty(Window.Property(pb.has340)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="346,594" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),ver_movie)">Conditional</animation>
+        <animation effect="slide" end="346,482" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),ver_series)">Conditional</animation>
+        <animation effect="slide" end="346,594" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_movie)">Conditional</animation>
+        <animation effect="slide" end="346,482" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_series)">Conditional</animation>
+        <animation effect="slide" end="606,594" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_movie)">Conditional</animation>
+        <animation effect="slide" end="606,482" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_series)">Conditional</animation>
+        <!-- Sync X offset when Restart 305 or Version 311 shifts pills, and Y offset when Hero AV specs or Ratings collapse -->
+        <animation effect="slide" end="-70,0" time="0" condition="String.IsEmpty(Window.Property(pb.resuming)) + [String.IsEqual(Window.Property(pb.modal_anchor),ver_movie) | String.IsEqual(Window.Property(pb.modal_anchor),ver_series) | String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="216,0" time="0" condition="!String.IsEmpty(Window.Property(pb.multi_version)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="0,-42" time="0" condition="String.IsEmpty(Window.Property(pb.has_specs)) + [String.IsEqual(Window.Property(pb.modal_anchor),ver_movie) | String.IsEqual(Window.Property(pb.modal_anchor),ver_series) | String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="0,-38" time="0" condition="String.IsEmpty(Window.Property(pb.has340)) + [String.IsEqual(Window.Property(pb.modal_anchor),ver_movie) | String.IsEqual(Window.Property(pb.modal_anchor),ver_series) | String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
         <!-- Subtle downward slide-in when dropdown opens -->
         <animation effect="slide" start="0,-12" end="0,0" time="150" tween="cubic" easing="out">Visible</animation>
         <control type="group">
@@ -5650,69 +5842,149 @@
         </control>
       </control>
 
-      <!-- B. CENTERED FROSTED LIQUID-GLASS SHEET (540px wide) -->
+      <!-- B. CENTERED FROSTED LIQUID-GLASS SHEET (540px wide, dynamically shrink-wrapped & vertically centered!) -->
       <control type="group">
         <visible>String.IsEqual(Window.Property(pb.modal_anchor),center)</visible>
         <animation effect="zoom" start="96" end="100" center="960,540" time="140" tween="cubic" easing="out" condition="String.IsEmpty(Window.Property(pb.reduce_motion))">Visible</animation>
-        <control type="image">
-          <left>664</left>
-          <top>248</top>
-          <width>592</width>
-          <height>574</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="32" infill="false">pb-shadow.png</texture>
-        </control>
-        <control type="image">
-          <left>690</left>
-          <top>266</top>
-          <width>540</width>
-          <height>530</height>
-          <aspectratio>stretch</aspectratio>
-          <texture border="26">pb-glass-popover.png</texture>
-        </control>
-        <control type="label">
-          <left>716</left>
-          <top>290</top>
-          <width>488</width>
-          <height>40</height>
-          <font>font25_title</font>
-          <align>left</align>
-          <aligny>center</aligny>
-          <textcolor>FFF5F7FA</textcolor>
-          <label>$INFO[Window.Property(pb.modal_title)]</label>
-          <scroll>true</scroll>
-        </control>
-        <control type="label">
-          <left>716</left>
-          <top>330</top>
-          <width>488</width>
-          <height>24</height>
-          <font>font10</font>
-          <align>left</align>
-          <aligny>center</aligny>
-          <textcolor>A8C8D8EE</textcolor>
-          <label>$INFO[Window.Property(pb.modal_sub)]</label>
-          <visible>!String.IsEmpty(Window.Property(pb.modal_sub))</visible>
-        </control>
-        <control type="image">
-          <left>716</left>
-          <top>364</top>
-          <width>488</width>
-          <height>1</height>
-          <texture>pb-solid.png</texture>
-          <colordiffuse>24FFFFFF</colordiffuse>
-        </control>
-        <control type="label">
-          <left>702</left>
-          <top>766</top>
-          <width>516</width>
-          <height>22</height>
-          <font>font10</font>
-          <align>center</align>
-          <aligny>center</aligny>
-          <textcolor>88D4E2F5</textcolor>
-          <label>$INFO[Container(102).CurrentItem] / $INFO[Container(102).NumItems]</label>
-          <visible>Container(102).HasNext | Container(102).HasPrevious</visible>
+        <control type="group">
+          <animation effect="slide" end="690,434" time="0" condition="String.IsEqual(Window.Property(pb.modal_rows),2)">Conditional</animation>
+          <animation effect="slide" end="690,405" time="0" condition="String.IsEqual(Window.Property(pb.modal_rows),3)">Conditional</animation>
+          <animation effect="slide" end="690,376" time="0" condition="String.IsEqual(Window.Property(pb.modal_rows),4)">Conditional</animation>
+          <animation effect="slide" end="690,347" time="0" condition="String.IsEqual(Window.Property(pb.modal_rows),5)">Conditional</animation>
+          <animation effect="slide" end="690,318" time="0" condition="String.IsEqual(Window.Property(pb.modal_rows),6)">Conditional</animation>
+          <animation effect="slide" end="690,306" time="0" condition="String.IsEqual(Window.Property(pb.modal_rows),6plus)">Conditional</animation>
+          <animation effect="slide" end="0,-12" time="0" condition="!String.IsEmpty(Window.Property(pb.modal_sub))">Conditional</animation>
+
+          <!-- No-subtitle compact shells -->
+          <control type="group">
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),2)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>256</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>212</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),3)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>314</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>270</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),4)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>372</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>328</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),5)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>430</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>386</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),6)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>488</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>444</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),6plus)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>512</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>468</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+
+          <!-- With-subtitle shells (+24px header allowance) -->
+          <control type="group">
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),2)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>280</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>236</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),3)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>338</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>294</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),4)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>396</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>352</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),5)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>454</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>410</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),6)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>512</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>468</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+          <control type="group">
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),6plus)</visible>
+            <control type="image"><left>-26</left><top>-18</top><width>592</width><height>536</height><aspectratio>stretch</aspectratio><texture border="32" infill="false">pb-shadow.png</texture></control>
+            <control type="image"><left>0</left><top>0</top><width>540</width><height>492</height><aspectratio>stretch</aspectratio><texture border="26">pb-glass-popover.png</texture></control>
+          </control>
+
+          <control type="label">
+            <left>26</left>
+            <top>18</top>
+            <width>488</width>
+            <height>38</height>
+            <font>font25_title</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>FFF5F7FA</textcolor>
+            <label>$INFO[Window.Property(pb.modal_title)]</label>
+            <scroll>true</scroll>
+          </control>
+          <control type="label">
+            <left>26</left>
+            <top>54</top>
+            <width>488</width>
+            <height>22</height>
+            <font>font10</font>
+            <align>left</align>
+            <aligny>center</aligny>
+            <textcolor>A8C8D8EE</textcolor>
+            <label>$INFO[Window.Property(pb.modal_sub)]</label>
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub))</visible>
+          </control>
+          <control type="image">
+            <left>26</left>
+            <top>64</top>
+            <width>488</width>
+            <height>1</height>
+            <texture>pb-solid.png</texture>
+            <colordiffuse>24FFFFFF</colordiffuse>
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub))</visible>
+          </control>
+          <control type="image">
+            <left>26</left>
+            <top>88</top>
+            <width>488</width>
+            <height>1</height>
+            <texture>pb-solid.png</texture>
+            <colordiffuse>24FFFFFF</colordiffuse>
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub))</visible>
+          </control>
+          <control type="label">
+            <left>12</left>
+            <top>436</top>
+            <width>516</width>
+            <height>22</height>
+            <font>font10</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>88D4E2F5</textcolor>
+            <label>$INFO[Container(102).CurrentItem] / $INFO[Container(102).NumItems]</label>
+            <visible>String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),6plus)</visible>
+          </control>
+          <control type="label">
+            <left>12</left>
+            <top>460</top>
+            <width>516</width>
+            <height>22</height>
+            <font>font10</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>88D4E2F5</textcolor>
+            <label>$INFO[Container(102).CurrentItem] / $INFO[Container(102).NumItems]</label>
+            <visible>!String.IsEmpty(Window.Property(pb.modal_sub)) + String.IsEqual(Window.Property(pb.modal_rows),6plus)</visible>
+          </control>
         </control>
       </control>
 
@@ -5801,15 +6073,24 @@
       <!-- INTERACTIVE CONCENTRIC ROUNDED-RECT LIST (id=102, 516px wide, zero edge clipping!) -->
       <control type="group">
         <animation effect="slide" end="1308,118" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),top)">Conditional</animation>
-        <animation effect="slide" end="374,606" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_movie)">Conditional</animation>
-        <animation effect="slide" end="374,494" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_series)">Conditional</animation>
-        <animation effect="slide" end="662,606" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_movie)">Conditional</animation>
-        <animation effect="slide" end="662,494" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_series)">Conditional</animation>
+        <animation effect="slide" end="358,606" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),ver_movie)">Conditional</animation>
+        <animation effect="slide" end="358,494" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),ver_series)">Conditional</animation>
+        <animation effect="slide" end="358,606" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_movie)">Conditional</animation>
+        <animation effect="slide" end="358,494" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),audio_series)">Conditional</animation>
+        <animation effect="slide" end="618,606" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_movie)">Conditional</animation>
+        <animation effect="slide" end="618,494" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),sub_series)">Conditional</animation>
         <animation effect="slide" end="0,38" time="0" condition="!String.IsEmpty(Window.Property(pb.modal_sub)) + !String.IsEqual(Window.Property(pb.modal_anchor),center) + !String.IsEqual(Window.Property(pb.modal_anchor),text)">Conditional</animation>
-        <animation effect="slide" end="-72,0" time="0" condition="String.IsEmpty(Window.Property(pb.resuming)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
-        <animation effect="slide" end="0,-42" time="0" condition="String.IsEmpty(Window.Property(pb.has_specs)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
-        <animation effect="slide" end="0,-38" time="0" condition="String.IsEmpty(Window.Property(pb.has340)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
-        <animation effect="slide" end="702,380" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center)">Conditional</animation>
+        <animation effect="slide" end="-70,0" time="0" condition="String.IsEmpty(Window.Property(pb.resuming)) + [String.IsEqual(Window.Property(pb.modal_anchor),ver_movie) | String.IsEqual(Window.Property(pb.modal_anchor),ver_series) | String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="216,0" time="0" condition="!String.IsEmpty(Window.Property(pb.multi_version)) + [String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="0,-42" time="0" condition="String.IsEmpty(Window.Property(pb.has_specs)) + [String.IsEqual(Window.Property(pb.modal_anchor),ver_movie) | String.IsEqual(Window.Property(pb.modal_anchor),ver_series) | String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="0,-38" time="0" condition="String.IsEmpty(Window.Property(pb.has340)) + [String.IsEqual(Window.Property(pb.modal_anchor),ver_movie) | String.IsEqual(Window.Property(pb.modal_anchor),ver_series) | String.IsEqual(Window.Property(pb.modal_anchor),audio_movie) | String.IsEqual(Window.Property(pb.modal_anchor),audio_series) | String.IsEqual(Window.Property(pb.modal_anchor),sub_movie) | String.IsEqual(Window.Property(pb.modal_anchor),sub_series)]">Conditional</animation>
+        <animation effect="slide" end="702,514" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),2)">Conditional</animation>
+        <animation effect="slide" end="702,485" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),3)">Conditional</animation>
+        <animation effect="slide" end="702,456" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),4)">Conditional</animation>
+        <animation effect="slide" end="702,427" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),5)">Conditional</animation>
+        <animation effect="slide" end="702,398" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),6)">Conditional</animation>
+        <animation effect="slide" end="702,386" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + String.IsEqual(Window.Property(pb.modal_rows),6plus)">Conditional</animation>
+        <animation effect="slide" end="0,12" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),center) + !String.IsEmpty(Window.Property(pb.modal_sub))">Conditional</animation>
         <animation effect="slide" end="702,776" time="0" condition="String.IsEqual(Window.Property(pb.modal_anchor),text)">Conditional</animation>
         <control type="list" id="102">
           <left>0</left>

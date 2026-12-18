@@ -57,10 +57,13 @@ class Presentation(unittest.TestCase):
                          "简体中文 · 外挂")
 
     def test_full_cast_and_crew(self):
-        cast = [{"tag": "A", "tagKey": str(i)} for i in range(189)]
-        row = {"Role": cast, "Director": cast[:1], "fullCredits": True}
-        self.assertEqual(len(ui.people(row, row)), 190)
-        self.assertEqual(ui.people(row, {})[-1]["role"], "导演")
+        cast = [{"tag": f"Actor {i}", "tagKey": str(i)} for i in range(189)]
+        row = {"Role": cast, "Director": [dict(cast[0], role="Director")], "fullCredits": True}
+        merged = ui.people(row, row)
+        self.assertEqual(len(merged), 190)
+        self.assertEqual(ui.people(row, {})[0]["role"], "导演")
+        self.assertEqual(ui.people(row, {})[0]["tag"], "Actor 0")
+        self.assertEqual(ui.people(row, {})[1]["role"], "演员")
 
     def test_stream_index(self):
         streams = [{"streamType": 3, "id": 8, "external": True}, {"streamType": 3, "id": 3}]
@@ -167,3 +170,20 @@ class Presentation(unittest.TestCase):
         }
         self.assertEqual(ui.primary_rating(row), "★ 8.6")
         self.assertEqual(ui.brief_specs(row), ["4K", "DV"])
+
+    def test_version_pill_and_dropdown_row_disambiguation(self):
+        v_4k_dv = {"id": "10", "width": 3840, "height": 2160, "videoCodec": "hevc", "dynamicRange": "Dolby Vision", "bitrate": 68400, "container": "mkv"}
+        v_1080 = {"id": "11", "width": 1920, "height": 1080, "videoCodec": "h264", "bitrate": 14200, "container": "mp4"}
+        self.assertEqual(ui.version_row(v_4k_dv), ("4K  ·  DV  ·  HEVC", "68.4 Mbps · MKV"))
+        self.assertEqual(ui.version_row(v_1080), ("1080p  ·  H.264", "14.2 Mbps · MP4"))
+        self.assertEqual(ui.version_pill_label(v_4k_dv, [v_4k_dv, v_1080]), "4K · DV")
+        self.assertEqual(ui.version_pill_label(v_1080, [v_4k_dv, v_1080]), "1080p · H.264")
+
+        # Two versions with identical resolution + HDR disambiguate cleanly by bitrate, container, or index
+        v_web = {"id": "12", "width": 3840, "height": 2160, "videoCodec": "hevc", "dynamicRange": "Dolby Vision", "bitrate": 24100, "container": "mp4"}
+        self.assertEqual(ui.version_pill_label(v_4k_dv, [v_4k_dv, v_web]), "4K · DV · 68M")
+        self.assertEqual(ui.version_pill_label(v_web, [v_4k_dv, v_web]), "4K · DV · 24M")
+        v_c1 = {"id": "21", "width": 1920, "height": 1080, "videoCodec": "hevc", "container": "mkv"}
+        v_c2 = {"id": "22", "width": 1920, "height": 1080, "videoCodec": "hevc", "container": "mp4"}
+        self.assertEqual(ui.version_pill_label(v_c1, [v_c1, v_c2]), "1080p · HEVC · MKV")
+        self.assertEqual(ui.version_pill_label(v_c2, [v_c1, v_c2]), "1080p · HEVC · MP4")

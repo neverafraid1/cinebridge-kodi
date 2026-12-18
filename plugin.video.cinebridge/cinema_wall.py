@@ -119,7 +119,7 @@ class WallController:
         sec = spec["section"]
         wall_mode = spec["wall_mode"]
         col_key = spec["collection_key"]
-        size = w.wall_batch()
+        size = self.wall_batch()
         if col_key:
             page_args = ("collections", w.server, "items", col_key, "0", str(size))
         elif sec and wall_mode == "collections":
@@ -220,7 +220,7 @@ class WallController:
             w.sort = ""
             w.genre = ""
             w.genre_title = ""
-        w._set_active_wall_mode(mode)
+        self._set_active_wall_mode(mode)
         w.reload_wall(focus_wall=focus_wall)
 
     def wall_header(self):
@@ -245,8 +245,8 @@ class WallController:
             tr({"title": "标题", "recent": "最近添加", "rating": "评分", "year": "年份"}.get(w.sort, "")),
             tr({"watched": "已观看", "unwatched": "未观看", "uhd": "4K"}.get(w.filter, "")),
         ) if x))
-        w._update_wall_count()
-        w._bind_wall_modes()
+        self._update_wall_count()
+        self._bind_wall_modes()
 
     def _update_wall_count(self):
         w = self.win
@@ -320,7 +320,7 @@ class WallController:
 
     def ensure_scrub(self):
         w = self.win
-        if w.wall_total > w.wall_batch():
+        if w.wall_total > self.wall_batch():
             if len(w.rows.get(SCRUB) or []) != SCRUB_STEPS:
                 w.bind(SCRUB, [{"step": i} for i in range(SCRUB_STEPS)])
         elif w.rows.get(SCRUB):
@@ -345,7 +345,7 @@ class WallController:
             if w.positions.get(JUMP) != active_i:
                 w.positions[JUMP] = active_i
                 w.getControl(JUMP).selectItem(active_i)
-        if w.wall_total > w.wall_batch() and w.rows.get(SCRUB) and w.getFocusId() != SCRUB:
+        if w.wall_total > self.wall_batch() and w.rows.get(SCRUB) and w.getFocusId() != SCRUB:
             step = min(SCRUB_STEPS - 1, max(0, round(global_idx * (SCRUB_STEPS - 1) / max(1, w.wall_total - 1))))
             if w.positions.get(SCRUB) != step:
                 w.positions[SCRUB] = step
@@ -365,7 +365,7 @@ class WallController:
         target_pos = offset - page_start
         w.wall_refocus = refocus_wall
         w.jump_target_pos = None if refocus_wall else target_pos
-        w.pages(WALL, src["kind"], src["key"], target={"pos": target_pos}, start=page_start, clear=False)
+        self.pages(WALL, src["kind"], src["key"], target={"pos": target_pos}, start=page_start, clear=False)
 
     def commit_rail_jump(self, source, refocus_wall=False):
         w = self.win
@@ -391,7 +391,7 @@ class WallController:
     def extend(self, control, direction, step_offset=0):
         w = self.win
         src = w.sources[control]
-        size = w.wall_batch() if control == WALL else BATCH[control]
+        size = self.wall_batch() if control == WALL else BATCH[control]
         if direction > 0:
             start = src["next"]
         elif direction < 0:
@@ -414,7 +414,7 @@ class WallController:
                 filters = (src["target"].get(field) or "auto",)
             args = ("shelf" if control == WALL else "page", w.server, src["kind"], src["key"], str(start), str(size), *filters)
         w.submit(control, lambda: w.read(*args)["page"],
-                 lambda page, s=src, step=step_offset: w.merge(control, page, direction, s, step_offset=step))
+                 lambda page, s=src, step=step_offset: self.merge(control, page, direction, s, step_offset=step))
 
     def merge(self, control, page, direction, expected_src=None, step_offset=0):
         w = self.win
@@ -426,7 +426,7 @@ class WallController:
             w.bind(PEOPLE, people_hits)
         fresh = page.get("items") or []
         rows = w.rows.get(control, [])
-        limit = max(w.wall_batch() * 40, 2000) if control == WALL else BATCH[control] * 6
+        limit = max(self.wall_batch() * 40, 2000) if control == WALL else BATCH[control] * 6
         pos = w.positions.get(control, 0)
         if direction:
             w.selected(control)
@@ -453,7 +453,7 @@ class WallController:
                 append_in_place = True
             rows = rows + fresh
             if len(rows) > limit:
-                chunk = (w.wall_batch() * 12) if control == WALL else BATCH[control] * 2
+                chunk = (self.wall_batch() * 12) if control == WALL else BATCH[control] * 2
                 trim = max(len(rows) - limit, min(chunk, max(0, pos)))
                 src["start"] += trim
                 rows = rows[trim:]
@@ -465,7 +465,10 @@ class WallController:
                 if has_people:
                     w.focus_on(PEOPLE)
             if control == EPISODES:
-                w.focus_on(SEASONS)
+                if len(w.rows.get(SEASONS) or []) > 1:
+                    w.focus_on(SEASONS)
+                else:
+                    w.focus_on(CAST if w.rows.get(CAST) else (RELATED if w.rows.get(RELATED) else 302))
             elif control == SEASONS and w.screen == "detail":
                 w.focus_on(CAST if w.rows.get(CAST) else (RELATED if w.rows.get(RELATED) else 302))
             return
@@ -495,6 +498,8 @@ class WallController:
             w.selected(control)
             live_pos = min(max(0, w.positions.get(control, pos)), len(rows) - 1)
             w.rows[control] = rows
+            if control == SEASONS:
+                w.text("multi_season", "yes" if len(rows) > 1 else "")
             if hasattr(w, "_dom_gen"):
                 w._dom_gen[control] = w._dom_gen.get(control, 0) + 1
             view = w.getControl(control)
@@ -516,7 +521,7 @@ class WallController:
             elif w.screen == "wall":
                 if page.get("total") is not None:
                     w.wall_total = page["total"]
-                    w._update_wall_count()
+                    self._update_wall_count()
                     w.ensure_scrub()
                 w.wall_highlight(rows[pos], immediate=True)
                 w.sync_wall_rail()

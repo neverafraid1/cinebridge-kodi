@@ -19,18 +19,11 @@ class ModalController:
     def __init__(self, win):
         self.win = win
 
-    def open_modal(self, title_text, items, on_select, preselect=0, subtitle="", mode="list", body="", keep_focus=False, anchor="center"):
+    def _render_modal(self, state):
         w = self.win
-        norm = [x if isinstance(x, dict) else {"label": str(x)} for x in items]
-        if w.modal and (keep_focus or w.modal.get("return_focus")):
-            ret = w.modal["return_focus"]
-        else:
-            cur = w.getFocusId()
-            ret = cur if (cur and cur not in (MODAL, MODAL_SCROLL)) else w.focus
-        if not ret or ret in (MODAL, MODAL_SCROLL):
-            ret = w.focus if (w.focus and w.focus not in (MODAL, MODAL_SCROLL)) else w._fallback_focus()
-        if mode == "text":
-            anchor = "text"
+        norm = state["items"]
+        anchor = state["anchor"]
+        subtitle = state["subtitle"]
         anchored_sub = bool(subtitle and anchor not in ("center", "text"))
         if anchored_sub:
             if len(norm) > 6:
@@ -41,22 +34,62 @@ class ModalController:
                 rows_bucket = str(max(2, len(norm) + 1))
         else:
             rows_bucket = "6plus" if len(norm) > 6 else str(max(2, len(norm)))
-        w.modal = dict(mode=mode, items=norm, on_select=on_select, return_focus=ret, anchor=anchor)
+        w.modal = state
         w.text("modal_anchor", anchor)
         w.text("modal_rows", rows_bucket)
-        w.text("modal_title", title_text)
+        w.text("modal_title", state["title"])
         w.text("modal_sub", subtitle)
-        w.text("modal_body", body)
+        w.text("modal_body", state["body"])
         w.text("modal", "yes")
-        w.bind(MODAL, norm, preselect)
+        w.bind(MODAL, norm, state.get("preselect", 0))
         w.focus_on(MODAL)
+
+    def open_modal(self, title_text, items, on_select, preselect=0, subtitle="", mode="list", body="", keep_focus=False, anchor="center", replace=False):
+        w = self.win
+        norm = [x if isinstance(x, dict) else {"label": str(x)} for x in items]
+        if not hasattr(w, "modal_stack"):
+            w.modal_stack = []
+        if mode == "text":
+            anchor = "text"
+        if w.modal and keep_focus:
+            ret = w.modal["return_focus"]
+            is_same = replace or (
+                w.modal.get("title") == title_text
+                and w.modal.get("mode") == mode
+                and w.modal.get("anchor") == anchor
+            )
+            if not is_same:
+                w.selected(MODAL)
+                cur_pos = w.positions.get(MODAL, w.modal.get("preselect", 0))
+                w.modal_stack.append(dict(w.modal, preselect=cur_pos))
+        else:
+            w.modal_stack.clear()
+            if w.modal and w.modal.get("return_focus"):
+                ret = w.modal["return_focus"]
+            else:
+                cur = w.getFocusId()
+                ret = cur if (cur and cur not in (MODAL, MODAL_SCROLL)) else w.focus
+            if not ret or ret in (MODAL, MODAL_SCROLL):
+                ret = w.focus if (w.focus and w.focus not in (MODAL, MODAL_SCROLL)) else w._fallback_focus()
+        state = dict(
+            title=title_text,
+            subtitle=subtitle,
+            mode=mode,
+            body=body,
+            items=norm,
+            on_select=on_select,
+            return_focus=ret,
+            anchor=anchor,
+            preselect=preselect,
+        )
+        self._render_modal(state)
 
     def open_text_modal(self, title_text, body, subtitle="", keep_focus=False):
         w = self.win
         w.open_modal(
             title_text,
             [{"label": tr("关闭"), "centered": True, "accent": True}],
-            lambda _idx: w.close_modal(),
+            lambda _idx: w.pop_modal(),
             preselect=0,
             subtitle=subtitle,
             mode="text",
@@ -65,9 +98,21 @@ class ModalController:
             anchor="text",
         )
 
+    def pop_modal(self):
+        w = self.win
+        stack = getattr(w, "modal_stack", None)
+        if not stack:
+            self.close_modal()
+            return
+        w.modal_seq += 1
+        prev = stack.pop()
+        self._render_modal(prev)
+
     def close_modal(self, refocus=True):
         w = self.win
         w.modal_seq += 1
+        if hasattr(w, "modal_stack"):
+            w.modal_stack.clear()
         if not w.modal:
             return
         ret = w.modal["return_focus"]
@@ -141,7 +186,7 @@ class ModalController:
 
         w.open_modal(tr("搜索"), items, picked, anchor="top")
 
-    def choose_density(self, keep_focus=False):
+    def choose_density(self, keep_focus=False, from_settings=False):
         w = self.win
         items = [{"label": tr("{n} 列").format(n=n), "checked": n == w.wall_cols} for n in WALL_DENSITIES]
         pre = WALL_DENSITIES.index(w.wall_cols)
@@ -149,7 +194,12 @@ class ModalController:
         def picked(idx):
             if 0 <= idx < len(WALL_DENSITIES):
                 w.set_wall_cols(WALL_DENSITIES[idx])
-                w.close_modal()
+                if from_settings:
+                    if getattr(w, "modal_stack", None):
+                        w.modal_stack.pop()
+                    self.open_plugin_settings(keep_focus=True, preselect=3, replace=True)
+                else:
+                    w.close_modal()
 
         w.open_modal(tr("每行海报数"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
 
@@ -229,9 +279,9 @@ class ModalController:
                 return
             kind = keys[choice]
             if kind == "__genre__":
-                w.choose_genre(keep_focus=True)
+                self.choose_genre(keep_focus=True)
             elif kind == "__density__":
-                w.choose_density(keep_focus=True)
+                self.choose_density(keep_focus=True)
             elif kind == "__clear__":
                 w.search = w.sort = w.filter = w.genre = w.genre_title = ""
                 w.wall_mode = "all"
@@ -458,22 +508,39 @@ class ModalController:
             if choice == 0:
                 w.open_sync_settings(keep_focus=True)
             elif choice == 1:
-                w.show_sync_status(keep_focus=True)
+                self.show_sync_status(keep_focus=True)
             elif choice == 2:
-                w.switch_server(keep_focus=True)
+                self.switch_server(keep_focus=True)
             elif choice == 3:
-                w.open_plugin_settings(keep_focus=True)
+                self.open_plugin_settings(keep_focus=True)
             elif choice == 4:
-                w.close_modal()
-                if not xbmcgui.Dialog().yesno("CineBridge", tr("清除本机授权、服务器选择、媒体缓存和待发送的观看进度？")):
-                    return
+                confirm_items = [
+                    {"label": tr("取消")},
+                    {"label": tr("退出登录"), "accent": True},
+                ]
 
-                def logged_out(_reply):
-                    w.alive = False
-                    w._notify()
-                    w.close()
+                def confirmed(idx):
+                    if idx != 1:
+                        w.pop_modal()
+                        return
+                    w.close_modal(refocus=False)
 
-                w.submit("logout", lambda: w.read("logout", allowed=("login",)), logged_out)
+                    def logged_out(_reply):
+                        w.alive = False
+                        w._notify()
+                        w.close()
+
+                    w.submit("logout", lambda: w.read("logout", allowed=("login",)), logged_out)
+
+                w.open_modal(
+                    tr("退出登录"),
+                    confirm_items,
+                    confirmed,
+                    preselect=0,
+                    subtitle=tr("将清除本机授权、媒体缓存和待同步进度"),
+                    keep_focus=True,
+                    anchor="top",
+                )
 
         w.open_modal(w.home.get("name") or "CineBridge", items, picked, anchor="top")
 
@@ -499,11 +566,13 @@ class ModalController:
         def picked(idx):
             if 0 <= idx < len(options):
                 addon.setSettingInt("cinema_startup_delay", options[idx])
-                w.open_plugin_settings(keep_focus=True, preselect=1)
+                if getattr(w, "modal_stack", None):
+                    w.modal_stack.pop()
+                self.open_plugin_settings(keep_focus=True, preselect=1, replace=True)
 
         w.open_modal(tr("启动延迟"), items, picked, preselect=pre, keep_focus=keep_focus, anchor="top")
 
-    def open_plugin_settings(self, keep_focus=False, preselect=0):
+    def open_plugin_settings(self, keep_focus=False, preselect=0, replace=False):
         w = self.win
         addon = xbmcaddon.Addon()
 
@@ -514,7 +583,7 @@ class ModalController:
                 sec = 0
             return tr("立即") if sec == 0 else tr("{n} 秒").format(n=sec)
 
-        def render(pre=0):
+        def render(pre=0, in_place=False):
             auto_start = addon.getSettingBool("cinema_startup")
             prefetch = addon.getSettingBool("prefetch_posters")
             items = [
@@ -546,23 +615,31 @@ class ModalController:
             def picked(idx):
                 if idx == 0:
                     addon.setSettingBool("cinema_startup", not addon.getSettingBool("cinema_startup"))
-                    render(pre=0)
+                    render(pre=0, in_place=True)
                 elif idx == 1:
-                    w.choose_startup_delay(keep_focus=True)
+                    self.choose_startup_delay(keep_focus=True)
                 elif idx == 2:
                     addon.setSettingBool("prefetch_posters", not addon.getSettingBool("prefetch_posters"))
-                    render(pre=2)
+                    render(pre=2, in_place=True)
                 elif idx == 3:
-                    w.choose_density(keep_focus=True)
+                    self.choose_density(keep_focus=True, from_settings=True)
                 elif idx == 4:
                     w.reduce_motion = not w.reduce_motion
                     addon.setSettingBool("reduce_motion", w.reduce_motion)
                     w.text("reduce_motion", "yes" if w.reduce_motion else "")
-                    render(pre=4)
+                    render(pre=4, in_place=True)
 
-            w.open_modal(tr("插件设置"), items, picked, preselect=pre, keep_focus=True if pre or keep_focus else False, anchor="top")
+            w.open_modal(
+                tr("插件设置"),
+                items,
+                picked,
+                preselect=pre,
+                keep_focus=True if pre or keep_focus or in_place else False,
+                anchor="top",
+                replace=in_place,
+            )
 
-        render(preselect)
+        render(preselect, in_place=replace)
 
     def open_sync_settings(self, keep_focus=False):
         w = self.win
@@ -593,7 +670,7 @@ class ModalController:
             def open_library_multiselect():
                 picked_keys = {lib["key"] for lib in libraries if selected is None or lib["key"] in selected}
 
-                def render(pre=0):
+                def render(pre=0, in_place=False):
                     sub = tr("已选 {n} / {total} 项").format(n=len(picked_keys), total=len(libraries))
                     rows = [{"label": tr("保存"), "centered": True, "accent": True}]
                     for lib in libraries:
@@ -616,9 +693,9 @@ class ModalController:
                             picked_keys.remove(lib["key"])
                         else:
                             picked_keys.add(lib["key"])
-                        render(pre=idx)
+                        render(pre=idx, in_place=True)
 
-                    w.open_modal(tr("选择要同步的媒体库"), rows, toggled, preselect=pre, subtitle=sub, keep_focus=True)
+                    w.open_modal(tr("选择要同步的媒体库"), rows, toggled, preselect=pre, subtitle=sub, keep_focus=True, replace=in_place)
 
                 render(0)
 
@@ -689,51 +766,7 @@ class ModalController:
                     return
                 target = servers[choice]["id"]
                 w.close_modal(refocus=True)
-
-                def switched(home):
-                    if w.modal:
-                        w.close_modal(refocus=False)
-                    with w._lock:
-                        all_keys = list(w.jobs.keys())
-                    w._cancel_jobs(all_keys)
-                    w._clear_loading()
-                    for key in (CONTINUE, RECENT, TOP_UNWATCHED, WALL, JUMP, SCRUB, WALL_MODES, PEOPLE, SEASONS, EPISODES, CAST, COLLECTION, RELATED):
-                        w.sources.pop(key, None)
-                        if key in w.rows:
-                            w.bind(key, [])
-                    w.resume_hint.clear()
-                    w.section = w.current = w.series = w.active_season = None
-                    w.wall_total = 0
-                    w.server = home["server"]
-                    w.home = home
-                    w.home_initialized = False
-                    w.wall_cache.clear()
-                    w.wall_tabbed = False
-                    w.stack.clear()
-                    w.screen = "home"
-                    w.track_key = None
-                    w.tracks, w.version = {}, None
-                    w.cached_versions, w.active_audio_stream = [], None
-                    w.hero_art = w.detail_art = w.wall_art = w.wall_logo = ""
-                    w._set_detail_backdrop("")
-                    with w._lock:
-                        w.pending_hero = w.pending_art = w.pending_wallart = None
-                        w.pending_cast = w.pending_opts = w.pending_scrub = w.pending_tab = None
-                        w.pending_season = w.pending_wall_mode = None
-                    w.text("screen", "home")
-                    w.text("wall_tabbed", "")
-                    w.text("server", home.get("name"))
-                    for prop in ("hero", "herologo", "feature", "featureinfo", "featureplot"):
-                        w.text(prop, "")
-                    w._bind_top_tabs(home.get("sections", []), active_key="home")
-                    w.submit("avatar", lambda: w.read("avatar", w.server).get("path"),
-                             lambda path: w.text("avatar", path))
-                    w.focus_on(LIBRARIES if w.rows[LIBRARIES] else 101)
-                    w.load_home(initial=True)
-                    if home.get("chooseSync"):
-                        w.open_sync_settings()
-
-                w.submit("modal", lambda: w.read("select", target, allowed=("sections",)), switched)
+                w.submit("modal", lambda: w.read("select", target, allowed=("sections",)), w.reset_for_server)
 
             w.open_modal(tr("选择 Plex 服务器"), rows, picked, preselect=preselect, keep_focus=keep_focus)
 

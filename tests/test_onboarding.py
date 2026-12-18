@@ -45,13 +45,22 @@ class DirectEntryTests(unittest.TestCase):
         class DummyWindowXML:
             def __init__(self, *args, **kwargs):
                 pass
+        settings_store = {"wall_columns": 7, "cinema_startup_delay": 0}
+        fake_addon = types.SimpleNamespace(
+            getAddonInfo=lambda k: "/tmp",
+            getSettingBool=lambda k: bool(settings_store.get(k, False)),
+            setSettingBool=lambda k, v: settings_store.__setitem__(k, bool(v)),
+            getSettingInt=lambda k: int(settings_store.get(k, 0)),
+            setSettingInt=lambda k, v: settings_store.__setitem__(k, int(v)),
+        )
         return {
             "xbmc": types.SimpleNamespace(
                 log=lambda *a, **k: None, LOGERROR=4, LOGWARNING=3, executebuiltin=lambda *a: None,
                 getCondVisibility=lambda *a: True,
+                getInfoLabel=lambda *a: "",
                 Monitor=lambda: types.SimpleNamespace(abortRequested=lambda: False, waitForAbort=lambda *a: False),
             ),
-            "xbmcaddon": types.SimpleNamespace(Addon=lambda: types.SimpleNamespace(getAddonInfo=lambda k: "/tmp")),
+            "xbmcaddon": types.SimpleNamespace(Addon=lambda: fake_addon),
             "xbmcgui": types.SimpleNamespace(WindowXML=DummyWindowXML, Dialog=dialog_cls, DialogProgress=Mock, Window=lambda _: types.SimpleNamespace(getProperty=lambda k: "", setProperty=lambda *a: None, clearProperty=lambda k: None)),
             "xbmcvfs": types.SimpleNamespace(translatePath=lambda p: p),
             "bridge": types.SimpleNamespace(call=bridge_call, BackendError=RuntimeError),
@@ -62,7 +71,7 @@ class DirectEntryTests(unittest.TestCase):
                 identity=Mock(), media_badges=Mock(), media_info_sheet=Mock(), people=Mock(),
                 person_initials=Mock(), primary_rating=Mock(), quality=Mock(),
                 remaining_text=Mock(), short_plot=Mock(), stream_label=Mock(), stream_row=Mock(),
-                version_label=Mock(), visual_width=Mock(),
+                version_label=Mock(), version_pill_label=Mock(), version_row=Mock(), visual_width=Mock(),
             ),
             "playback": types.SimpleNamespace(
                 RequestError=RuntimeError,
@@ -276,13 +285,11 @@ class DirectEntryTests(unittest.TestCase):
 
         modules = self._base_modules(Mock(), Mock())
         modules["xbmcgui"].ListItem = FakeListItem
-        modules["presentation"].short_plot = lambda t, **kw: (t, False)
-        modules["presentation"].people = lambda *a, **kw: []
-        modules["presentation"].badges = lambda *a, **kw: []
-        modules["presentation"].quality = lambda *a, **kw: ("", "")
-        modules["presentation"].media_badges = lambda *a, **kw: ("", "", "")
-        modules["presentation"].remaining_text = lambda *a, **kw: ""
-        modules["presentation"].audio_only_format = lambda *a, **kw: ""
+        pres_spec = importlib.util.spec_from_file_location("presentation", ADDON_ROOT / "presentation.py")
+        real_pres = importlib.util.module_from_spec(pres_spec)
+        with patch.dict(sys.modules, {"i18n": modules["i18n"]}):
+            pres_spec.loader.exec_module(real_pres)
+        modules["presentation"] = real_pres
 
         with patch.dict(sys.modules, modules):
             cinema = _load_cinema(modules)
@@ -465,6 +472,183 @@ class DirectEntryTests(unittest.TestCase):
             cur_tab_pos[0] = 0
             win.onAction(FakeAct(1))  # Left back onto active "home" within 140ms -> clears pending_tab!
             self.assertIsNone(win.pending_tab)
+
+            # Movie metadata facts line omits Director (shown first in the cast/crew avatar row instead)
+            facts_line = cinema.facts({
+                "type": "movie",
+                "year": 2014,
+                "duration": 169 * 60000,
+                "Genre": [{"tag": "剧情"}, {"tag": "科幻"}],
+                "contentRating": "PG-13",
+                "Director": [{"tag": "克里斯托弗·诺兰"}],
+            })
+            self.assertEqual(facts_line, "2014  ·  169 分钟  ·  剧情 / 科幻  ·  PG-13")
+            self.assertNotIn("诺兰", facts_line)
+
+            # Single-version movie hides Version 311 pill; Multi-version movie shows it on Frame 1 and switches versions live
+            single_movie = {
+                "ratingKey": "501", "type": "movie", "title": "Single",
+                "Media": [{"id": 1, "width": 3840, "height": 2160, "videoCodec": "hevc"}],
+            }
+            win._prepare_local_tracks(single_movie)
+            self.assertEqual(win._props.get("multi_version"), "")
+            self.assertEqual(win._props.get("version_active"), "")
+
+            multi_movie = {
+                "ratingKey": "502", "type": "movie", "title": "Multi",
+                "Media": [
+                    {"id": 101, "width": 3840, "height": 2160, "videoCodec": "hevc", "dynamicRange": "Dolby Vision"},
+                    {"id": 102, "width": 1920, "height": 1080, "videoCodec": "h264"},
+                ],
+            }
+            win.screen = "detail"
+            win.series = None
+            win.current = multi_movie
+            win._prepare_local_tracks(multi_movie)
+            self.assertEqual(win._props.get("multi_version"), "yes")
+            self.assertEqual(win._props.get("version_active"), "4K · DV")
+
+            # After versions load, default_version is armed immediately and clicking 311 switches version + tracks + badges
+            win.cached_versions = [
+                {
+                    "id": "101", "width": 3840, "height": 2160, "videoCodec": "hevc", "dynamicRange": "Dolby Vision",
+                    "bitrate": 62000, "container": "mkv",
+                    "streams": [{"id": 1, "streamType": 2, "codec": "truehd", "profile": "atmos", "channels": 8, "title": "TrueHD Atmos", "selected": True}],
+                },
+                {
+                    "id": "102", "width": 1920, "height": 1080, "videoCodec": "h264",
+                    "bitrate": 12000, "container": "mp4",
+                    "streams": [{"id": 2, "streamType": 2, "codec": "eac3", "channels": 6, "title": "DD+ 5.1", "selected": True}],
+                },
+            ]
+            win.versions_loaded = True
+            win.update_active_tracks()
+            self.assertEqual(win.default_version, "101")
+            self.assertEqual(win._props.get("resolution"), "pb-uhd.png")
+            self.assertEqual(win._props.get("audio_active"), "TrueHD Atmos")
+
+            del win.open_modal
+            controls[cinema.MODAL] = FakeControl()
+            win.onClick(311)
+            self.assertIsNotNone(win.modal)
+            self.assertEqual(win._props.get("modal_anchor"), "ver_movie")
+            self.assertEqual(len(win.modal["items"]), 2)
+            win.modal["on_select"](1)
+            self.assertEqual(win.version, "102")
+            self.assertEqual(win._props.get("version_active"), "1080p · H.264")
+            self.assertEqual(win._props.get("resolution"), "pb-fhd.png")
+            self.assertEqual(win._props.get("audio_active"), "DD+ 5.1")
+
+            # Action Bar focus memory (pb.action_btn) + visibility sanitization
+            win.onFocus(307)
+            self.assertEqual(win._props.get("action_btn"), "307")
+            win.onFocus(311)
+            self.assertEqual(win._props.get("action_btn"), "311")
+            win.cached_versions = []
+            win.versions_loaded = False
+            win._prepare_local_tracks(single_movie)
+            self.assertEqual(win._props.get("multi_version"), "")
+            self.assertEqual(win._props.get("action_btn"), "301")
+
+            # Single-season vs multi-season focus bypass property (pb.multi_season)
+            controls[cinema.SEASONS] = FakeControl()
+            controls[cinema.EPISODES] = FakeControl()
+            win.bind(cinema.SEASONS, [{"ratingKey": "s1", "title": "第 1 季", "active": True}])
+            self.assertEqual(win._props.get("has310"), "yes")
+            self.assertEqual(win._props.get("multi_season"), "")
+            self.assertNotEqual(win._fallback_focus(), cinema.SEASONS)
+            win.bind(cinema.SEASONS, [
+                {"ratingKey": "s1", "title": "第 1 季", "active": True},
+                {"ratingKey": "s2", "title": "第 2 季", "active": False},
+            ])
+            self.assertEqual(win._props.get("multi_season"), "yes")
+
+            # Multi-level modal stack: Back steps up one level, in-place toggles don't bloat stack,
+            # and sign-out confirmation uses frosted open_modal instead of native Dialog.yesno
+            win.close_modal(refocus=False)
+            win.home = {"name": "MyPlex", "sections": []}
+            win.wall_cache = {}
+            win.wall_cols = 7
+            win.reduce_motion = False
+            win.focus = 103
+            win.open_account_menu()
+            self.assertEqual(win._props.get("modal_title"), "MyPlex")
+            self.assertEqual(len(win.modal_stack), 0)
+
+            # Enter Plugin Settings (row 3)
+            win.positions[cinema.MODAL] = 3
+            win.modal["on_select"](3)
+            self.assertEqual(win._props.get("modal_title"), "插件设置")
+            self.assertEqual(len(win.modal_stack), 1)
+            self.assertEqual(win.modal_stack[0]["preselect"], 3)
+
+            # Toggle Reduce Motion twice in-place -> stack depth stays 1
+            win.modal["on_select"](4)
+            win.modal["on_select"](4)
+            self.assertEqual(len(win.modal_stack), 1)
+
+            # Enter Wall Density from Plugin Settings -> picking 8 cols returns to Plugin Settings (row 3)
+            win.positions[cinema.MODAL] = 3
+            win.modal["on_select"](3)
+            self.assertEqual(win._props.get("modal_title"), "每行海报数")
+            self.assertEqual(len(win.modal_stack), 2)
+            win.modal["on_select"](2)  # 8 cols
+            self.assertEqual(win.wall_cols, 8)
+            self.assertEqual(win._props.get("modal_title"), "插件设置")
+            self.assertEqual(len(win.modal_stack), 1)
+
+            # Press Back -> returns to Account Menu at row 3
+            back_act = types.SimpleNamespace(getId=lambda: 10)
+            win.onAction(back_act)
+            self.assertEqual(win._props.get("modal_title"), "MyPlex")
+            self.assertEqual(win.positions.get(cinema.MODAL), 3)
+            self.assertEqual(len(win.modal_stack), 0)
+
+            # Click Sign Out (row 4) -> opens frosted confirmation modal (no native Dialog.yesno), Cancel pops back
+            win.positions[cinema.MODAL] = 4
+            win.modal["on_select"](4)
+            self.assertEqual(win._props.get("modal_title"), "退出登录")
+            self.assertEqual(len(win.modal_stack), 1)
+            win.modal["on_select"](0)  # Cancel
+            self.assertEqual(win._props.get("modal_title"), "MyPlex")
+            self.assertEqual(win.positions.get(cinema.MODAL), 4)
+            win.onAction(back_act)
+            self.assertIsNone(win.modal)
+
+            # Server switch via Cinema.reset_for_server must wipe all detail/wall/version/filter state cleanly
+            controls[cinema.LIBRARIES] = FakeControl()
+            win.default_version = "101"
+            win.default_tracks = {"audio": "1"}
+            win.versions_loaded = True
+            win.trailer = {"ratingKey": "tr1"}
+            win.collection_tag = "蝙蝠侠系列"
+            win.search = "foo"
+            win.filter = "uhd"
+            win.sort = "rating"
+            win.wall_mode = "uhd"
+            win.pending_rail = 99.0
+            win.text("multi_version", "yes")
+            win.text("version_active", "4K · DV")
+            win.text("has_trailer", "yes")
+            win.text("action_btn", "307")
+            win.submit = lambda *a, **k: None
+            win.load_home = lambda **k: None
+            win.reset_for_server({"server": "srv2", "name": "NewPlex", "sections": [{"key": "1", "title": "Movies", "type": "movie"}]})
+            self.assertEqual(win.server, "srv2")
+            self.assertIsNone(win.default_version)
+            self.assertEqual(win.default_tracks, {})
+            self.assertFalse(win.versions_loaded)
+            self.assertIsNone(win.trailer)
+            self.assertEqual(win.collection_tag, "")
+            self.assertEqual(win.search, "")
+            self.assertEqual(win.filter, "")
+            self.assertEqual(win.sort, "")
+            self.assertEqual(win.wall_mode, "all")
+            self.assertIsNone(win.pending_rail)
+            self.assertEqual(win._props.get("multi_version"), "")
+            self.assertEqual(win._props.get("version_active"), "")
+            self.assertEqual(win._props.get("has_trailer"), "")
+            self.assertEqual(win._props.get("action_btn"), "301")
 
 
 if __name__ == "__main__":

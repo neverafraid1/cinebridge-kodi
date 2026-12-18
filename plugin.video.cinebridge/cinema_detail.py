@@ -18,6 +18,8 @@ from presentation import (
     stream_label,
     stream_row,
     version_label,
+    version_pill_label,
+    version_row,
     visual_width,
 )
 
@@ -25,6 +27,7 @@ from presentation import (
 CONTINUE, RECENT, TOP_UNWATCHED = 110, 120, 130
 WALL = 200
 SEASONS, EPISODES, CAST, RELATED, COLLECTION = 310, 320, 330, 350, 360
+DETAIL_ACTION_BTNS = ("301", "305", "311", "306", "307", "303", "308", "309", "304")
 MAX_CAST_ITEMS = 60
 
 
@@ -33,6 +36,21 @@ class DetailController:
 
     def __init__(self, win):
         self.win = win
+
+    def _sanitize_action_btn(self):
+        w = self.win
+        cur = w._props.get("action_btn") or "301"
+        if cur not in DETAIL_ACTION_BTNS:
+            cur = "301"
+        elif cur == "305" and not w._props.get("resuming"):
+            cur = "301"
+        elif cur == "311" and not w._props.get("multi_version"):
+            cur = "301"
+        elif cur == "303" and not w._props.get("series"):
+            cur = "301"
+        elif cur == "304" and (w._props.get("series") or not w._props.get("has_trailer")):
+            cur = "301"
+        w.text("action_btn", cur)
 
     def _set_active_season(self, season_key):
         w = self.win
@@ -70,7 +88,7 @@ class DetailController:
         target_ep = (target or {}).get("ratingKey", "")
         season_key = row["ratingKey"]
         series_key = (w.series or {}).get("ratingKey")
-        w._set_active_season(season_key)
+        self._set_active_season(season_key)
 
         def fetch():
             local = w.read("detail_local", w.server, "season", season_key, "", target_ep,
@@ -84,7 +102,7 @@ class DetailController:
             if w.screen != "detail" or not w.series or w.series.get("ratingKey") != series_key:
                 return
             w.active_season = row
-            w._set_active_season(season_key)
+            self._set_active_season(season_key)
             w.text("empty", "")
             ep_page = bundle.get("episodes") or {}
             episodes = ep_page.get("items") or []
@@ -105,12 +123,17 @@ class DetailController:
                 if active_row and active_row.get("type") == "episode" and active_row.get("ratingKey"):
                     w.load_play_options(active_row["ratingKey"])
             else:
-                w._prepare_tracks_from_bundle(active_row, bundle)
+                self._prepare_tracks_from_bundle(active_row, bundle)
                 w.describe(active_row, immediate_art=True, fetch_opts=False)
             if focus_episodes:
-                w.focus_on(EPISODES if episodes else SEASONS)
+                if episodes:
+                    w.focus_on(EPISODES)
+                elif len(w.rows.get(SEASONS) or []) > 1:
+                    w.focus_on(SEASONS)
+                else:
+                    w.focus_on(w._fallback_focus())
 
-        w._cancel_jobs((EPISODES, 307))
+        w._cancel_jobs((EPISODES, 306, 307, 311))
         with w._lock:
             w.pending_opts = None
         w.submit("open_season", fetch, commit)
@@ -148,7 +171,24 @@ class DetailController:
 
         w._schedule_loading(0.12)
         w.submit("open_screen", fetch,
-                 lambda res: w._commit_detail(res[0], kind, row, origin_focus, is_local=res[1]))
+                 lambda res: self._commit_detail(res[0], kind, row, origin_focus, is_local=res[1]))
+
+    def _sync_version_pill(self, row=None):
+        w = self.win
+        target = row if row is not None else w.current
+        if w.cached_versions or getattr(w, "versions_loaded", False):
+            pool = list(w.cached_versions or [])
+        else:
+            pool = list((target or {}).get("Media") or [])
+        is_multi = len(pool) > 1
+        w.text("multi_version", "yes" if is_multi else "")
+        if is_multi:
+            chosen = next((v for v in pool if w.version and str(v.get("id")) == str(w.version)), None) or pool[0]
+            w.text("version_active", version_pill_label(chosen, pool))
+        else:
+            w.text("version_active", "")
+        self._sanitize_action_btn()
+        return is_multi
 
     def _prepare_local_tracks(self, row):
         w = self.win
@@ -156,6 +196,7 @@ class DetailController:
         w.tracks, w.version = {}, None
         w.default_version, w.default_tracks = None, {}
         w.cached_versions = []
+        w.versions_loaded = False
         w.active_audio_stream = None
         w.trailer = None
         w.text("has_trailer", "")
@@ -164,6 +205,7 @@ class DetailController:
         placeholder_audio = audio_only_format(first_media) if first_media else ""
         w.text("audio_active", placeholder_audio or tr("音轨"))
         w.text("sub_active", tr("字幕"))
+        self._sync_version_pill(row)
 
     def _prepare_tracks_from_bundle(self, row, bundle):
         w = self.win
@@ -171,6 +213,7 @@ class DetailController:
         w.tracks, w.version = {}, None
         w.default_version, w.default_tracks = None, {}
         w.cached_versions = bundle.get("versions") or []
+        w.versions_loaded = True
         w.active_audio_stream = None
         extras = bundle.get("extras") or []
         w.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
@@ -206,7 +249,7 @@ class DetailController:
                     cast = people(w.current, w.series or {})
                     if cast:
                         w._bind_cast(cast)
-                        w.update_facts(w.current, w.series or {}, w._props.get("logo", ""))
+                        self.update_facts(w.current, w.series or {}, w._props.get("logo", ""))
             logo = reply.get("clearLogo") or ""
             if logo and not logo.startswith("http"):
                 if w.series:
@@ -225,10 +268,12 @@ class DetailController:
                 extras = reply.get("extras") or []
                 w.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
                 w.text("has_trailer", "yes" if w.trailer else "")
+                self._sanitize_action_btn()
                 w.cached_versions = reply.get("versions") or []
+                w.versions_loaded = True
                 w.update_active_tracks(refresh_media=True)
                 if w.current and len(w.cached_versions) > 1:
-                    w.update_facts(w.current, w.series or {}, w._props.get("logo", ""))
+                    self.update_facts(w.current, w.series or {}, w._props.get("logo", ""))
 
         w.submit("detail_enrich", lambda: w.read("detail_enrich", srv, kind, item_key, play_key or "", "1" if want_related else "0"), apply)
 
@@ -240,6 +285,7 @@ class DetailController:
         w.navigate("detail", show=False, origin_focus=origin_focus)
         w.text("empty", "")
         w.text("logo", "")
+        w.text("action_btn", "301")
         with w._lock:
             w.pending_art = w.pending_cast = w.pending_opts = w.pending_season = None
         w.detail_art = ""
@@ -299,7 +345,8 @@ class DetailController:
             active_row = episodes[e_idx] if episodes else item
             target_focus = (
                 EPISODES if episodes else
-                SEASONS if seasons else
+                SEASONS if len(seasons) > 1 else
+                301 if (active_row and active_row.get("type") in ("movie", "episode")) else
                 CAST if people(active_row, w.series or {}) else
                 RELATED if w.rows.get(RELATED) else 302
             )
@@ -313,14 +360,14 @@ class DetailController:
         if is_local:
             w._prepare_local_tracks(active_row)
         else:
-            w._prepare_tracks_from_bundle(active_row, bundle)
+            self._prepare_tracks_from_bundle(active_row, bundle)
         w.describe(active_row, immediate_art=True, fetch_opts=False)
         w._clear_loading()
         w.text("screen", "detail")
         w.focus_on(target_focus)
         if is_local:
             play_key = bundle.get("playKey") or (active_row.get("ratingKey") if active_row and active_row.get("type") in ("movie", "episode") else "")
-            w._enrich_detail(kind, item["ratingKey"], play_key, want_related=not bool(w.rows.get(RELATED)))
+            self._enrich_detail(kind, item["ratingKey"], play_key, want_related=not bool(w.rows.get(RELATED)))
 
     def _refresh_series_in_place(self):
         w = self.win
@@ -376,7 +423,7 @@ class DetailController:
             if is_local:
                 w._prepare_local_tracks(active_row)
             else:
-                w._prepare_tracks_from_bundle(active_row, bundle)
+                self._prepare_tracks_from_bundle(active_row, bundle)
             w.describe(active_row, immediate_art=not w.detail_art, fetch_opts=is_local)
 
         w.submit("open_season", fetch, commit)
@@ -413,7 +460,7 @@ class DetailController:
         raw_logo = row.get("clearLogo") or show.get("clearLogo") or ""
         logo = raw_logo if (raw_logo and not raw_logo.startswith("http")) else ""
         w.text("logo", logo)
-        w.update_facts(row, show, logo)
+        self.update_facts(row, show, logo)
         watched = bool(row.get("viewCount"))
         w.text("is_watched", "yes" if watched else "")
         w.text("watch_label", tr("标为未观看") if watched else tr("标为已观看"))
@@ -425,6 +472,7 @@ class DetailController:
             w.tracks, w.version = {}, None
             w.default_version, w.default_tracks = None, {}
             w.cached_versions, w.active_audio_stream = [], None
+            w.versions_loaded = False
             w.trailer = None
             w.text("has_trailer", "")
             w.text("sub_empty", "")
@@ -442,7 +490,8 @@ class DetailController:
                         w.pending_opts = (time.monotonic() + 0.12, w.track_key)
                     w._notify()
 
-        w.media_info(row, show)
+        is_multi = self._sync_version_pill(row)
+        self.media_info(row, show)
         summary = " ".join((row.get("summary") or show.get("summary") or "").split())
         plot, clipped = short_plot(summary, max_units=54, max_lines=3)
         w.text("plot", plot)
@@ -458,9 +507,12 @@ class DetailController:
         w.text("restart", tr("从头播放"))
         w.text("playable", "yes" if row["type"] in ("episode", "movie") else "")
         w.text("poster", show.get("thumb") or row.get("thumb"))
+        self._sanitize_action_btn()
         if w.screen == "detail" and not w.modal:
             cur_f = w.getFocusId()
             if not resuming and (w.focus == 305 or cur_f == 305):
+                w.focus_on(301)
+            elif not is_multi and (w.focus == 311 or cur_f == 311):
                 w.focus_on(301)
             elif not clipped and (w.focus == 302 or cur_f == 302):
                 w.focus_on(w._fallback_focus())
@@ -527,22 +579,29 @@ class DetailController:
             extras = reply.get("extras") or []
             w.trailer = next((e for e in extras if e.get("subtype") == "trailer"), extras[0] if extras else None)
             w.text("has_trailer", "yes" if w.trailer else "")
+            self._sanitize_action_btn()
             w.cached_versions = reply.get("versions") or []
+            w.versions_loaded = True
             w.update_active_tracks()
             if w.current and len(w.cached_versions) > 1:
-                w.update_facts(w.current, w.series or {}, w._props.get("logo", ""))
+                self.update_facts(w.current, w.series or {}, w._props.get("logo", ""))
 
         w.submit(307, lambda: w.read("play_options", w.server, key), apply)
 
     def update_active_tracks(self, refresh_media=True):
         w = self.win
         versions = w.cached_versions
+        is_multi = self._sync_version_pill()
+        if w.screen == "detail" and not w.modal and not is_multi:
+            cur_f = w.getFocusId()
+            if w.focus == 311 or cur_f == 311:
+                w.focus_on(301)
         if not versions:
             w.text("audio_active", tr("音轨"))
             w.text("sub_active", tr("字幕"))
             w.text("sub_empty", "")
             return
-        version = next((v for v in versions if v["id"] == w.version), None) or versions[0]
+        version = next((v for v in versions if w.version and str(v["id"]) == str(w.version)), None) or versions[0]
         streams = version.get("streams") or []
         audios = [s for s in streams if s.get("streamType") == 2]
         subs = [s for s in streams if s.get("streamType") == 3]
@@ -584,11 +643,11 @@ class DetailController:
         if subs:
             defaults["subtitle"] = str(sub_s["id"]) if sub_s else "off"
         w.default_tracks = defaults
-        w.default_version = version["id"] if (len(versions) == 1 and not w.version) else None
+        w.default_version = str(version["id"]) if (version and version.get("id") and not w.version) else None
 
         w.active_audio_stream = audio_s
         if refresh_media and w.current:
-            w.media_info(w.current, w.series or {})
+            self.media_info(w.current, w.series or {})
 
     def media_info(self, row, show):
         w = self.win
@@ -630,14 +689,56 @@ class DetailController:
         w.text("vcodec", vcodec)
         w.text("acodec", acodec)
         w.text("channels", channels)
-        if acodec in ("pb-a-atmos.png", "pb-a-truehd.png", "pb-a-ddp.png", "pb-a-dd.png"):
-            audio_pill = "pb-pill-dolby-58.png"
-        elif acodec in ("pb-a-dtshdma.png", "pb-a-dtsx.png", "pb-a-dts.png"):
-            audio_pill = "pb-pill-dts-58.png"
-        else:
-            audio_pill = "pb-glass-pill-58.png"
-        w.text("audio_pill", audio_pill)
         w.text("has_specs", "yes" if any((res, hdr, vcodec, acodec, channels)) else "")
+
+    def choose_version(self, keep_focus=False):
+        w = self.win
+        key = w.track_key
+        if not key:
+            return
+
+        def show_picker(versions):
+            if w.screen != "detail" or w.track_key != key:
+                return
+            w.cached_versions = versions
+            w.versions_loaded = True
+            if not versions:
+                self._sync_version_pill()
+                w.toast(tr("此项目没有可直接播放的单文件版本。"))
+                return
+            if len(versions) <= 1:
+                w.update_active_tracks()
+                return
+            active_ver = next((v for v in versions if w.version and str(v["id"]) == str(w.version)), None) or versions[0]
+            active_id = str(active_ver["id"])
+            items = []
+            pre = 0
+            for i, v in enumerate(versions):
+                is_cur = str(v["id"]) == active_id
+                if is_cur:
+                    pre = i
+                main, meta = version_row(v)
+                items.append({"label": main, "sub": meta, "checked": is_cur})
+
+            def picked(idx):
+                if 0 <= idx < len(versions):
+                    v_new = versions[idx]
+                    new_id = str(v_new["id"])
+                    if new_id != active_id:
+                        w.version = new_id
+                        w.tracks = {}
+                    else:
+                        w.version = new_id
+                    w.update_active_tracks()
+                w.close_modal()
+
+            drop_anchor = "ver_series" if w.series else "ver_movie"
+            w.open_modal(tr("选择版本"), items, picked, preselect=pre, keep_focus=keep_focus, anchor=drop_anchor)
+
+        if w.cached_versions:
+            show_picker(w.cached_versions)
+        else:
+            w.submit(311, lambda: w.read("play_options", w.server, key)["versions"], show_picker)
 
     def choose_track(self, kind, keep_focus=False):
         w = self.win
@@ -647,93 +748,61 @@ class DetailController:
             if w.screen != "detail" or w.track_key != key:
                 return
             w.cached_versions = versions
+            w.versions_loaded = True
             if not versions:
+                self._sync_version_pill()
                 w.toast(tr("此项目没有可直接播放的单文件版本。"))
                 return
-
-            def open_version_picker(on_picked, keep_f=False):
-                items = []
-                pre = 0
-                for i, v in enumerate(versions):
-                    is_cur = v["id"] == w.version
-                    if is_cur:
-                        pre = i
-                    items.append({"label": version_label(v), "checked": is_cur})
-
-                def picked(idx):
-                    if 0 <= idx < len(versions):
-                        on_picked(versions[idx])
-
-                w.open_modal(tr("选择版本"), items, picked, preselect=pre, keep_focus=keep_f)
-
-            def open_stream_picker(version, keep_f=False):
-                streams = [v for v in version.get("streams", []) if v["streamType"] == (2 if kind == "audio" else 3)]
-                if not streams and len(versions) <= 1:
-                    w.toast(tr("无可用音轨" if kind == "audio" else "无可用字幕"))
-                    return
-                previous = w.tracks.get(kind, "")
-                default_s = next((v for v in streams if v.get("selected")), None)
-                if not default_s and kind == "audio" and streams:
-                    default_s = streams[0]
-                default_id = str(default_s["id"]) if default_s else ("off" if kind == "subtitle" else "")
-                valid_ids = {str(v["id"]) for v in streams}
-                if kind == "subtitle":
-                    valid_ids.add("off")
-                active_id = previous if previous in valid_ids else default_id
-
-                items = []
-                ids = []
-                stream_by_id = {}
-                if kind == "subtitle":
-                    off_sub = tr("默认") if default_id == "off" else ""
-                    items.append({"label": tr("关闭"), "sub": off_sub, "checked": active_id == "off"})
-                    ids.append("off")
-                for v in streams:
-                    sid = str(v["id"])
-                    stream_by_id[sid] = v
-                    main, meta = stream_row(v, kind)
-                    if sid == default_id and tr("默认") not in meta:
-                        meta = " · ".join(x for x in (meta, tr("默认")) if x)
-                    items.append({"label": main, "sub": meta, "checked": sid == active_id})
-                    ids.append(sid)
-                if len(versions) > 1:
-                    items.append({"label": tr("选择版本"), "sub": version_label(version), "accent": True})
-                    ids.append("__version__")
-                pre = ids.index(active_id) if active_id in ids else 0
-                sub = version_label(version)
-
-                def picked(idx):
-                    if idx < 0 or idx >= len(ids):
-                        return
-                    if ids[idx] == "__version__":
-                        def swapped(v_new):
-                            if v_new["id"] != version["id"]:
-                                w.version = v_new["id"]
-                                w.tracks = {}
-                                w.update_active_tracks()
-                            open_stream_picker(v_new, keep_f=True)
-                        open_version_picker(swapped, keep_f=True)
-                        return
-                    w.version = version["id"]
-                    chosen_id = ids[idx]
-                    w.tracks[kind] = chosen_id
-                    series_key = (w.series or {}).get("ratingKey")
-                    if series_key:
-                        if chosen_id == "off":
-                            prefs.remember_series_track(series_key, kind, off=True, server=w.server)
-                        else:
-                            prefs.remember_series_track(series_key, kind, stream=stream_by_id.get(chosen_id), server=w.server)
-                    w.update_active_tracks()
-                    w.close_modal()
-
-                drop_anchor = ("audio_series" if w.series else "audio_movie") if kind == "audio" else ("sub_series" if w.series else "sub_movie")
-                w.open_modal(tr("音轨" if kind == "audio" else "字幕"), items, picked, preselect=pre, subtitle=sub, keep_focus=keep_f, anchor=drop_anchor)
-
-            version = next((v for v in versions if v["id"] == w.version), None)
-            if not version and len(versions) > 1:
-                open_version_picker(lambda v: open_stream_picker(v, keep_f=True), keep_f=keep_focus)
+            version = next((v for v in versions if w.version and str(v["id"]) == str(w.version)), None) or versions[0]
+            streams = [v for v in version.get("streams", []) if v["streamType"] == (2 if kind == "audio" else 3)]
+            if not streams:
+                w.toast(tr("无可用音轨" if kind == "audio" else "无可用字幕"))
                 return
-            open_stream_picker(version or versions[0], keep_f=keep_focus)
+            previous = w.tracks.get(kind, "")
+            default_s = next((v for v in streams if v.get("selected")), None)
+            if not default_s and kind == "audio" and streams:
+                default_s = streams[0]
+            default_id = str(default_s["id"]) if default_s else ("off" if kind == "subtitle" else "")
+            valid_ids = {str(v["id"]) for v in streams}
+            if kind == "subtitle":
+                valid_ids.add("off")
+            active_id = previous if previous in valid_ids else default_id
+
+            items = []
+            ids = []
+            stream_by_id = {}
+            if kind == "subtitle":
+                off_sub = tr("默认") if default_id == "off" else ""
+                items.append({"label": tr("关闭"), "sub": off_sub, "checked": active_id == "off"})
+                ids.append("off")
+            for v in streams:
+                sid = str(v["id"])
+                stream_by_id[sid] = v
+                main, meta = stream_row(v, kind)
+                if sid == default_id and tr("默认") not in meta:
+                    meta = " · ".join(x for x in (meta, tr("默认")) if x)
+                items.append({"label": main, "sub": meta, "checked": sid == active_id})
+                ids.append(sid)
+            pre = ids.index(active_id) if active_id in ids else 0
+            sub = version_label(version) if len(versions) > 1 else ""
+
+            def picked(idx):
+                if idx < 0 or idx >= len(ids):
+                    return
+                w.version = str(version["id"])
+                chosen_id = ids[idx]
+                w.tracks[kind] = chosen_id
+                series_key = (w.series or {}).get("ratingKey")
+                if series_key:
+                    if chosen_id == "off":
+                        prefs.remember_series_track(series_key, kind, off=True, server=w.server)
+                    else:
+                        prefs.remember_series_track(series_key, kind, stream=stream_by_id.get(chosen_id), server=w.server)
+                w.update_active_tracks()
+                w.close_modal()
+
+            drop_anchor = ("audio_series" if w.series else "audio_movie") if kind == "audio" else ("sub_series" if w.series else "sub_movie")
+            w.open_modal(tr("音轨" if kind == "audio" else "字幕"), items, picked, preselect=pre, subtitle=sub, keep_focus=keep_focus, anchor=drop_anchor)
 
         if w.cached_versions:
             choose(w.cached_versions)
@@ -775,12 +844,10 @@ class DetailController:
 
             w.submit("next_up", lambda: w.read("next_up", w.server, key, allowed=("next_up", "empty")), resolved)
 
-    def play(self, row, resume=True):
+    def play(self, row, resume=True, version=None, tracks=None):
         w = self.win
         series_key = row.get("grandparentRatingKey") or ((w.series or {}).get("ratingKey") if row.get("type") == "episode" else "")
-        version = None
-        tracks = None
-        if w.screen == "detail" and row["ratingKey"] == w.track_key:
+        if version is None and w.screen == "detail" and row["ratingKey"] == w.track_key:
             ver = w.version or w.default_version
             if ver:
                 merged = dict(w.default_tracks)
@@ -798,10 +865,38 @@ class DetailController:
                 version=version,
                 tracks=tracks,
                 series_key=series_key,
+                interactive=False,
             )
 
         def done(prepared):
             if not prepared:
+                return
+            if isinstance(prepared, tuple) and prepared[0] == "choose_version":
+                _, info, _ = prepared
+                versions = info.get("versions") or []
+                items = []
+                for v in versions:
+                    main, meta = version_row(v)
+                    items.append({"label": main, "sub": meta})
+
+                def on_pick(idx):
+                    if 0 <= idx < len(versions):
+                        chosen_id = str(versions[idx]["id"])
+                        w.close_modal()
+                        self.play(row, resume=resume, version=chosen_id)
+
+                w.open_modal(tr("选择版本"), items, on_pick, preselect=0, subtitle=w.title(row))
+                return
+            if isinstance(prepared, tuple) and prepared[0] == "choose_resume":
+                _, _, _, chosen_id = prepared
+                pos_items = [{"label": tr("从上次位置继续播放")}, {"label": tr("从头播放")}]
+
+                def on_pos(idx):
+                    if idx in (0, 1):
+                        w.close_modal()
+                        self.play(row, resume=(idx == 0), version=chosen_id)
+
+                w.open_modal(tr("选择播放位置"), pos_items, on_pos, preselect=0, subtitle=w.title(row))
                 return
             result, should_resume, explicit_tracks, resolved_series = prepared
             w._arm_playback_refresh()
@@ -835,6 +930,7 @@ class DetailController:
                 row=trailer,
                 resume=False,
                 is_trailer=True,
+                interactive=False,
             )
 
         def done(prepared):

@@ -266,10 +266,13 @@ def prepare_playback(
     is_trailer=False,
     queued=False,
     title=None,
+    interactive=True,
 ):
     """Call backend play_prepare and resolve version/resume prompts.
 
     Returns (result, should_resume, explicit_tracks, resolved_series_key) or None on cancel.
+    When interactive=False and multiple versions require user choice, returns
+    ("choose_version", info_dict, resolved_series_key) so the caller can show a custom UI modal.
     """
     heading = title or _addon_title()
     resolved_series = series_key or ((row or {}).get("grandparentRatingKey") or "")
@@ -278,6 +281,8 @@ def prepare_playback(
         if result.get("status") == "play_details":
             versions = (result.get("details") or {}).get("versions") or []
             if not versions:
+                if not interactive:
+                    raise RequestError(tr("该片暂无预告片"))
                 xbmcgui.Dialog().ok(heading, tr("该片暂无预告片"))
                 return None
             result = fetch("play_prepare", server, key, str(versions[0]["id"]))
@@ -299,12 +304,17 @@ def prepare_playback(
     if details.get("status") != "play_details":
         raise RequestError(tr("获取播放信息失败。"))
     info = details["details"]
+    resolved_series = info.get("grandparentRatingKey") or resolved_series
     versions = info.get("versions") or []
     if not versions:
+        if not interactive:
+            raise RequestError(tr("此项目没有可直接播放的单文件版本。"))
         xbmcgui.Dialog().ok(heading, tr("此项目没有可直接播放的单文件版本。"))
         return None
     chosen = 0
     if len(versions) > 1 and not queued:
+        if not interactive:
+            return ("choose_version", info, resolved_series)
         from presentation import version_label
         labels = [version_label(v) for v in versions]
         chosen = xbmcgui.Dialog().select(tr("选择版本"), labels)
@@ -318,6 +328,8 @@ def prepare_playback(
     elif offset > 0:
         if queued:
             should_resume = True
+        elif not interactive:
+            return ("choose_resume", info, resolved_series, str(versions[chosen]["id"]))
         else:
             choice = xbmcgui.Dialog().select(tr("选择播放位置"), [tr("从上次位置继续播放"), tr("从头播放")])
             if choice < 0:
@@ -328,7 +340,6 @@ def prepare_playback(
     result = fetch("play_prepare", server, key, str(versions[chosen]["id"]))
     if result.get("status") != "prepared":
         raise RequestError(tr("准备播放失败。"))
-    resolved_series = info.get("grandparentRatingKey") or resolved_series
     return result, should_resume, None, resolved_series
 
 
